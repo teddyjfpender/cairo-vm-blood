@@ -1,0 +1,109 @@
+// Differential recovery model. Keep an ordinary in-memory pool alive through
+// simulated disk crashes. Each new durable writer must match it exactly.
+namespace starknet
+
+priv fn model_row(account: u64, nonce: u64, tip: u64, id: u64, at: u64) -> StoredTransaction {
+    let tx = example_tx(tip)
+    tx.nonce = felt(nonce)
+    let address = felt(account)
+    let invoke = InvokeV3 { sender_address: address, tx: move tx, calldata: [felt(id), felt(nonce)] }
+    StoredTransaction {
+        hash: felt(id), contract_address: address, arrived_at: at,
+        signature: [felt(id), felt(tip)], payload: .Invoke(move invoke)
+    }
+}
+
+priv fn check_recovered(q: DurablePool, model: AdmissionPool, hashes: [Felt]) fails { JournalError } {
+    assert q.pending() == 0 && q.len()? == model.len() && q.ready_accounts()? == model.ready_accounts()
+    let expected = ReadyBatch.new()
+    let found = ReadyBatch.new()
+    model.ready_batch(std.u64.MAX, mut expected)
+    q.ready_batch(std.u64.MAX, mut found)?
+    assert expected.hashes().len() == found.hashes().len()
+    for i in 0u64..found.hashes().len() { assert expected.hashes()[i] == found.hashes()[i] }
+    for id in hashes {
+        let .Some(tx) = model.find(id) else {
+            assert q.find(id)? is .None
+            continue
+        }
+        let .Some(row) = q.find(id)? else { fail .InvalidRow }
+        let .Invoke(v) = row.payload else { fail .InvalidRow }
+        assert tx.sender == row.contract_address && tx.arrived_at == row.arrived_at
+        assert v.tx.nonce == tx.nonce && v.tx.tip == tx.tip && v.sender_address == tx.sender
+        assert v.calldata.len() == 2 && v.calldata[0] == id && v.calldata[1] == tx.nonce
+        assert row.signature.len() == 2 && row.signature[0] == id && row.signature[1] == felt(tx.tip)
+    }
+}
+
+test "repeated commit, interrupted staging and checkpoint recovery agree with an uninterrupted pool" (seed: u64) {
+    provide { std.sim.SimDisk, std.sys.SimFs } {
+        let gen = std.rand.seeded(seed)
+        let cfg = PoolLimits {
+            max_transactions: 12 + gen.below(52), max_per_account: 1 + gen.below(8),
+            max_bytes: 65536, ttl_ms: 30 + gen.below(80),
+            order: if gen.below(2) == 0 { .Oldest } else { .Tip }
+        }
+        let network = test_relay_network()
+        let model = AdmissionPool.new(cfg)?
+        let nonce = [0u64; 8]
+        let txs: Vec<Felt> = []
+        let removed: Vec<Admission> = []
+        let seq = 0u64
+        let now = 1000u64
+        for _ in 0u64..10 {
+            {
+                let q = DurablePool.open("/pool", network, cfg, .Strict)?
+                defer q.discard()
+                assert q.sequence() == seq
+                check_recovered(q, model, txs)?
+                for _ in 0u64..32 {
+                    now += gen.below(4)
+                    let address = gen.below(8)
+                    let op = gen.below(10)
+                    removed.clear()
+                    if op < 6 {
+                        let id = txs.len() + 1
+                        let n = nonce[address] + gen.below(5)
+                        let row = model_row(address, n, gen.below(16), id, now - gen.below(50))
+                        let first = felt(nonce[address])
+                        let accepted = try model.insert(row.admission(id), first, now)
+                        let staged: Option<Option<Felt>> = try q.stage(move row, first, now)
+                        if accepted is .Ok(old) {
+                            let .Some(displaced) = staged else { fail JournalError.InvalidRow }
+                            if old is .Some(value) { assert displaced == .Some(value.hash) }
+                            else { assert displaced.is_none() }
+                        } else { assert staged.is_none() }
+                        txs.push(felt(id))
+                    } else if op < 8 {
+                        nonce[address] += gen.below(3)
+                        let next = felt(nonce[address])
+                        model.advance(felt(address), next, mut removed)?
+                        assert q.stage_advance(felt(address), next)? == removed.len()
+                    } else if op == 8 {
+                        let budget = gen.below(6)
+                        model.expire(now, budget, mut removed)
+                        assert q.stage_expired(now, budget)? == removed.len()
+                    } else if !txs.is_empty() {
+                        let id = txs[gen.below(txs.len())]
+                        assert model.remove(id)?.is_some() == q.stage_remove(id)?
+                    }
+                }
+                if q.pending() != 0 { seq = q.commit()? }
+                if gen.below(2) == 0 {
+                    publish_checkpoint(mut q, 1 + gen.below(4096))?
+                    seq = q.sequence()
+                }
+                check_recovered(q, model, txs)?
+                if q.peek()? is .Some(head) {
+                    let id = head.hash
+                    assert q.stage_remove(id)?
+                }
+            }
+            std.sim.Disk.crash(gen.next())
+        }
+        let last = DurablePool.open("/pool", network, cfg, .Strict)?
+        defer last.discard()
+        assert last.sequence() == seq
+        check_recovered(last, model, txs)?
+    }
+}
