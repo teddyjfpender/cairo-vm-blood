@@ -67,8 +67,9 @@ priv fn recode(direction: str) needs { std.sys.Stdio } fails { BenchError, stark
     std.sys.Stdio.write_out(output)?
 }
 
-// Emit a transaction ID only. The node must still validate the transaction.
-priv fn candidate(tag: str) needs { std.sys.Stdio }
+// The node must still validate the transaction. The optional broadcast
+// mode tests JSON compatibility in both directions without sending data.
+priv fn candidate(tag: str, broadcast: bool) needs { std.sys.Stdio }
     fails { BenchError, starknet.AccountError, starknet.RpcError, std.sys.IoError } {
     let kind: starknet.RelayTxKind = match tag {
         "invoke" => .Invoke
@@ -80,8 +81,26 @@ priv fn candidate(tag: str) needs { std.sys.Stdio }
     let decoder = starknet.RpcDecoder.new()
     let item = starknet.RelayItemView { kind, payload: data }
     let tx = decoder.candidate(item, starknet.MAINNET, 0)?
-    let hash = starknet.hex(tx.row().hash)
-    std.sys.Stdio.write_out("$hash\n")?
+    if !broadcast {
+        let hash = starknet.hex(tx.row().hash)
+        std.sys.Stdio.write_out("$hash\n")?
+        return
+    }
+    let row = tx.row()
+    let json = match row.payload {
+        .Invoke(v) => v.broadcast_json(row.signature, false)?
+        .DeployAccount(v) => v.broadcast_json(row.signature, false)?
+        .Declare(v) => {
+            let .Some(sierra) = tx.sierra() else { fail BenchError.Mismatch }
+            let decl = starknet.DeclareV3 {
+                tx: v.tx.clone(), sender_address: v.sender_address, contract_class: sierra.to_owned(),
+                compiled_class_hash: v.compiled_class_hash, account_deployment_data: v.account_deployment_data.clone()
+            }
+            decl.broadcast_json(row.signature, false)?
+        }
+        .L1Handler(_) => { fail BenchError.Mismatch }
+    }
+    std.sys.Stdio.write_out("$json\n")?
 }
 
 priv fn number(s: str) -> u64 fails { BenchError } {
@@ -100,7 +119,10 @@ priv fn dispatch(args: [str]) needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, st
         soak(number(args[1])?, number(args[2])?, number(args[3])?, number(args[4])?)?
         return
     }
-    if args.len() == 2 && args[0] == "candidate" { candidate(args[1])?; return }
+    if args.len() == 2 && (args[0] == "candidate" || args[0] == "broadcast") {
+        candidate(args[1], args[0] == "broadcast")?
+        return
+    }
     if args.len() == 1 && args[0] == "trace" { trace()?; return }
     if args.len() == 3 && args[0] == "row" {
         verify_row(args[1], number(args[2])?)?
