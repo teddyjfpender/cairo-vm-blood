@@ -1,0 +1,83 @@
+namespace consumer
+
+priv fn f(n: u64) -> starknet.Felt { starknet.felt(n) }
+
+priv layer Fixture(result: str): starknet.AccountProvider {
+    fn send(request: starknet.RpcRequest) -> starknet.RpcResult fails { starknet.RpcError } {
+        assert request.method() == "starknet_call"
+        assert request.parameters().contains("\"contract_address\":\"0xabc\"")
+        assert request.parameters().contains(starknet.hex(VAULT_BALANCE_OF_SELECTOR))
+        assert request.parameters().contains("\"calldata\":[\"0x9\"]")
+        assert request.parameters().contains("\"block_number\":12")
+        request.decode(1, "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":$result}")?
+    }
+}
+
+test "generated selectors, deployment inputs and block-specific provider calls" {
+    let vault = Vault { address: f(0xabc) }
+    assert VAULT_BALANCE_OF_SELECTOR == starknet.selector("balanceOf")?
+    assert VAULT_BALANCE_OF_SELECTOR != starknet.selector("balance_of")?
+    assert Vault.constructor_data(f(9))? == [f(9)]
+    let call = vault.balance_of(f(9))?
+    assert call.to == vault.address
+    assert call.selector == VAULT_BALANCE_OF_SELECTOR
+    assert call.calldata == [f(9)]
+    provide { Fixture("[\"0x1234\",\"0x5678\"]") } {
+        let amount = vault.read_balance_of(.Number(12), f(9))?
+        assert amount.low == starknet.U128 { low: 0x1234 }
+        assert amount.high == starknet.U128 { low: 0x5678 }
+    }
+    provide { Fixture("[\"0x1\"]") } {
+        let invalid: Option<starknet.U256> = try vault.read_balance_of(.Number(12), f(9))
+        assert invalid.is_none()
+    }
+}
+
+test "nested Span, Array, struct, enum, Option, ByteArray and signed integer encodings" {
+    let vault = Vault { address: f(1) }
+    let value = starknet.U256 { low: starknet.U128 { low: 22 }, high: starknet.U128 { low: 33 } }
+    let orders: Vec<VaultOrder> = [
+        VaultOrder { trader: f(99), status: .Paid(value), delta: -3, memo: .Some([0, 65]) },
+        VaultOrder { trader: f(77), status: .Pending, delta: 4, memo: .None },
+        VaultOrder { trader: f(66), status: .Rejected([123, 65535]), delta: 0, memo: .None }
+    ]
+    let call = vault.replace(orders, true)?
+    let negative = starknet.Felt { a: 0xfffffffffffffffe, b: std.u64.MAX, c: std.u64.MAX, d: 0x0800000000000010 }
+    assert call.calldata == [
+        f(3), f(99), f(1), f(22), f(33), negative, f(0), f(0), f(65), f(2),
+        f(77), f(0), f(4), f(1),
+        f(66), f(2), f(2), f(123), f(65535), f(0), f(1), f(1)
+    ]
+    let snapshot = Vault.decode_snapshot(call.calldata)?
+    assert snapshot.enabled && snapshot.orders.len() == 3
+    assert snapshot.orders[0].delta == -3
+    let .Paid(amount) = snapshot.orders[0].status else { assert false }
+    assert amount == value
+    let .Some(memo) = snapshot.orders[0].memo else { assert false }
+    assert memo == [0u8, 65u8]
+    assert snapshot.orders[1].status is .Pending
+    assert snapshot.orders[1].memo.is_none()
+    let .Rejected(codes) = snapshot.orders[2].status else { assert false }
+    assert codes == [123u16, 65535u16]
+    assert vault.replace(snapshot.orders, snapshot.enabled)?.calldata == call.calldata
+    Vault.decode_replace([])?
+}
+
+test "strict decoding rejects truncation, trailing words and out-of-range values" {
+    let value = Vault.decode_quote([f(255), f(2), f(1), f(2), f(3), f(4)])?
+    assert value.item_0 == 255
+    assert value.item_1.len() == 2
+    assert value.item_1[1].item_0 == f(3)
+    assert value.item_1[1].item_1.low == 4
+    assert (try Vault.decode_quote([f(256), f(0)])) is .Err(.OutOfRange)
+    assert (try Vault.decode_quote([f(0), f(std.u64.MAX)])) is .Err(.Truncated)
+    assert (try Vault.decode_replace([f(1)])) is .Err(.TrailingData)
+    assert (try Vault.decode_snapshot([f(0), f(2)])) is .Err(.InvalidTag)
+    assert (try Vault.decode_snapshot([f(1), f(0), f(3), f(0), f(1), f(1)])) is .Err(.InvalidTag)
+    assert (try Vault.decode_snapshot([f(1), f(0), f(0), f(0), f(2), f(1)])) is .Err(.InvalidTag)
+    assert (try Vault.decode_snapshot([f(1), f(0), f(0), f(1 << 31), f(1), f(1)])) is .Err(.OutOfRange)
+    let bad = starknet.Felt { a: 0, d: 1 << 59 }
+    assert (try Vault.constructor_data(bad)) is .Err(.OutOfRange)
+    let invalid = Vault { address: bad }
+    assert (try invalid.snapshot()) is .Err(.OutOfRange)
+}

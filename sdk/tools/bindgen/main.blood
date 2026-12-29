@@ -1,0 +1,54 @@
+namespace bindgen
+
+priv const USAGE: str = "usage: starknet-bindgen <class-or-abi.json|-> <namespace> <Contract>\nGenerates Blood source on stdout. Input must be UTF-8 JSON up to 16 MiB."
+
+/// Human-readable diagnostics for command-line tools and editors.
+pub fn Error.describe(error: Error) -> str {
+    match error {
+        .InvalidJson => "expected valid JSON with a modern ABI array and all required fields"
+        .InvalidAbi(reason) => "invalid ABI: $reason"
+        .InvalidIdentifier(reason) => "invalid identifier: $reason"
+        .Duplicate(name) => "duplicate key or generated name: $name"
+        .UnsupportedType(name) => "unsupported Cairo type: $name"
+        .RecursiveType(name) => "recursive ABI type: $name"
+        .Limit(limit) => "limit exceeded: $limit"
+        .NoEntrypoints => "ABI contains no callable functions or constructor"
+    }
+}
+
+priv fn read_input(path: str) -> str needs { std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let bytes = if path == "-" { std.sys.Stdio.read_all_bytes(MAX_INPUT)? }
+                else { std.sys.Fs.read_regular_bounded(path, MAX_INPUT)? }
+    std.bytes.Bytes.into_str(move bytes)?
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } {
+    let args = std.os.args()
+    if args.len() == 1 && (args[0] == "--help" || args[0] == "-h") {
+        std.sys.Stdio.eprintln(USAGE)
+        return 0
+    }
+    if args.len() != 3 {
+        std.sys.Stdio.eprintln(USAGE)
+        return 2
+    }
+    let text = read_input(args[0]) catch {
+        _ => {
+            std.sys.Stdio.eprintln("starknet-bindgen: unable to read UTF-8 JSON input (16 MiB maximum)")
+            return 1
+        }
+    }
+    let source = generate(text, args[1], args[2]) catch {
+        error => {
+            std.sys.Stdio.eprintln("starknet-bindgen: ${error.describe()}")
+            return 1
+        }
+    }
+    std.sys.Stdio.write_out(source) catch {
+        _ => {
+            std.sys.Stdio.eprintln("starknet-bindgen: unable to write generated source")
+            return 1
+        }
+    }
+    0
+}

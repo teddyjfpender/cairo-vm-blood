@@ -1,0 +1,104 @@
+namespace bindgen
+
+priv const READ_ABI: str = r#"[{"type":"function","name":"balanceOf","inputs":[{"name":"owner","type":"core::felt252"}],"outputs":[{"type":"core::integer::u256"}],"state_mutability":"view"}]"#
+
+priv fn entry(name: str, target: str) -> str {
+    "{\"type\":\"function\",\"name\":\"$name\",\"state_mutability\":\"external\",\"inputs\":[],\"outputs\":[{\"type\":\"$target\"}]}"
+}
+
+priv fn invalid(text: str) -> bool {
+    let value: Option<str> = try generate(text, "demo", "Token")
+    value.is_none()
+}
+
+test "standalone, Sierra, flattened and quoted ABI generate byte-identical source" {
+    let src = generate(READ_ABI, "demo.contracts", "Token")?
+    let escaped = std.json.encode(READ_ABI)
+    let sierra = "{\"sierra_program\":[\"0x1\"],\"abi\":$READ_ABI}"
+    let flattened = "{\"abi\":$escaped}"
+    assert generate(sierra, "demo.contracts", "Token")? == src
+    assert generate(flattened, "demo.contracts", "Token")? == src
+    assert generate(escaped, "demo.contracts", "Token")? == src
+    assert src.contains("namespace demo.contracts")
+    assert src.contains("pub fn Token.read_balance_of(")
+    assert src.contains("pub fn Token.decode_balance_of(")
+    assert src.contains("pub const TOKEN_BALANCE_OF_SELECTOR")
+    assert !src.contains("starknet.selector(")
+}
+
+test "duplicate keys, trailing documents and unsupported ABI shapes are rejected" {
+    assert invalid("[")
+    assert invalid("$READ_ABI []")
+    assert invalid("{\"abi\":[],\"a\\u0062i\":$READ_ABI}")
+    assert invalid(r#"[{"type":"function","name":"x","name":"y","inputs":[],"outputs":[],"state_mutability":"view"}]"#)
+    assert invalid(r#"[{"type":"function","name":"x","inputs":[],"outputs":[],"state_mutability":"pure"}]"#)
+    assert invalid(r#"[{"type":"function","name":"x","inputs":[],"state_mutability":"view"}]"#)
+    assert invalid(r#"[{"type":"constructor","name":"constructor","inputs":[],"outputs":[{"type":"felt"}]}]"#)
+    assert invalid(r#"[{"type":"interface","items":[{"type":"interface","items":[]}]}]"#)
+    assert invalid(r#"[{"type":"unknown"}]"#)
+    assert (try generate("[]", "demo", "Vault")) is .Err(.NoEntrypoints)
+}
+
+test "names cannot inject Blood source or collide with generated declarations" {
+    assert (try generate(READ_ABI, "demo\npub fn run()", "Token")) is .Err(.InvalidIdentifier(_))
+    assert (try generate(READ_ABI, "std", "Token")) is .Err(.InvalidIdentifier(_))
+    assert (try generate(READ_ABI, "app..contracts", "Token")) is .Err(.InvalidIdentifier(_))
+    assert (try generate(READ_ABI, "demo", "Token {}")) is .Err(.InvalidIdentifier(_))
+    assert (try generate(READ_ABI, "demo", "Vec")) is .Err(.InvalidIdentifier(_))
+    let attack = entry("x) {}", "core::felt252")
+    assert invalid("[$attack]")
+    let one = entry("withdraw", "u128")
+    let two = entry("decodeWithdraw", "u128")
+    assert (try generate("[$one,$one]", "demo", "Vault")) is .Err(.Duplicate(_))
+    assert (try generate("[$one,$two]", "demo", "Vault")) is .Err(.Duplicate(_))
+    let keyword = entry("match", "u128")
+    assert generate("[$keyword]", "demo", "Vault")?.contains("pub fn Vault.match_(")
+}
+
+test "cyclic, unknown and zero-width array types fail during generation" {
+    let method = entry("load", "demo::A")
+    let recursive = r#"{"type":"struct","name":"demo::A","members":[{"name":"payload","type":"core::array::Array::<demo::A>"}]}"#
+    assert (try generate("[$recursive,$method]", "demo", "Vault")) is .Err(.RecursiveType(_))
+    assert (try generate("[$method]", "demo", "Vault")) is .Err(.UnsupportedType(_))
+    let empty = entry("load", "core::array::Span::<()>")
+    assert invalid("[$empty]")
+    let bad = entry("load", "(core::felt252,,core::bool)")
+    assert invalid("[$bad]")
+    let legacy = entry("load", "felt*")
+    assert invalid("[$legacy]")
+}
+
+test "bounded type graphs reject deep nesting, exponential records and wide interfaces" {
+    let nested = "core::felt252"
+    for _ in 0u64..16 { nested = "core::array::Array::<$nested>" }
+    let deep = entry("load", nested)
+    assert (try generate("[$deep]", "demo", "Vault")) is .Err(.Limit(_))
+    let defs = "["
+    let child = "core::felt252"
+    for i in 0u64..8 {
+        defs.push("{\"type\":\"struct\",\"name\":\"N$i\",\"members\":[{\"name\":\"a\",\"type\":\"$child\"},{\"name\":\"b\",\"type\":\"$child\"}]},")
+        child = "N$i"
+    }
+    defs.push(entry("load", child))
+    defs.push("]")
+    assert (try generate(defs, "demo", "Vault")) is .Err(.Limit(_))
+    let wide = "["
+    for i in 0u64..513 {
+        if i != 0 { wide.push(",") }
+        wide.push(entry("m$i", "core::felt252"))
+    }
+    wide.push("]")
+    assert (try generate(wide, "demo", "Vault")) is .Err(.Limit(_))
+}
+
+test "dual camel and snake case ABIs retain two wire selectors" {
+    let plain = entry("balance_of", "u256")
+    let camel = entry("balanceOf", "u256")
+    let source = generate("[$camel,$plain]", "demo", "Token")?
+    assert source.contains("pub fn Token.balance_of(")
+    assert source.contains("pub fn Token.balance_of_alias(")
+    assert source.contains("/// Build a call to balanceOf.\npub fn Token.balance_of_alias(")
+    assert source.contains("/// Build a call to balance_of.\npub fn Token.balance_of(")
+    let collision = entry("balance_of_alias", "u256")
+    assert (try generate("[$plain,$camel,$collision]", "demo", "Token")) is .Err(.Duplicate(_))
+}

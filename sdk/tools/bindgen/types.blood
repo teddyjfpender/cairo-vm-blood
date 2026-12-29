@@ -1,0 +1,271 @@
+// Resolve only types reachable from entrypoints. Each dependency precedes its
+// users in the table, so an array or nested record shares the same codec.
+namespace bindgen
+
+@derive(Copy, Eq)
+priv enum Kind {
+    Unit, Felt, Address, Bytes31, EthAddress, Bool, Unsigned, Signed,
+    U64, U128, I128, U256, Bytes, Array, Option, Record, Choice
+}
+priv struct Member { name: str, id: u64 }
+priv struct Type {
+    kind: Kind
+    ty: str
+    members: Vec<Member> = []
+    words: u64 = 1
+    cost: u64 = 1
+    depth: u64 = 1
+    copyable: bool = true
+    size: u64 = 0
+    align: u64 = 1
+    write: bool = false
+    read: bool = false
+}
+priv struct Table {
+    owner: str
+    types: Vec<Type> = []
+    ids: std.BTreeMap<str, u64>
+    symbols: std.BTreeMap<str, u64>
+}
+priv struct Method {
+    name: str
+    wire: str
+    args: Vec<Member>
+    result: u64
+    words: u64
+    constructor: bool
+    view: bool
+}
+
+priv fn primitive(name: str) -> Option<Type> {
+    match name {
+        "()" => .Some(Type { kind: .Unit, ty: "()", words: 0 })
+        "core::felt252" | "felt252" | "felt" => .Some(Type { kind: .Felt, ty: "starknet.Felt" })
+        "core::starknet::contract_address::ContractAddress" | "core::starknet::class_hash::ClassHash" |
+        "core::starknet::storage_access::StorageAddress" => .Some(Type { kind: .Address, ty: "starknet.Felt" })
+        "core::starknet::eth_address::EthAddress" => .Some(Type { kind: .EthAddress, ty: "starknet.Felt" })
+        "core::bytes_31::bytes31" => .Some(Type { kind: .Bytes31, ty: "starknet.Felt" })
+        "core::bool" | "bool" => .Some(Type { kind: .Bool, ty: "bool" })
+        "core::integer::u8" | "u8" => .Some(Type { kind: .Unsigned, ty: "u8" })
+        "core::integer::u16" | "u16" => .Some(Type { kind: .Unsigned, ty: "u16" })
+        "core::integer::u32" | "u32" => .Some(Type { kind: .Unsigned, ty: "u32" })
+        "core::integer::u64" | "u64" => .Some(Type { kind: .U64, ty: "u64" })
+        "core::integer::u128" | "u128" => .Some(Type { kind: .U128, ty: "starknet.U128" })
+        "core::integer::i8" | "i8" => .Some(Type { kind: .Signed, ty: "i8" })
+        "core::integer::i16" | "i16" => .Some(Type { kind: .Signed, ty: "i16" })
+        "core::integer::i32" | "i32" => .Some(Type { kind: .Signed, ty: "i32" })
+        "core::integer::i64" | "i64" => .Some(Type { kind: .Signed, ty: "i64" })
+        "core::integer::i128" | "i128" => .Some(Type { kind: .I128, ty: "starknet.I128" })
+        "core::integer::u256" | "u256" => .Some(Type { kind: .U256, ty: "starknet.U256", words: 2 })
+        "core::byte_array::ByteArray" => .Some(Type { kind: .Bytes, ty: "Vec<u8>", words: 3, copyable: false })
+        _ => .None
+    }
+}
+
+priv fn inner(name: str, prefix: str) -> str fails { Error } {
+    let value = name.strip_prefix(prefix) ?? ""
+    let arg = value.strip_suffix(">") ?? ""
+    if arg.is_empty() { fail .UnsupportedType(std.json.encode(name)) }
+    arg.trim()
+}
+
+// A tuple exposes positional fields to callers even for heterogeneous,
+// nested return values. Only commas at the current nesting level split it.
+priv fn tuple_fields(name: str) -> Vec<RawField> fails { Error } {
+    let fields: Vec<RawField> = []
+    let arg = ""
+    let depth = 0u64
+    for i in 1u64..name.len() - 1 {
+        let b = name.byte(i)
+        if b == 44 && depth == 0 {
+            if fields.len() >= MAX_FIELDS || arg.trim().is_empty() { fail .UnsupportedType(std.json.encode(name)) }
+            fields.push(RawField { name: "item_${fields.len()}", target: arg.trim() })
+            arg = ""
+        } else {
+            if b == 40 || b == 60 { depth += 1 }
+            if b == 41 || b == 62 {
+                if depth == 0 { fail .UnsupportedType(std.json.encode(name)) }
+                depth -= 1
+            }
+            std.text.push_scalar(mut arg, b.to_u32())
+        }
+    }
+    if !arg.trim().is_empty() { fields.push(RawField { name: "item_${fields.len()}", target: arg.trim() }) }
+    if fields.is_empty() || fields.len() > MAX_FIELDS || depth != 0 { fail .UnsupportedType(std.json.encode(name)) }
+    move fields
+}
+
+// Emit Copy only for fixed-size layouts small enough to pass by value.
+priv fn layout(table: Table, node: Type) -> (u64, u64) {
+    match node.kind {
+        .Unit => (0, 1)
+        .Bool => (1, 1)
+        .Signed | .Unsigned => match node.ty {
+            "i8" | "u8" => (1, 1)
+            "i16" | "u16" => (2, 2)
+            "i32" | "u32" => (4, 4)
+            _ => (8, 8)
+        }
+        .U64 => (8, 8)
+        .U128 | .I128 => (16, 8)
+        .Array | .Bytes => (24, 8)
+        .Choice | .Option | .Record => {
+            let size = 0u64
+            let align = 1u64
+            for member in node.members {
+                let child = table.types[member.id]
+                if child.align > align { align = child.align }
+                if node.kind == .Record {
+                    size = (size + child.align - 1) / child.align * child.align + child.size
+                } else if child.size > size {
+                    size = child.size
+                }
+            }
+            if node.kind != .Record { size += 1 }
+            ((size + align - 1) / align * align, align)
+        }
+        _ => (32, 8)
+    }
+}
+
+priv fn push_type(mut table: Table, move node: Type) -> u64 fails { Error } {
+    let id = table.types.len()
+    if id >= MAX_TYPES { fail .Limit("512 resolved types") }
+    if node.depth > 16 || node.cost > 256 { fail .Limit("type depth 16 or expanded layout 256") }
+    let (bytes, alignment) = layout(table, node)
+    node.size = bytes
+    node.align = alignment
+    if bytes > 64 { node.copyable = false }
+    table.types.push(move node)
+    id
+}
+
+priv fn composite(schema: Schema, mut table: Table, fields: [RawField], move ty: str,
+                  variants: bool, depth: u64) -> Type fails { Error } {
+    if ty.len() > 256 { fail .Limit("generated type name over 256 bytes") }
+    unique(mut table.symbols, ty)?
+    let node = Type { kind: if variants { Kind.Choice } else { Kind.Record }, ty: move ty, words: if variants { 1 } else { 0 } }
+    for field in fields {
+        let hint = "${node.ty}${pascal(field.name)?}"
+        let id = resolve(schema, mut table, field.target, depth + 1, hint)?
+        let child = table.types[id]
+        if !child.copyable { node.copyable = false }
+        if child.depth + 1 > node.depth { node.depth = child.depth + 1 }
+        if variants {
+            if child.cost + 1 > node.cost { node.cost = child.cost + 1 }
+        } else {
+            node.cost += child.cost
+            node.words += child.words
+        }
+        node.members.push(Member { name: field.name.clone(), id })
+    }
+    move node
+}
+
+priv fn resolve_type(schema: Schema, mut table: Table, name: str, depth: u64, hint: str) -> Type fails { Error } {
+    if primitive(name) is .Some(t) { return move t }
+    let array = "core::array::Array::<"
+    let span = "core::array::Span::<"
+    let optional = "core::option::Option::<"
+    if name.starts_with(array) || name.starts_with(span) || name.starts_with(optional) {
+        let option = name.starts_with(optional)
+        let prefix = if option { optional } else if name.starts_with(array) { array } else { span }
+        let target = inner(name, prefix)?
+        let id = resolve(schema, mut table, target, depth + 1, "${hint}Item")?
+        let child = table.types[id]
+        if !option && child.words == 0 { fail .UnsupportedType("arrays of zero-width values") }
+        let ty = if option { "Option<${child.ty}>" } else { "Vec<${child.ty}>" }
+        let kind = if option { Kind.Option } else { Kind.Array }
+        let cost = if option { child.cost + 1 } else { 1 }
+        return Type { kind, ty: move ty, members: [Member { name: "", id }], depth: child.depth + 1, cost, copyable: option && child.copyable }
+    }
+    if name.starts_with("(") && name.ends_with(")") {
+        let fields = tuple_fields(name)?
+        let ty = hint.clone()
+        return composite(schema, mut table, fields, move ty, false, depth)?
+    }
+    let .Some(id) = schema.ids.get_cloned(name) else { fail .UnsupportedType(std.json.encode(name)) }
+    let leaf = ""
+    for part in name.split("::") {
+        ident(part)?
+        leaf = part.clone()
+    }
+    let ty = "${table.owner}${pascal(leaf)?}"
+    let def = schema.defs[id]
+    composite(schema, mut table, def.fields, move ty, def.variants, depth)?
+}
+
+priv fn resolve(schema: Schema, mut table: Table, name: str, depth: u64, hint: str) -> u64 fails { Error } {
+    if depth > 16 { fail .Limit("type depth 16") }
+    if table.ids.get_cloned(name) is .Some(id) {
+        if id == std.u64.MAX { fail .RecursiveType(std.json.encode(name)) }
+        return id
+    }
+    table.ids.insert(name.clone(), std.u64.MAX)
+    let node = resolve_type(schema, mut table, name, depth, hint)?
+    let id = push_type(mut table, move node)?
+    table.ids.insert(name.clone(), id)
+    id
+}
+
+priv fn methods(schema: Schema, mut table: Table) -> Vec<Method> fails { Error } {
+    let used = std.BTreeMap.new<str, u64>()
+    let out: Vec<Method> = []
+    let wire_names = std.BTreeMap.new<str, u64>()
+    for method in schema.methods { unique(mut wire_names, method.name)? }
+    for method in schema.methods {
+        let name = if method.constructor { "constructor_data" } else { snake(method.name) }
+        // Dual Cairo APIs expose both balance_of and balanceOf. Keep their
+        // different selectors callable regardless of ABI declaration order.
+        if !method.constructor && name != method.name && wire_names.contains(name) {
+            name.push("_alias")
+        }
+        unique(mut used, name)?
+        if !method.constructor {
+            unique(mut used, "decode_$name")?
+            if method.view { unique(mut used, "read_$name")? }
+        }
+        let hint = "${table.owner}${pascal(name)?}"
+        let args: Vec<Member> = []
+        let words = 0u64
+        let size = 0u64
+        for arg in method.inputs {
+            let id = resolve(schema, mut table, arg.target, 1, "${hint}${pascal(arg.name)?}")?
+            table.types[id].write = true
+            words += table.types[id].words
+            size += table.types[id].cost
+            if size > 512 { fail .Limit("expanded argument layout 512") }
+            args.push(Member { name: arg.name.clone(), id })
+        }
+        let result = 0u64
+        if !method.constructor {
+            if method.outputs.len() > 1 {
+                let ty = "${hint}Result"
+                let node = composite(schema, mut table, method.outputs, move ty, false, 1)?
+                result = push_type(mut table, move node)?
+            } else {
+                let value = if method.outputs.is_empty() { "()" } else { method.outputs[0].target }
+                result = resolve(schema, mut table, value, 1, "${hint}Result")?
+            }
+            table.types[result].read = true
+        }
+        out.push(Method {
+            name: move name, wire: method.name.clone(), args: move args,
+            result, words, constructor: method.constructor, view: method.view
+        })
+    }
+    // Descending traversal covers every path, avoiding recursive visits for
+    // multiply-referenced types and omitting unused codec directions.
+    let index = table.types.len()
+    while index > 0 {
+        index -= 1
+        let read = table.types[index].read
+        let write = table.types[index].write
+        for i in 0u64..table.types[index].members.len() {
+            let id = table.types[index].members[i].id
+            if read { table.types[id].read = true }
+            if write { table.types[id].write = true }
+        }
+    }
+    move out
+}
