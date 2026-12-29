@@ -5,6 +5,7 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+import random
 import subprocess
 
 
@@ -103,6 +104,27 @@ def reservations(peer, accounts, depth, *budget):
         case(peer, mode, (accounts, depth, *budget), expected, sum(rows))
 
 
+def fill(peer, count, words, *cap):
+    limit = cap[0] if cap else 5767168
+    for mixed, mode in ((False, "fill"), (True, "fill-mixed")):
+        accepted = []
+        room = limit - 19
+        for i in range(count):
+            width = words // 4 if mixed and i % 4 == 1 else words
+            entry = invoke(i, width)
+            if len(entry) > room:
+                continue
+            if mixed:
+                if i == count - count // 8:
+                    break
+                if i % 8 in (2, 5):
+                    continue
+            accepted.append(entry)
+            room -= len(entry)
+        frame = HEADER + be(len(accepted)) + b"".join(accepted)
+        case(peer, mode, (count, words, *cap), frame, len(frame))
+
+
 def golden(peer, checkout):
     path = checkout / "protocol/commitments/candidate-value/tests/fixtures/candidate-value-v1.json"
     count = 0
@@ -121,7 +143,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("peer", type=Path)
     parser.add_argument("--checkout", type=Path, help="also check upstream vectors")
+    parser.add_argument("--skip-fill", action="store_true", help="check a peer built without Fill")
+    parser.add_argument("--random-fill", type=int, default=0, metavar="N",
+                        help="also exercise N reproducible random offer shapes")
     args = parser.parse_args()
+    if args.random_fill < 0 or (args.skip_fill and args.random_fill):
+        parser.error("--random-fill requires a nonnegative count and enabled Fill checks")
     peer = args.peer.resolve()
     shapes = [(0, 0), (1, 0), (1, 8), (128, 8), (4096, 8), (11793, 8),
               (2, 32760), (5, 32768), (1, 180216)]
@@ -142,6 +169,23 @@ def main():
     reject(peer, ("wire", "split"), HEADER + be(2) + entry)
     reject(peer, ("wire", "assemble"), be(len(frame)) + be(1) + blob(entry[:9]) + blob(entry[9:]))
     print(f"Checked {len(shapes)} payload shapes, {len(pools)} pool shapes and seven refusals.")
+    if not args.skip_fill:
+        offers = [(0, 0), (1, 8), (1, 8, 19), (1, 8, 507), (1, 8, 508),
+                  (7, 1), (8, 8), (8, 8, 316), (17, 16, 2172),
+                  # Offer 16 would close the mixed block. At 5800 it cannot
+                  # fit, so the smaller offer 17 is still considered. At 5992
+                  # offer 16 fits and the close takes precedence.
+                  (18, 8, 5800), (18, 8, 5992), (128, 8, 12000),
+                  (4096, 8), (11793, 8), (5, 32768, 2097152)]
+        rng = random.Random(618509)
+        for _ in range(args.random_fill):
+            count, words = rng.randint(0, 257), rng.randint(0, 192)
+            offers.append((count, words, rng.randint(19, 19 + count * (233 + 32 * words))))
+        for shape in offers:
+            fill(peer, *shape)
+        reject(peer, ("verify", "fill", 1, 8, 18))
+        reject(peer, ("verify", "fill-mixed", 1, 8, 5767169))
+        print(f"Checked {len(offers)} offer shapes in both Fill modes and two invalid caps.")
     if args.checkout:
         golden(peer, args.checkout)
 

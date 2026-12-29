@@ -51,6 +51,48 @@ use consensus_profile::{MAX_PART_BYTES, StreamFinPart};
     write(src / "reservation.rs", "#[allow(dead_code)]\n" + outcome)
     # Reuse exactly the admission benchmark's synthetic validated transactions.
     write(src / "fixture.rs", extract((PEERS / "pool.rs").read_text(), "fn fixture("))
+    prepare_fill(ref, src)
+
+
+def between(source, start, end):
+    left = source.index(start)
+    return source[left : source.index(end, left)]
+
+
+def prepare_fill(ref, src):
+    # Candidate preparation is a setup task. Use the same transaction forms
+    # that the parallel builder passes by reference into its decision step.
+    production = ref / "domains/block-production/mc-block-production/src/candidate"
+    execution = ref / "domains/execution/mc-exec/src"
+    write(src / "convert.rs", (production / "convert.rs").read_text())
+    context = (execution / "production_context.rs").read_text()
+    errors = (execution / "candidate/error.rs").read_text()
+    execute = (execution / "candidate/execute.rs").read_text()
+    rejection = (execution / "candidate/rejection.rs").read_text()
+    write(src / "executable.rs", "\n".join((
+        extract(context, "#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]\n"
+                         "pub enum ExecutionInputsMismatch {"),
+        errors[errors.index("/// Why a candidate could not be executed."):],
+        extract(rejection, "#[derive(Clone, Debug, PartialEq)]\npub enum RejectionCause {"),
+        between(execute, "const CANDIDATE_FLAGS:", "impl TxOutcome {"),
+    )))
+
+    # Preserve complete method bodies. Omit BuildJob and fill_block, whose
+    # service and scheduling dependencies the ready-offer path does not use.
+    build = (production / "build.rs").read_text()
+    errors = (production / "error.rs").read_text()
+    progress = (production / "progress.rs").read_text()
+    refused = (production / "refused.rs").read_text()
+    timing = (production / "timing.rs").read_text()
+    write(src / "decision.rs", "\n".join((
+        between(errors, "/// An execution input that failed a bound.", "impl PeerInvalid {"),
+        between(progress, "/// One report of a running build.", "impl<D: ParallelRootStorage>"),
+        extract(timing, "#[derive(Debug, Clone, Copy, PartialEq, Eq)]\npub(crate) enum BuildClose {"),
+        extract(build, "pub(super) trait ExecuteOffer {"),
+        between(build, "#[derive(Clone, Copy)]\npub(super) struct Ready", "    /// This fill, reporting"),
+        build[build.index("    /// Decide one offer in a parallel build"):],
+        between(refused, "const WHY_CHARS:", "impl<D: ParallelRootStorage>"),
+    )))
 
 
 def main():

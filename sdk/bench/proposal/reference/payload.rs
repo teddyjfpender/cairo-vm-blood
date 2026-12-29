@@ -10,9 +10,9 @@ use std::{
     io::{self, Read, Write},
 };
 
-const LIMITS: Limits = Limits::v1(65536, MAX_PAYLOAD_BYTES, 2097152);
+pub(crate) const LIMITS: Limits = Limits::v1(65536, MAX_PAYLOAD_BYTES, 2097152);
 
-fn fixture(count: usize, words: usize) -> Result<CandidatePayload> {
+pub(crate) fn fixture(count: usize, words: usize, mixed: bool) -> Result<CandidatePayload> {
     // A V3 Invoke with two opaque signature words and three bounds.
     let room = LIMITS.max_payload_bytes() - PAYLOAD_HEADER_BYTES;
     if words > room / 32
@@ -27,6 +27,11 @@ fn fixture(count: usize, words: usize) -> Result<CandidatePayload> {
     };
     let transactions = (0..count as u64)
         .map(|i| {
+            let words = if mixed && i % 4 == 1 {
+                words / 4
+            } else {
+                words
+            };
             Transaction::InvokeV3(InvokeV3 {
                 sender_address: Felt::from_u64(i % 1024 + 1),
                 nonce: Felt::from_u64(i / 1024),
@@ -71,7 +76,7 @@ fn summary(payload_len: u32, count: u32) -> StreamFinPart {
 }
 
 pub fn run(run: Run, mode: &str, count: usize, words: usize) -> Result<()> {
-    let payload = fixture(count, words)?;
+    let payload = fixture(count, words, false)?;
     match mode {
         "size" => run.measure(|mut out| {
             let mut total = 0;

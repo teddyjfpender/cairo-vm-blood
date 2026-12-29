@@ -13,6 +13,7 @@ python3 sdk/bench/proposal/reference/check.py "$peer" --checkout "$ref"
 "$peer" wire id < build/proposal.bin > build/proposal-id.bin
 "$peer" bind 10 128 8
 "$peer" reserve 10 1024 8 4096
+"$peer" fill-mixed 10 1024 8 131072
 ```
 
 The build checks the clean revision, uses the pinned node toolchain and lockfile, and rejects extra resolved packages apart from the adapter. It builds in `proposal-project` in the native peer build directory. Options include `--offline` for a populated cache, `--jobs N` for compile parallelism (default four), and `--out-dir DIR` for alternate scratch space. Give each checkout its own scratch directory. The release configuration uses the node's production settings and native CPU instructions.
@@ -21,7 +22,7 @@ The build checks the clean revision, uses the pinned node toolchain and lockfile
 
 ## Measurement contract
 
-`MODE LOOPS A B [BUDGET]` reports elapsed monotonic nanoseconds and the sum of the per-cycle counters as two decimal integers. Input generation, pool insertion and preparation of the input for each isolated stage occur before the timer. Each cycle includes the cost of allocating and dropping its outputs. `verify MODE A B [BUDGET]` writes one complete binary result with no trailing newline. Compare all verification bytes before collecting timings. The counters alone cannot detect reordering or content changes.
+`MODE LOOPS A B [LIMIT]` reports elapsed monotonic nanoseconds and the sum of the per-cycle counters as two decimal integers. Input generation, pool insertion and preparation of the input for each isolated stage occur before the timer. Each cycle includes the cost of allocating and dropping its outputs. `verify MODE A B [LIMIT]` writes one complete binary result with no trailing newline. Compare all verification bytes before collecting timings. The counters alone cannot detect reordering or content changes.
 
 ### Payload and stream
 
@@ -52,6 +53,25 @@ The build copies the [mc-mempool inner modules][pool] unchanged and imports the 
 
 `reserve` reads the returned shared handles. `reserve-copy` also performs the [service's owned transaction conversion][copy] before observing the arrivals. Both exclude async service locks, backend height lookup, settlement and cleanup of abandoned owners. Compare `reserve-copy` only when both peers produce owned transactions. Verification returns the ordered arrival times as little-endian u64 values. The counter sums those times.
 
+### Filling a candidate from prepared offers
+
+`fill LOOPS COUNT WORDS [CAP]` and `fill-mixed LOOPS COUNT WORDS [CAP]` drive [the node's ready-offer path][fill]. CAP limits the entire output in bytes, from 19 through 5,767,168 inclusive. Its default is 5,767,168. Both inputs follow the Invoke fixture above, with the original full-width size formula bounding the input. Both modes encode the final payload in the timed cycle, return its length as the counter, and emit it in full under `verify`.
+
+The adapter prepares the offers before timing. Each uses a distinct synthetic ID `i + 1` for both its mempool and ready hashes. Rust converts each typed offer using [the node conversion][convert], `ValidatedTransaction::into_blockifier_for_sequencing` and [CandidateTx::verified][executable]. It checks that the flags and ID survive conversion. The prepared forms and fixture remain resident, which affects process memory even though the timer excludes setup. IDs are opaque inputs. Transaction hashing and account validation are outside the workload.
+
+Each cycle creates a fresh `Fill` and submits the offers in order to `Fill::step` with a precomputed `Ready`. The code checks its deadline, computes the entry length and checks the remaining payload budget before consulting the scripted executor. A skipped offer leaves the remaining budget available to later offers. A successful offer records the included hash, stores the executable transaction clone and appends its owned payload transaction. The Rust loop clones each typed input before handing it to the consuming method. This ownership cost is included. The verification path also checks that the included executable IDs correspond to the accepted input subsequence.
+
+`fill` reports `Included` on every execution. `fill-mixed` shortens calldata to `floor(WORDS / 4)` for `i % 4 == 1`. Its outcomes use the original zero-based offer index, including any earlier skipped offers. The first matching row applies.
+
+| Condition | Scripted outcome |
+| --- | --- |
+| `i == COUNT − floor(COUNT / 8)` | `BlockFull` ends selection before that transaction |
+| `i % 8 == 2` | Nonce rejection |
+| `i % 8 == 5` | Transaction rejection with reason `transaction` |
+| Otherwise | Included |
+
+[build.py](build.py) extracts the complete `Fill::new`, `step`, `offer`, [refusal methods][refusal] and required upstream transaction and outcome types. The [adapter](fill.rs) supplies the codec limits and the `ExecuteOffer` implementation. It provides types for unused scheduler handles and fails the run if the node requests serial preparation. It exercises only the already-prepared branch with matching, unique IDs. The benchmark excludes the scheduler, real execution, rejection classification from VM errors, resource accounting beyond the payload cap, state roots and persistence. It makes no throughput claim for an executing node. The verifier covers both schedules under fifteen shapes and rejects invalid caps. Use `--random-fill 56` to add 56 deterministic input shapes, or `--skip-fill` to check an older executable without these commands.
+
 ## Independent byte inputs
 
 `wire decode` reads a frame and re-encodes its decoded content. `wire id` returns the raw validated payload identifier. `wire split` returns the length-prefixed batches. `wire assemble` expects a big-endian u32 payload length, a big-endian u32 entry count and those batches. It returns the reconstructed frame. Each command reads stdin to EOF, bounds its input and exits nonzero on an error. Compare the shared v1 payload subset when the SDK excludes dev storage transactions.
@@ -64,8 +84,11 @@ The build copies the [mc-mempool inner modules][pool] unchanged and imports the 
 [profile]: https://github.com/starknet-innovation/perseverance/tree/baafacf8c9a62832d825d9c4b7d08b05399e36e4/protocol/profiles/consensus-profile
 [vectors]: https://github.com/starknet-innovation/perseverance/blob/baafacf8c9a62832d825d9c4b7d08b05399e36e4/protocol/commitments/candidate-value/tests/fixtures/candidate-value-v1.json
 [v2]: https://github.com/starknet-innovation/perseverance/blob/baafacf8c9a62832d825d9c4b7d08b05399e36e4/domains/consensus/stream/src/v2.rs
-[fill]: https://github.com/starknet-innovation/perseverance/blob/baafacf8c9a62832d825d9c4b7d08b05399e36e4/domains/block-production/mc-block-production/src/candidate/build.rs#L432-L502
+[fill]: https://github.com/starknet-innovation/perseverance/blob/baafacf8c9a62832d825d9c4b7d08b05399e36e4/domains/block-production/mc-block-production/src/candidate/build.rs#L271-L502
 [bind]: https://github.com/starknet-innovation/perseverance/blob/baafacf8c9a62832d825d9c4b7d08b05399e36e4/domains/block-production/mc-block-production/src/candidate/bind.rs#L83-L85
 [pool]: https://github.com/starknet-innovation/perseverance/tree/baafacf8c9a62832d825d9c4b7d08b05399e36e4/domains/admission/mc-mempool/src/inner
 [selection]: https://github.com/starknet-innovation/perseverance/blob/baafacf8c9a62832d825d9c4b7d08b05399e36e4/domains/block-production/mc-block-production/src/candidate/set.rs#L434-L443
 [copy]: https://github.com/starknet-innovation/perseverance/blob/baafacf8c9a62832d825d9c4b7d08b05399e36e4/domains/admission/mc-mempool/src/reservation.rs#L194-L201
+[convert]: https://github.com/starknet-innovation/perseverance/blob/baafacf8c9a62832d825d9c4b7d08b05399e36e4/domains/block-production/mc-block-production/src/candidate/convert.rs
+[executable]: https://github.com/starknet-innovation/perseverance/blob/baafacf8c9a62832d825d9c4b7d08b05399e36e4/domains/execution/mc-exec/src/candidate/execute.rs#L53-L253
+[refusal]: https://github.com/starknet-innovation/perseverance/blob/baafacf8c9a62832d825d9c4b7d08b05399e36e4/domains/block-production/mc-block-production/src/candidate/refused.rs#L51-L84

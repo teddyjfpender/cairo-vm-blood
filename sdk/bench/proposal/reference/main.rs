@@ -8,8 +8,11 @@ use std::{
     time::Instant,
 };
 
+#[allow(dead_code, unexpected_cfgs)]
+mod convert;
 #[allow(dead_code)]
 mod error;
+mod fill;
 #[allow(dead_code, unused_imports, unexpected_cfgs)]
 mod inner;
 mod payload;
@@ -21,6 +24,7 @@ type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 const USAGE: &str = "usage:
   proposal-reference [verify] MODE [LOOPS] COUNT WORDS
+  proposal-reference [verify] fill|fill-mixed [LOOPS] COUNT WORDS [CAP]
   proposal-reference [verify] reserve|reserve-copy [LOOPS] ACCOUNTS DEPTH [BUDGET]
   proposal-reference wire decode|id|split|assemble < data.bin
 MODE is size, encode, decode, id, split, assemble, build or bind. Omit LOOPS when verifying.";
@@ -47,6 +51,10 @@ fn main() -> Result<()> {
     let run = Run { verify, loops };
     let (a, b) = (a.parse::<usize>()?, b.parse::<usize>()?);
     match mode {
+        "fill" | "fill-mixed" if extra.len() <= 1 => {
+            let cap = extra.first().map(|x| x.parse()).transpose()?;
+            fill::run(run, a, b, cap, mode == "fill-mixed")
+        }
         "reserve" | "reserve-copy" if extra.len() <= 1 => {
             let budget = extra.first().map(|x| x.parse()).transpose()?;
             reserve::run(run, a, b, budget, mode == "reserve-copy")
