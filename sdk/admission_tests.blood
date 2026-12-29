@@ -122,3 +122,33 @@ test "admission expiry sweeps strictly before cutoff ordered by address then non
     assert removed.len() == 12 && p.len() == 0
     for i in 0u64..12 { assert removed[i].payload_id == i }
 }
+
+test "reservation routing distinguishes identical writers and live generations of one slot" {
+    let limits = PoolLimits { max_transactions: 1, max_bytes: 1024, pool_id: 43 }
+    let a = AdmissionPool.new(limits)?
+    limits.pool_id = 44
+    let b = AdmissionPool.new(limits)?
+    let z = felt(0)
+    let _ = a.insert(ticket(7, 0, 1, 42), z, 42)?
+    let _ = b.insert(ticket(7, 0, 1, 42), z, 42)?
+    let old = a.reserve_next()?
+    let .Ok(other) = try b.reserve_next() else {
+        let _ = a.release(move old)
+        fail AdmissionError.Missing
+    }
+    let distinct = old.pool_id() == 43 && other.pool_id() == 44 && !live_reservation(b, old)
+    let released = b.release(move other)
+    let gone: Vec<Admission> = []
+    let .Ok(next) = try {
+        a.advance(felt(7), felt(1), mut gone)?
+        let _ = a.insert(ticket(7, 0, 1, 42), z, 42)?
+        a.reserve_next()?
+    } else {
+        let _ = a.release(move old)
+        fail AdmissionError.Missing
+    }
+    let stale = a.commit(move old)
+    let actual = a.commit(move next)
+    assert distinct && released && gone.len() == 1 && stale.is_none()
+    assert actual is .Some(tx) && tx.hash == felt(42) && a.len() == 0
+}

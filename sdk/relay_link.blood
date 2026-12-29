@@ -3,6 +3,8 @@
 namespace starknet
 
 pub struct LinkLimits {
+    /// Route late acknowledgements by connection generation across reconnects.
+    pub connection_id: u64 = 0
     pub max_items: u64 = 8192
     pub max_bytes: u64 = 33554432
     pub flights: u64 = 2
@@ -28,11 +30,14 @@ pub enum LinkOffer { Queued, Busy, Pending, Known, Announce }
 
 @derive(Copy, Eq, Show)
 pub struct PushTicket {
+    priv connection_id: u64
     priv id: u64
     pub count: u64
     pub bytes: u64
     pub deadline: u64
 }
+
+pub fn PushTicket.connection_id(ticket: PushTicket) -> u64 { ticket.connection_id }
 
 @derive(Copy, Eq, Show)
 pub enum LinkPoll { Idle, WaitUntil(u64), Push(PushTicket) }

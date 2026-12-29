@@ -75,7 +75,10 @@ pub fn RelayLink.poll(mut link: RelayLink, now: u64, mut out: Vec<u8>) -> LinkPo
     link.traffic.credit -= cost(link.traffic, size)
     link.messages.credit -= cost(link.messages, 1)
     link.sequence += 1
-    let ticket = PushTicket { id: link.sequence, count, bytes: size, deadline: now.saturating_add(link.limits.timeout_ms) }
+    let ticket = PushTicket {
+        connection_id: link.limits.connection_id, id: link.sequence,
+        count, bytes: size, deadline: now.saturating_add(link.limits.timeout_ms)
+    }
     link.queue.first = at
     if at == NO_SLOT { link.queue.last = NO_SLOT }
     link.slots[last].next = NO_SLOT

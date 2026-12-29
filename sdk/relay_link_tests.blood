@@ -102,3 +102,19 @@ test "strict item bursts split batches and ignore a disabled byte bucket" {
     assert link.poll(201, mut wire)? == .WaitUntil(400)
     assert link.poll(400, mut wire)? is .Push(b) && b.count == 2
 }
+
+test "an acknowledgment from a previous connection cannot complete an identical new flight" {
+    let net = test_relay_network()
+    let a = RelayLink.new(net, LinkLimits { connection_id: 12, linger_ms: 0 })?
+    let b = RelayLink.new(net, LinkLimits { connection_id: 13, linger_ms: 0 })?
+    let msg = RelayItemView { kind: .Invoke, payload: "a" }
+    let wire: Vec<u8> = []
+    assert a.offer(felt(1), msg, 0)? == .Queued
+    assert b.offer(felt(1), msg, 0)? == .Queued
+    let .Push(old) = a.poll(0, mut wire)? else { fail RelayError.Kind }
+    let .Push(current) = b.poll(0, mut wire)? else { fail RelayError.Kind }
+    let ack = net.encode(.Ack)?
+    assert old.connection_id() == 12 && current.connection_id() == 13
+    assert b.ack(old, ack, 1)? is .None && b.refuse(old, 1) is .None
+    assert b.in_flight() == 1 && b.ack(current, ack, 1)? is .Some(outcome) && outcome.delivered == 1
+}

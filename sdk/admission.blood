@@ -19,6 +19,8 @@ pub enum AdmissionKind { Invoke, DeployAccount, Declare, L1Handler }
 /// count and a fixed per-entry charge. max_transactions also bounds indexes.
 @derive(Copy)
 pub struct PoolLimits {
+    /// Host routing ID for reservations. Use distinct IDs for concurrent writers.
+    pub pool_id: u64 = 0
     pub max_transactions: u64
     pub max_bytes: u64
     pub max_declares: u64 = std.u64.MAX
@@ -370,10 +372,13 @@ pub fn AdmissionPool.expire(mut pool: AdmissionPool, now: u64, budget: u64, mut 
 /// chain nonce may invalidate a lease while the consumer is executing.
 /// The returned handle must go back to the pool that issued it.
 pub linear struct Reservation {
+    priv pool_id: u64
     priv slot: u64
     priv token: u64
     priv hash: Felt
 }
+
+pub fn Reservation.pool_id(lease: Reservation) -> u64 { lease.pool_id }
 
 pub fn Reservation.hash(lease: Reservation) -> Felt { lease.hash }
 
@@ -386,17 +391,17 @@ pub fn AdmissionPool.reserve_next(mut pool: AdmissionPool) -> Reservation fails 
     pool.slots[slot].reservation = pool.sequence
     heap_drop(mut pool.ready, owner, .Ready(pool.accounts))
     if pool.limits.ttl_ms != 0 { heap_drop(mut pool.expiry, slot, .Expiry(pool.slots)) }
-    Reservation { slot, token: pool.sequence, hash: pool.slots[slot].tx.hash }
+    Reservation { pool_id: pool.limits.pool_id, slot, token: pool.sequence, hash: pool.slots[slot].tx.hash }
 }
 
 priv fn live_reservation(pool: AdmissionPool, lease: Reservation) -> bool {
-    lease.slot < pool.slots.len() && pool.slots[lease.slot].reservation == lease.token &&
+    lease.pool_id == pool.limits.pool_id && lease.slot < pool.slots.len() && pool.slots[lease.slot].reservation == lease.token &&
         pool.slots[lease.slot].tx.hash == lease.hash && pool.by_hash.get_cloned(lease.hash) == .Some(lease.slot)
 }
 
 pub fn AdmissionPool.release(mut pool: AdmissionPool, move lease: Reservation) -> bool {
     let live = live_reservation(pool, lease)
-    let Reservation { slot, token: _, hash: _ } = lease
+    let Reservation { slot, .. } = lease
     if !live { return false }
     let owner = pool.slots[slot].owner
     pool.slots[slot].reservation = 0
@@ -409,7 +414,7 @@ pub fn AdmissionPool.release(mut pool: AdmissionPool, move lease: Reservation) -
 
 pub fn AdmissionPool.commit(mut pool: AdmissionPool, move lease: Reservation) -> Option<Admission> {
     let live = live_reservation(pool, lease)
-    let Reservation { slot, token: _, hash: _ } = lease
+    let Reservation { slot, .. } = lease
     if !live { return .None }
     .Some(unlink_slot(mut pool, slot))
 }
