@@ -65,3 +65,33 @@ test "relay queue byte pressure, churn and zero-cache paths stay bounded" {
     let (a, b) = seen.sizes()
     assert a == 0 && b == 0
 }
+
+test "seen cache handles bucket collisions, expiry and a full working set without growing" {
+    let cache = RelaySeen.new(257, 10000, 1)
+    // Distinct keys sharing one bucket even after the last resize.
+    let keys: Vec<RelayDigest> = []
+    let i = 0u64
+    while keys.len() < 258 {
+        let key = seen_id(felt(i))
+        if seen_bucket(key, 512) == 0 { keys.push(key) }
+        i += 1
+    }
+    for n in 0u64..257 {
+        cache.record(keys[n], .Some(felt(n)), .Admitted, 0)
+    }
+    for n in 0u64..257 {
+        assert cache.bytes_seen(keys[n], 1) == .Admitted(felt(n))
+    }
+    cache.record(keys[257], .None, .Pending, 1)
+    assert cache.bytes_seen(keys[0], 1) == .Missing
+    assert cache.bytes_seen(keys[257], 2) == .Missing
+    for n in 1u64..257 {
+        if n % 2 == 0 { cache.record(keys[n], .None, .Local, 3) }
+        else { assert cache.bytes_seen(keys[n], 3) == .Admitted(felt(n)) }
+    }
+    for n in 0u64..257 {
+        cache.record(keys[n], .Some(felt(n)), .Admitted, 4)
+    }
+    assert cache.bytes.buckets.len() == 512 && cache.bytes.slots.len() == 257
+    assert cache.bytes.count == 257 && cache.hashes.count == 257
+}

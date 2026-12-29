@@ -34,24 +34,66 @@ pub fn relay_digest(kind: RelayTxKind, payload: [u8]) -> RelayDigest {
 }
 
 @derive(Copy)
-priv struct SeenEntry<K, V> {
-    key: K
+priv struct SeenEntry<V> {
+    key: RelayDigest
     value: V
     until: u64
+    next: u64 = NO_SLOT
     older: u64 = NO_SLOT
     newer: u64 = NO_SLOT
 }
 
-priv struct Recent<K, V> {
-    index: Map<K, u64>
-    slots: Vec<SeenEntry<K, V>> = []
+priv struct Recent<V> {
+    buckets: Vec<u64> = []
+    count: u64 = 0
+    slots: Vec<SeenEntry<V>> = []
     oldest: u64 = NO_SLOT
     newest: u64 = NO_SLOT
     free: u64 = NO_SLOT
     limit: u64
 }
 
-priv fn seen_unlink<K, V>(mut cache: Recent<K, V>, at: u64) {
+// A bucket holds a slot number. The chain shares the LRU's storage so
+// replacing the oldest item never moves a second key or leaves tombstones.
+priv fn seen_id(id: Felt) -> RelayDigest {
+    RelayDigest { a: id.a, b: id.b, c: id.c, d: id.d }
+}
+
+// Fold all four limbs for table placement only. Full key equality decides a hit.
+priv fn seen_bucket(key: RelayDigest, size: u64) -> u64 {
+    let a = std.hash.wymix(key.a ^ 0xa0761d6478bd642f, key.b ^ 0xe7037ed1a0b428db)
+    let b = std.hash.wymix(key.c ^ 0x8ebc6af09c88c6e3, key.d ^ 0x589965cc75374cc3)
+    std.hash.mix64(a ^ b) & (size - 1)
+}
+
+priv fn seen_find<V>(cache: Recent<V>, key: RelayDigest) -> Option<u64> {
+    if cache.count == 0 { return .None }
+    let at = cache.buckets[seen_bucket(key, cache.buckets.len())]
+    while at != NO_SLOT {
+        if cache.slots[at].key == key { return .Some(at) }
+        at = cache.slots[at].next
+    }
+    .None
+}
+
+priv fn seen_index<V>(mut cache: Recent<V>, at: u64) {
+    let b = seen_bucket(cache.slots[at].key, cache.buckets.len())
+    cache.slots[at].next = cache.buckets[b]
+    cache.buckets[b] = at
+}
+
+priv fn seen_grow<V>(mut cache: Recent<V>) {
+    if cache.count < cache.buckets.len() { return }
+    let size = if cache.count == 0 { 8u64 } else { 2 * cache.count }
+    cache.buckets = Vec.filled(size, NO_SLOT)
+    let cursor = cache.oldest
+    while cursor != NO_SLOT {
+        seen_index(mut cache, cursor)
+        cursor = cache.slots[cursor].newer
+    }
+}
+
+priv fn seen_unlink<V>(mut cache: Recent<V>, at: u64) {
     let older = cache.slots[at].older
     let newer = cache.slots[at].newer
     if older == NO_SLOT { cache.oldest = newer }
@@ -60,7 +102,7 @@ priv fn seen_unlink<K, V>(mut cache: Recent<K, V>, at: u64) {
     else { cache.slots[newer].older = older }
 }
 
-priv fn seen_link<K, V>(mut cache: Recent<K, V>, at: u64) {
+priv fn seen_link<V>(mut cache: Recent<V>, at: u64) {
     cache.slots[at].older = cache.newest
     cache.slots[at].newer = NO_SLOT
     if cache.newest == NO_SLOT { cache.oldest = at }
@@ -68,16 +110,23 @@ priv fn seen_link<K, V>(mut cache: Recent<K, V>, at: u64) {
     cache.newest = at
 }
 
-priv fn seen_remove<K: std.Copy + std.Eq + std.Hash, V>(mut cache: Recent<K, V>, at: u64) {
-    let _ = cache.index.remove(cache.slots[at].key)
+priv fn seen_remove<V>(mut cache: Recent<V>, at: u64) {
+    let b = seen_bucket(cache.slots[at].key, cache.buckets.len())
+    let prev = cache.buckets[b]
+    if prev == at { cache.buckets[b] = cache.slots[at].next }
+    else {
+        while cache.slots[prev].next != at { prev = cache.slots[prev].next }
+        cache.slots[prev].next = cache.slots[at].next
+    }
+    cache.count -= 1
     seen_unlink(mut cache, at)
     cache.slots[at].newer = cache.free
     cache.free = at
 }
 
-priv fn seen_get<K: std.Copy + std.Eq + std.Hash, V: std.Copy>(mut cache: Recent<K, V>, key: K, now: u64)
+priv fn seen_get<V: std.Copy>(mut cache: Recent<V>, key: RelayDigest, now: u64)
     -> Option<V> {
-    let .Some(at) = cache.index.get_cloned(key) else { return .None }
+    let .Some(at) = seen_find(cache, key) else { return .None }
     if cache.slots[at].until <= now {
         seen_remove(mut cache, at)
         return .None
@@ -89,9 +138,9 @@ priv fn seen_get<K: std.Copy + std.Eq + std.Hash, V: std.Copy>(mut cache: Recent
     .Some(cache.slots[at].value)
 }
 
-priv fn seen_put<K: std.Copy + std.Eq + std.Hash, V: std.Copy>(mut cache: Recent<K, V>, key: K, value: V, until: u64) {
+priv fn seen_put<V: std.Copy>(mut cache: Recent<V>, key: RelayDigest, value: V, until: u64) {
     if cache.limit == 0 { return }
-    if cache.index.get_cloned(key) is .Some(id) {
+    if seen_find(cache, key) is .Some(id) {
         cache.slots[id].value = value
         cache.slots[id].until = until
         if id != cache.newest {
@@ -100,12 +149,13 @@ priv fn seen_put<K: std.Copy + std.Eq + std.Hash, V: std.Copy>(mut cache: Recent
         }
         return
     }
-    if cache.index.len() == cache.limit {
+    if cache.count == cache.limit {
         let expired = cache.oldest
         seen_remove(mut cache, expired)
     }
+    seen_grow(mut cache)
     let at = cache.free
-    let entry = SeenEntry<K, V> { key, value, until }
+    let entry = SeenEntry<V> { key, value, until }
     if at == NO_SLOT {
         at = cache.slots.len()
         cache.slots.push(move entry)
@@ -113,26 +163,27 @@ priv fn seen_put<K: std.Copy + std.Eq + std.Hash, V: std.Copy>(mut cache: Recent
         cache.free = cache.slots[at].newer
         cache.slots[at] = move entry
     }
-    cache.index.insert(key.clone(), at)
+    seen_index(mut cache, at)
+    cache.count += 1
     seen_link(mut cache, at)
 }
 
 pub struct RelaySeen {
-    priv bytes: Recent<RelayDigest, Option<Felt>>
-    priv hashes: Recent<Felt, bool>
+    priv bytes: Recent<Option<Felt>>
+    priv hashes: Recent<bool>
     priv mempool_ttl_ms: u64
     priv short_ttl_ms: u64
 }
 
 pub fn RelaySeen.new(entries: u64, mempool_ttl_ms: u64, short_ttl_ms: u64) -> RelaySeen {
     RelaySeen {
-        bytes: Recent<RelayDigest, Option<Felt>> { index: Map.new<RelayDigest, u64>(), limit: entries },
-        hashes: Recent<Felt, bool> { index: Map.new<Felt, u64>(), limit: entries },
+        bytes: Recent<Option<Felt>> { limit: entries },
+        hashes: Recent<bool> { limit: entries },
         mempool_ttl_ms, short_ttl_ms
     }
 }
 
-pub fn RelaySeen.sizes(seen: RelaySeen) -> (u64, u64) { (seen.bytes.index.len(), seen.hashes.index.len()) }
+pub fn RelaySeen.sizes(seen: RelaySeen) -> (u64, u64) { (seen.bytes.count, seen.hashes.count) }
 
 pub fn RelaySeen.bytes_seen(mut seen: RelaySeen, digest: RelayDigest, now: u64) -> SeenBytes {
     match seen_get(mut seen.bytes, digest, now) {
@@ -143,17 +194,17 @@ pub fn RelaySeen.bytes_seen(mut seen: RelaySeen, digest: RelayDigest, now: u64) 
 }
 
 pub fn RelaySeen.identity_seen(mut seen: RelaySeen, hash: Felt, now: u64) -> bool {
-    seen_get(mut seen.hashes, hash, now).is_some()
+    seen_get(mut seen.hashes, seen_id(hash), now).is_some()
 }
 
 pub fn RelaySeen.record(mut seen: RelaySeen, digest: RelayDigest, hash: Option<Felt>, verdict: RelayVerdict, now: u64) {
     if verdict == .Local {
-        if seen.bytes.index.get_cloned(digest) is .Some(i) { seen_remove(mut seen.bytes, i) }
+        if seen_find(seen.bytes, digest) is .Some(i) { seen_remove(mut seen.bytes, i) }
         return
     }
     let ttl = if verdict == .Admitted || verdict == .Intrinsic { seen.mempool_ttl_ms } else { seen.short_ttl_ms }
     let until = if now > std.u64.MAX - ttl { std.u64.MAX } else { now + ttl }
     let admitted: Option<Felt> = if verdict == .Admitted { hash } else { .None }
     seen_put(mut seen.bytes, digest, admitted, until)
-    if admitted is .Some(id) { seen_put(mut seen.hashes, id, true, until) }
+    if admitted is .Some(id) { seen_put(mut seen.hashes, seen_id(id), true, until) }
 }
