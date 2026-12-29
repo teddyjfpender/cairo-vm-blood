@@ -1,0 +1,209 @@
+namespace proposal
+
+priv const MAX_U32: u64 = 4294967295
+
+@inline(always)
+priv fn require_word(x: starknet.Felt) fails { Error } {
+    if !starknet.canonical(x) { fail .NonCanonicalFelt }
+}
+
+priv fn list_bytes(words: [starknet.Felt]) -> u64 fails { Error } {
+    if words.len() > MAX_U32 { fail .PayloadBytes }
+    4 + 32 * words.len()
+}
+
+priv fn fees_bytes(f: Fees) -> u64 fails { Error } {
+    // Nonce, two mandatory bounds, presence tag, tip and two DA modes.
+    91 + (if f.data.is_some() { 24u64 } else { 0u64 }) +
+        list_bytes(f.signature)? + list_bytes(f.paymaster)?
+}
+
+priv fn class_bytes(c: Sierra, limits: Limits) -> u64 fails { Error } {
+    if c.version.len() > 65535 || c.program.len() > MAX_U32 || c.abi.len() > MAX_U32 ||
+        c.constructor.len() > MAX_U32 || c.external.len() > MAX_U32 || c.handler.len() > MAX_U32 {
+        fail .ClassBytes
+    }
+    let count = c.constructor.len() + c.external.len() + c.handler.len()
+    let n = 22 + 32 * c.program.len() + 40 * count + c.version.len() + c.abi.len()
+    if n > limits.max_class_bytes { fail .ClassBytes }
+    for b in c.version { if b >= 128 { fail .NotAscii } }
+    n
+}
+
+// All variable counts have already been bounded to u32 before multiplication.
+// This pass touches list lengths, not their contents.
+priv fn shape(tx: Parts, limits: Limits) -> (u8, u64) fails { Error } {
+    if limits.max_txs == 0 { fail .Transactions }
+    let (tag, body) = match tx {
+        .Invoke(f, _, calldata, deployment, facts) => {
+            let n = 33 + fees_bytes(f)? + list_bytes(calldata)? + list_bytes(deployment)?
+            if facts is .Some(words) {
+                if words.is_empty() { fail .EmptyProofFacts }
+                n += list_bytes(words)?
+            }
+            (1u8, n)
+        }
+        .Declare(f, _, _, _, deployment, c) => {
+            (2u8, 96 + fees_bytes(f)? + list_bytes(deployment)? + class_bytes(c, limits)?)
+        }
+        .Deploy(f, _, calldata, _) => (3u8, 64 + fees_bytes(f)? + list_bytes(calldata)?)
+        .Handler(_, _, _, _, calldata, _) => (16u8, 120 + list_bytes(calldata)?)
+    }
+    if body > MAX_U32 || PAYLOAD_HEADER_BYTES + 5 + body > limits.max_payload_bytes { fail .PayloadBytes }
+    (tag, body + 5)
+}
+
+// Validation and serialization share the same traversal. In measure mode
+// the writer never reserves space or materializes the body.
+@inline(always)
+priv fn put_word(mut out: Vec<u8>, x: starknet.Felt, emit: bool) fails { Error } {
+    require_word(x)?
+    if emit {
+        out.push_u64_be(x.d)
+        out.push_u64_be(x.c)
+        out.push_u64_be(x.b)
+        out.push_u64_be(x.a)
+    }
+}
+
+priv fn put_list(mut out: Vec<u8>, words: [starknet.Felt], emit: bool) fails { Error } {
+    if emit {
+        out.push_u32_be(words.len().to_u32())
+        for x in words { put_word(mut out, x, true)? }
+    } else {
+        for x in words { require_word(x)? }
+    }
+}
+
+priv fn put_128(mut out: Vec<u8>, x: starknet.U128) {
+    out.push_u64_be(x.high)
+    out.push_u64_be(x.low)
+}
+
+priv fn put_bound(mut out: Vec<u8>, b: starknet.ResourceBounds) {
+    out.push_u64_be(b.max_amount)
+    put_128(mut out, b.max_price_per_unit)
+}
+
+priv fn put_nonce(mut out: Vec<u8>, fees: Fees, emit: bool) fails { Error } {
+    put_list(mut out, fees.signature, emit)?
+    put_word(mut out, fees.nonce, emit)?
+}
+
+priv fn put_fees(mut out: Vec<u8>, fees: Fees, emit: bool) fails { Error } {
+    if emit {
+        put_bound(mut out, fees.l1)
+        put_bound(mut out, fees.l2)
+        if fees.data is .Some(bound) {
+            out.push_byte(1)
+            put_bound(mut out, bound)
+        } else { out.push_byte(0) }
+        out.push_u64_be(fees.tip)
+    }
+    put_list(mut out, fees.paymaster, emit)?
+}
+
+priv fn put_modes(mut out: Vec<u8>, fees: Fees) {
+    out.push_byte(if fees.nonce_da == .L1 { 0 } else { 1 })
+    out.push_byte(if fees.fee_da == .L1 { 0 } else { 1 })
+}
+
+priv fn put_points(mut out: Vec<u8>, points: [starknet.SierraEntryPoint], emit: bool) fails { Error } {
+    if emit { out.push_u32_be(points.len().to_u32()) }
+    for point in points {
+        put_word(mut out, point.selector, emit)?
+        if emit { out.push_u64_be(point.function_idx) }
+    }
+}
+
+priv fn put_class(mut out: Vec<u8>, c: Sierra, emit: bool) fails { Error } {
+    put_list(mut out, c.program, emit)?
+    if emit {
+        out.push_u16_be(c.version.len().to_u16())
+        out.push_bytes(c.version)
+    }
+    put_points(mut out, c.constructor, emit)?
+    put_points(mut out, c.external, emit)?
+    put_points(mut out, c.handler, emit)?
+    if emit {
+        out.push_u32_be(c.abi.len().to_u32())
+        out.push_bytes(c.abi)
+    }
+}
+
+priv fn write_body(mut out: Vec<u8>, tx: Parts, emit: bool) fails { Error } {
+    match tx {
+        .Invoke(f, sender, calldata, deployment, facts) => {
+            put_word(mut out, sender, emit)?
+            put_list(mut out, calldata, emit)?
+            put_nonce(mut out, f, emit)?
+            put_fees(mut out, f, emit)?
+            put_list(mut out, deployment, emit)?
+            if emit { put_modes(mut out, f) }
+            if facts is .Some(words) {
+                if emit { out.push_byte(1) }
+                put_list(mut out, words, emit)?
+            } else if emit { out.push_byte(0) }
+        }
+        .Declare(f, sender, compiled, hash, deployment, c) => {
+            put_word(mut out, sender, emit)?
+            put_word(mut out, compiled, emit)?
+            put_nonce(mut out, f, emit)?
+            put_word(mut out, hash, emit)?
+            put_fees(mut out, f, emit)?
+            put_list(mut out, deployment, emit)?
+            if emit { put_modes(mut out, f) }
+            put_class(mut out, c, emit)?
+        }
+        .Deploy(f, salt, calldata, hash) => {
+            put_nonce(mut out, f, emit)?
+            put_word(mut out, salt, emit)?
+            put_list(mut out, calldata, emit)?
+            put_word(mut out, hash, emit)?
+            put_fees(mut out, f, emit)?
+            if emit { put_modes(mut out, f) }
+        }
+        .Handler(version, nonce, address, selector, calldata, fee) => {
+            put_word(mut out, version, emit)?
+            if emit { out.push_u64_be(nonce) }
+            put_word(mut out, address, emit)?
+            put_word(mut out, selector, emit)?
+            put_list(mut out, calldata, emit)?
+            if emit { put_128(mut out, fee) }
+        }
+    }
+}
+
+priv fn measure(tx: Parts, limits: Limits) -> u64 fails { Error } {
+    let (_, size) = shape(tx, limits)?
+    let scratch: Vec<u8> = []
+    write_body(mut scratch, tx, false)?
+    size
+}
+
+priv fn append_parts(mut out: Vec<u8>, tx: Parts, limits: Limits, remaining: u64) fails { Error } {
+    let (tag, size) = shape(tx, limits)?
+    if size > remaining || size > std.u64.MAX - out.len() { fail .PayloadBytes }
+    let start = out.len()
+    errdefer out.truncate(start)
+    out.reserve_u8(size)
+    out.push_byte(tag)
+    out.push_u32_be((size - 5).to_u32())
+    write_body(mut out, tx, true)?
+    if out.len() - start != size { fail .LengthMismatch }
+}
+
+/// Exact bytes added by this entry. Includes the five-byte entry header.
+pub fn entry_len(tx: Transaction, limits: Limits) -> u64 fails { Error } {
+    measure(parts(tx), limits)?
+}
+
+pub fn stored_entry_len(row: starknet.StoredTransaction, class: Option<view starknet.FlattenedSierraClass>,
+                        limits: Limits) -> u64 fails { Error } {
+    measure(stored_parts(row, class)?, limits)?
+}
+
+/// Append a single tagged, length-prefixed entry to a transport buffer.
+pub fn encode_entry_into(mut out: Vec<u8>, tx: Transaction, limits: Limits) fails { Error } {
+    append_parts(mut out, parts(tx), limits, limits.max_payload_bytes)?
+}

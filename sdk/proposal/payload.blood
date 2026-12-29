@@ -1,0 +1,141 @@
+namespace proposal
+
+priv fn put_header(mut out: Vec<u8>, magic: [u8]) {
+    out.push_bytes(magic)
+    out.push_u16_be(1)
+}
+
+priv fn header_room(count: u64, limits: Limits) fails { Error } {
+    if count > limits.max_txs.to_u64() { fail .Transactions }
+    if PAYLOAD_HEADER_BYTES + MIN_ENTRY_BYTES * count > limits.max_payload_bytes { fail .PayloadBytes }
+}
+
+pub fn encoded_len(txs: [Transaction], limits: Limits) -> u64 fails { Error } {
+    header_room(txs.len(), limits)?
+    let n = PAYLOAD_HEADER_BYTES
+    for tx in txs {
+        let size = entry_len(tx, limits)?
+        if size > limits.max_payload_bytes - n { fail .PayloadBytes }
+        n += size
+    }
+    n
+}
+
+/// Append one complete v1 frame. Failure preserves any existing prefix.
+pub fn encode_into(mut out: Vec<u8>, txs: [Transaction], limits: Limits) fails { Error } {
+    header_room(txs.len(), limits)?
+    let start = out.len()
+    errdefer out.truncate(start)
+    out.reserve_u8(PAYLOAD_HEADER_BYTES + MIN_ENTRY_BYTES * txs.len())
+    put_header(mut out, PAYLOAD_MAGIC)
+    out.push_u32_be(txs.len().to_u32())
+    for tx in txs {
+        let available = limits.max_payload_bytes - (out.len() - start)
+        append_parts(mut out, parts(tx), limits, available)?
+    }
+}
+
+pub fn encode(txs: [Transaction], limits: Limits) -> Vec<u8> fails { Error } {
+    let out: Vec<u8> = []
+    encode_into(mut out, txs, limits)?
+    move out
+}
+
+/// Owns an always-complete v1 frame. A failed push preserves bytes and count.
+/// The frame can be borrowed by a stream or moved out without a final copy.
+pub struct PayloadBuilder {
+    priv data: Vec<u8>
+    priv limits: Limits
+    priv count: u32 = 0
+    priv last: u64 = 0
+}
+
+pub fn PayloadBuilder.with_capacity(limits: Limits, bytes: u64) -> PayloadBuilder fails { Error } {
+    header_room(0, limits)?
+    if bytes > limits.max_payload_bytes { fail .PayloadBytes }
+    let data = Vec.with_capacity_u8(if bytes < PAYLOAD_HEADER_BYTES { PAYLOAD_HEADER_BYTES } else { bytes })
+    put_header(mut data, PAYLOAD_MAGIC)
+    data.push_u32_be(0)
+    PayloadBuilder { data: move data, limits }
+}
+
+pub fn PayloadBuilder.new(limits: Limits) -> PayloadBuilder fails { Error } {
+    PayloadBuilder.with_capacity(limits, PAYLOAD_HEADER_BYTES)?
+}
+
+pub fn PayloadBuilder.reset(mut b: PayloadBuilder) {
+    b.data.truncate(PAYLOAD_HEADER_BYTES)
+    std.bytes.store_u32_be_slice(mut b.data, 15, 0)
+    b.count = 0
+    b.last = 0
+}
+
+pub fn PayloadBuilder.bytes(b: PayloadBuilder) -> [u8] { b.data }
+pub fn PayloadBuilder.len(b: PayloadBuilder) -> u64 { b.data.len() }
+pub fn PayloadBuilder.count(b: PayloadBuilder) -> u32 { b.count }
+pub fn PayloadBuilder.finish(move b: PayloadBuilder) -> Vec<u8> { move b.data }
+
+/// Undo the most recent successful append using the saved pre-push length.
+/// Only one undo is retained. Any other offset leaves the frame unchanged.
+pub fn PayloadBuilder.rollback_last(mut b: PayloadBuilder, offset: u64) fails { Error } {
+    if b.last == 0 || offset != b.last { fail .InvalidRollback }
+    b.data.truncate(offset)
+    b.count -= 1
+    b.last = 0
+    std.bytes.store_u32_be_slice(mut b.data, 15, b.count)
+}
+
+priv fn advance(mut b: PayloadBuilder, previous: u64) {
+    b.last = previous
+    b.count += 1
+    std.bytes.store_u32_be_slice(mut b.data, 15, b.count)
+}
+
+priv fn append(mut b: PayloadBuilder, tx: Parts) fails { Error } {
+    if b.count >= b.limits.max_txs { fail .Transactions }
+    let previous = b.data.len()
+    let room = b.limits.max_payload_bytes - previous
+    append_parts(mut b.data, tx, b.limits, room)?
+    advance(mut b, previous)
+}
+
+pub fn PayloadBuilder.push(mut b: PayloadBuilder, tx: Transaction) fails { Error } {
+    append(mut b, parts(tx))?
+}
+
+/// Use the original flattened Sierra class on Declare only. Supply the same
+/// class previously validated by the host. This codec never recomputes hashes.
+pub fn PayloadBuilder.push_stored(mut b: PayloadBuilder, row: starknet.StoredTransaction,
+                                  class: Option<view starknet.FlattenedSierraClass>) fails { Error } {
+    append(mut b, stored_parts(row, class)?)?
+}
+
+/// Hash the canonical frame directly, without validation or a second buffer.
+pub fn PayloadBuilder.id(b: PayloadBuilder) -> [u8; 48] { payload_digest(b.data) }
+
+/// Unchecked SHA3-384 payload identity for canonical frames already validated
+/// by the caller. Use payload_id_of for bytes received from the network.
+pub fn payload_digest(frame: [u8]) -> [u8; 48] { identity("payload", frame) }
+
+pub fn PayloadBuilder.commitment(b: PayloadBuilder) -> [u8; 32] { payload_commitment(b.data) }
+
+priv fn identity(label: [u8], frame: [u8]) -> [u8; 48] {
+    let h = std.crypto.Sha3_384.new()
+    h.update(b"L1PQ/v1/")
+    h.update(label)
+    h.update([0u8])
+    h.update(frame)
+    h.finish()
+}
+
+/// The proven-path commitment on exact frame bytes. This does not validate
+/// the input. Use payload_id_of to obtain the distinct 48-byte identity.
+pub fn payload_commitment(bytes: [u8]) -> [u8; 32] {
+    let h = std.crypto.Blake2s.new()
+    h.update(b"perseverance/payload-commitment/v1")
+    h.update([0u8; 30])
+    h.update(bytes)
+    let digest = [0u8; 32]
+    h.finish_into(mut digest)
+    digest
+}

@@ -1,0 +1,196 @@
+namespace proposal
+
+// Retaining and scanning follow exactly the same field order and checks.
+// A scan keeps lists and strings in the original frame.
+priv fn body(mut r: Reader, tag: u8, limits: Limits, own: bool) -> Option<Transaction> fails { Error } {
+    match tag {
+        1 => {
+            let sender = read_word(mut r)?
+            let calldata = read_words(mut r, own)?
+            let signature = read_words(mut r, own)?
+            let nonce = read_word(mut r)?
+            let bounds = read_bounds(mut r)?
+            let tip = read_be64(mut r)?
+            let paymaster = read_words(mut r, own)?
+            let deployment = read_words(mut r, own)?
+            let nonce_da = read_da_mode(mut r)?
+            let fee_da = read_da_mode(mut r)?
+            let facts: Option<Vec<starknet.Felt>> = .None
+            if read_present(mut r)? {
+                let start = r.pos
+                let words = read_words(mut r, own)?
+                if r.pos - start == 4 { fail .EmptyProofFacts }
+                if own { facts = .Some(move words) }
+            }
+            if !own { return .None }
+            .Some(.Invoke(InvokeV3 {
+                sender_address: sender, calldata: move calldata, signature: move signature,
+                nonce, resource_bounds: move bounds, tip, paymaster_data: move paymaster,
+                account_deployment_data: move deployment, nonce_data_availability_mode: nonce_da,
+                fee_data_availability_mode: fee_da, proof_facts: move facts
+            }))
+        }
+        2 => {
+            let sender = read_word(mut r)?
+            let compiled = read_word(mut r)?
+            let signature = read_words(mut r, own)?
+            let nonce = read_word(mut r)?
+            let hash = read_word(mut r)?
+            let bounds = read_bounds(mut r)?
+            let tip = read_be64(mut r)?
+            let paymaster = read_words(mut r, own)?
+            let deployment = read_words(mut r, own)?
+            let nonce_da = read_da_mode(mut r)?
+            let fee_da = read_da_mode(mut r)?
+            let sierra = read_sierra(mut r, limits, own)?
+            if !own { return .None }
+            .Some(.Declare(DeclareV3 {
+                sender_address: sender, compiled_class_hash: compiled, signature: move signature,
+                nonce, class_hash: hash, resource_bounds: move bounds, tip,
+                paymaster_data: move paymaster, account_deployment_data: move deployment,
+                nonce_data_availability_mode: nonce_da, fee_data_availability_mode: fee_da,
+                class: move sierra
+            }))
+        }
+        3 => {
+            let signature = read_words(mut r, own)?
+            let nonce = read_word(mut r)?
+            let salt = read_word(mut r)?
+            let calldata = read_words(mut r, own)?
+            let hash = read_word(mut r)?
+            let bounds = read_bounds(mut r)?
+            let tip = read_be64(mut r)?
+            let paymaster = read_words(mut r, own)?
+            let nonce_da = read_da_mode(mut r)?
+            let fee_da = read_da_mode(mut r)?
+            if !own { return .None }
+            .Some(.DeployAccount(DeployAccountV3 {
+                signature: move signature, nonce, contract_address_salt: salt,
+                constructor_calldata: move calldata, class_hash: hash,
+                resource_bounds: move bounds, tip, paymaster_data: move paymaster,
+                nonce_data_availability_mode: nonce_da, fee_data_availability_mode: fee_da
+            }))
+        }
+        16 => {
+            let version = read_word(mut r)?
+            let nonce = read_be64(mut r)?
+            let address = read_word(mut r)?
+            let selector = read_word(mut r)?
+            let calldata = read_words(mut r, own)?
+            let fee = read_be128(mut r)?
+            if !own { return .None }
+            .Some(.L1Handler(L1Handler {
+                version, nonce, contract_address: address, entry_point_selector: selector,
+                calldata: move calldata, paid_fee_on_l1: fee
+            }))
+        }
+        _ => { fail .UnknownTag }
+    }
+}
+
+priv fn next_entry(mut r: Reader, limits: Limits, own: bool) -> Option<Transaction> fails { Error } {
+    let tag = read_byte(mut r)?
+    let n = read_be32(mut r)?.to_u64()
+    let entry = Reader { bytes: read_take(mut r, n)? }
+    let result = body(mut entry, tag, limits, own) catch {
+        Error.Truncated => fail .LengthMismatch
+        _ => ?
+    }
+    if read_remaining(entry) != 0 { fail .LengthMismatch }
+    move result
+}
+
+priv fn begin_payload(mut r: Reader, limits: Limits) -> u32 fails { Error } {
+    if r.bytes.len() > limits.max_payload_bytes { fail .PayloadBytes }
+    read_header(mut r, PAYLOAD_MAGIC)?
+    let count = read_be32(mut r)?
+    if count > limits.max_txs { fail .Transactions }
+    if count.to_u64() > read_remaining(r) / MIN_ENTRY_BYTES { fail .Truncated }
+    count
+}
+
+/// Validate every entry, returning the transaction count without owning lists.
+pub fn validate(bytes: [u8], limits: Limits) -> u32 fails { Error } {
+    let r = Reader { bytes }
+    let n = begin_payload(mut r, limits)?
+    for _ in 0u64..n.to_u64() { let _ = next_entry(mut r, limits, false)? }
+    read_finish(r)?
+    n
+}
+
+/// Decode the entire payload into owned transactions.
+pub fn decode(bytes: [u8], limits: Limits) -> Vec<Transaction> fails { Error } {
+    let r = Reader { bytes }
+    let n = begin_payload(mut r, limits)?
+    let out = Vec.with_capacity<Transaction>(n.to_u64())
+    for _ in 0u64..n.to_u64() {
+        let .Some(tx) = next_entry(mut r, limits, true)? else { fail .LengthMismatch }
+        out.push(move tx)
+    }
+    read_finish(r)?
+    move out
+}
+
+priv fn entry_room(bytes: [u8], limits: Limits) fails { Error } {
+    header_room(1, limits)?
+    if bytes.len() > limits.max_payload_bytes - PAYLOAD_HEADER_BYTES { fail .PayloadBytes }
+}
+
+pub fn validate_entry(bytes: [u8], limits: Limits) fails { Error } {
+    entry_room(bytes, limits)?
+    let r = Reader { bytes }
+    let _ = next_entry(mut r, limits, false)?
+    read_finish(r)?
+}
+
+pub fn decode_entry(bytes: [u8], limits: Limits) -> Transaction fails { Error } {
+    entry_room(bytes, limits)?
+    let r = Reader { bytes }
+    let .Some(tx) = next_entry(mut r, limits, true)? else { fail .LengthMismatch }
+    read_finish(r)?
+    move tx
+}
+
+pub fn PayloadBuilder.push_entry(mut b: PayloadBuilder, bytes: [u8]) fails { Error } {
+    if b.count >= b.limits.max_txs { fail .Transactions }
+    if bytes.len() > b.limits.max_payload_bytes - b.data.len() { fail .PayloadBytes }
+    validate_entry(bytes, b.limits)?
+    let previous = b.data.len()
+    b.data.push_bytes(bytes)
+    advance(mut b, previous)
+}
+
+/// A checked, immutable frame borrowing the original network buffer.
+@derive(Copy)
+pub struct PayloadView {
+    priv data: [u8]
+    priv count: u32
+}
+
+pub fn inspect(bytes: [u8], limits: Limits) -> PayloadView fails { Error } {
+    PayloadView { data: bytes, count: validate(bytes, limits)? }
+}
+
+pub fn PayloadView.bytes(v: PayloadView) -> [u8] { v.data }
+pub fn PayloadView.count(v: PayloadView) -> u32 { v.count }
+pub fn PayloadView.id(v: PayloadView) -> [u8; 48] { payload_digest(v.data) }
+pub fn PayloadView.commitment(v: PayloadView) -> [u8; 32] { payload_commitment(v.data) }
+
+/// Validate before hashing the exact received frame.
+pub fn payload_id_of(bytes: [u8], limits: Limits) -> [u8; 48] fails { Error } {
+    inspect(bytes, limits)?.id()
+}
+
+@derive(Copy)
+pub struct Entries { priv data: [u8], priv pos: u64 = PAYLOAD_HEADER_BYTES }
+
+pub fn PayloadView.entries(v: PayloadView) -> Entries { Entries { data: v.data } }
+pub fn PayloadBuilder.entries(b: PayloadBuilder) -> Entries { Entries { data: b.data } }
+
+/// Borrow the next complete tag + length + body for stream framing.
+pub fn Entries.next(mut it: Entries) -> Option<[u8]> {
+    if it.pos == it.data.len() { return .None }
+    let start = it.pos
+    it.pos += 5 + std.bytes.load_u32_be(it.data, start + 1).to_u64()
+    .Some(it.data[start..it.pos])
+}
