@@ -1,0 +1,10 @@
+Package {
+    name: "block_builder"
+    version: "0.1.0"
+    deps: [
+        Dep { name: "starknet", caps: [.Clock, .Fs, .Net, .Random] },
+        Dep { name: "proposal", caps: [.Clock, .Fs, .Net, .Random] },
+        Dep { name: "proposal_stream", caps: [.Clock, .Fs, .Net, .Random] }
+    ]
+    caps: [.Clock, .Fs, .Net, .Random]
+}

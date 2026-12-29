@@ -96,7 +96,7 @@ The [workspace](workspace.blood) keeps one application import, `starknet`, acros
 | Signing and hashing | [Signing](src/crypto/signing) · [Hash functions](src/crypto/hash) |
 | Requests and subscriptions | [RPC](src/providers/rpc) · [HTTP](src/providers/http) · [WebSocket](src/providers/websocket) |
 | Transaction processing | [Admission and reservations](src/node/admission) · [Storage and recovery](src/node/storage) · [Relay](src/node/relay) |
-| Consensus proposals | [Candidate values](consensus/proposal) · [Streaming](consensus/stream) |
+| Consensus proposals | [Candidate values](consensus/proposal) · [Builder](consensus/builder) · [Streaming](consensus/stream) |
 | Running and measuring code | [Examples](examples) · [Benchmarks](bench) · [Published results](results) |
 
 Run focused tests from `sdk/` with `blood test src/node/admission --release --guard` or `blood test consensus/stream --release --guard`.

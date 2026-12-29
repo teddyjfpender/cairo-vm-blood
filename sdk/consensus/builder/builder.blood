@@ -1,0 +1,294 @@
+// Ordered, single-writer proposal construction. Execution stays with the
+// host. The only in-flight entry is never part of published progress.
+namespace block_builder
+
+@derive(Copy, Eq, Show)
+pub enum Error { Limits, Busy, NotSealed, WrongTicket, Aborted, Sequence, Offset }
+
+@derive(Copy, Eq, Show)
+pub enum Stop { Deadline, Bouncer, Transactions, Exhausted, Payload }
+
+@derive(Copy, Eq, Show)
+pub enum Reject { Nonce, Price, RootBudget, TooLarge, Transaction }
+
+@derive(Copy, Eq, Show)
+pub enum Outcome { Included, Rejected(Reject), BlockFull, LocalFault }
+
+@derive(Copy, Eq, Show)
+pub enum Skip {
+    PrefixClosed, WrongKind, Duplicate, HashMismatch, PayloadSpace, Missing,
+    Invalid(proposal.Error), Rejected(Reject)
+}
+
+/// An optional prefix of L1 handlers precedes all pool offers. The pool
+/// identity is independent of the host's prepared transaction hash.
+@derive(Copy, Eq, Show)
+pub enum Origin { Prefix, Pool(starknet.Felt) }
+
+/// Prevalidated input. The host must bind the prepared hash to this exact
+/// transaction under the agreed execution profile before offering it.
+@derive(Copy)
+pub enum Body {
+    Typed(view proposal.Transaction)
+    Stored(view starknet.StoredTransaction, Option<view starknet.FlattenedSierraClass>)
+    Entry([u8])
+    Missing
+}
+
+@derive(Copy, Eq)
+pub struct Ticket {
+    priv builder_id: u64
+    priv generation: u64
+    pub index: u32
+    pub hash: starknet.Felt
+}
+
+@derive(Copy, Eq)
+pub enum Decision { Execute(Ticket), Skipped(Skip), Stopped(Stop) }
+
+@derive(Copy, Eq, Show)
+pub struct Included {
+    pub hash: starknet.Felt
+    pub end: u32
+}
+
+@derive(Copy, Eq, Show)
+pub struct Refusal { pub hash: starknet.Felt, pub reason: Skip }
+
+priv struct Pending { ticket: Ticket, origin: Origin }
+
+pub struct Builder {
+    priv id: u64
+    priv limits: proposal.Limits
+    priv deadline: u64
+    priv payload: proposal.PayloadBuilder
+    priv positions: Map<starknet.Felt, u32>
+    priv included: Vec<Included> = []
+    priv refusals: Vec<Refusal> = []
+    priv omitted: u64 = 0
+    priv in_flight: Option<Pending> = .None
+    priv stop: Option<Stop> = .None
+    priv generation: u64 = 0
+    priv prefix_open: bool = true
+    priv skipped_bytes: bool = false
+    priv aborted: bool = false
+}
+
+/// Use a distinct routing ID per concurrently live builder. The deadline and
+/// offer timestamps use the same monotonic units chosen by the caller.
+pub fn Builder.new(id: u64, limits: proposal.Limits, deadline: u64) -> Builder
+    fails { Error, proposal.Error } {
+    Builder.with_capacity(id, limits, deadline, 0, 0)?
+}
+
+pub fn Builder.with_capacity(id: u64, limits: proposal.Limits, deadline: u64, count: u32, bytes: u64) -> Builder
+    fails { Error, proposal.Error } {
+    if limits.max_payload_bytes > proposal_stream.MAX_PAYLOAD_BYTES ||
+        limits.max_payload_bytes < proposal.PAYLOAD_HEADER_BYTES || count > limits.max_txs ||
+        count.to_u64() > (limits.max_payload_bytes - proposal.PAYLOAD_HEADER_BYTES) / proposal.MIN_ENTRY_BYTES ||
+        bytes > limits.max_payload_bytes { fail Error.Limits }
+    Builder {
+        id, limits, deadline, payload: proposal.PayloadBuilder.with_capacity(limits, bytes)?,
+        positions: Map.with_capacity<starknet.Felt, u32>(count.to_u64()),
+        included: Vec.with_capacity<Included>(count.to_u64())
+    }
+}
+
+pub fn Builder.reset(mut b: Builder, deadline: u64) fails { Error } {
+    if b.in_flight.is_some() { fail .Busy }
+    b.deadline = deadline
+    b.payload.reset()
+    b.positions.clear()
+    b.included.clear()
+    b.refusals.clear()
+    b.omitted = 0
+    b.stop = .None
+    b.prefix_open = true
+    b.skipped_bytes = false
+    b.aborted = false
+}
+
+pub fn Builder.count(b: Builder) -> u32 { b.included.len().to_u32() }
+
+pub fn Builder.position(b: Builder, hash: starknet.Felt) -> Option<u32> {
+    b.positions.get_cloned(hash)
+}
+
+pub fn Builder.included(b: Builder) -> [Included] { b.included }
+
+pub fn Builder.stopped(b: Builder) -> Option<Stop> { b.stop }
+
+priv fn end(b: Builder, count: u32) -> u64 {
+    if count == 0 { return proposal.PAYLOAD_HEADER_BYTES }
+    b.included[count.to_u64() - 1].end.to_u64()
+}
+
+/// Complete, committed entries only. Use the number of entries already
+/// accepted by the downstream writer as the cursor.
+pub fn Builder.since(b: Builder, cursor: u32) -> [u8] fails { Error } {
+    if b.aborted { fail .Aborted }
+    if cursor > b.count() { fail .Offset }
+    b.payload.bytes()[end(b, cursor)..end(b, b.count())]
+}
+
+priv fn skip(mut b: Builder, origin: Origin, why: Skip) -> Decision {
+    match origin {
+        .Prefix => b.prefix_open = false
+        .Pool(hash) => {
+            let permanent = match why {
+                .Invalid(_) | .Missing | .WrongKind => true
+                .Rejected(reason) => reason == .TooLarge || reason == .Transaction
+                _ => false
+            }
+            // Bound retained diagnostics independently of the number of offers.
+            if permanent {
+                if b.refusals.len() < std.num.min(b.limits.max_txs.to_u64(), 65536) {
+                    b.refusals.push(Refusal { hash, reason: why })
+                } else if b.omitted < std.u64.MAX { b.omitted += 1 }
+            }
+        }
+    }
+    if why == .PayloadSpace { b.skipped_bytes = true }
+    .Skipped(why)
+}
+
+priv fn append(mut b: Builder, body: Body) fails { proposal.Error } {
+    match body {
+        .Typed(tx) => b.payload.push(tx)?
+        .Stored(row, class) => b.payload.push_stored(row, class)?
+        .Entry(bytes) => b.payload.push_entry(bytes)?
+        .Missing => { fail .Unsupported }
+    }
+}
+
+// Only the slow refusal path needs to distinguish an entry larger than an
+// empty block from a valid one that no longer fits.
+priv fn check_single(body: Body, limits: proposal.Limits) fails { proposal.Error } {
+    match body {
+        .Typed(tx) => { let _ = proposal.entry_len(tx, limits)? }
+        .Stored(row, class) => { let _ = proposal.stored_entry_len(row, class, limits)? }
+        .Entry(bytes) => proposal.validate_entry(bytes, limits)?
+        .Missing => { fail .Unsupported }
+    }
+}
+
+priv fn close(mut b: Builder, reason: Stop) -> Decision {
+    b.stop = .Some(reason)
+    .Stopped(reason)
+}
+
+/// Check before pulling from a potentially costly source. A closed builder
+/// remains readable. An outstanding execution must be resolved first.
+pub fn Builder.poll(mut b: Builder, now: u64) -> Option<Stop> fails { Error } {
+    if b.aborted { fail .Aborted }
+    if b.in_flight.is_some() { fail .Busy }
+    if b.stop.is_none() {
+        if now >= b.deadline { b.stop = .Some(.Deadline) }
+        else if b.count() >= b.limits.max_txs { b.stop = .Some(.Transactions) }
+    }
+    b.stop
+}
+
+priv fn undo(mut b: Builder) fails { Error } {
+    if (try b.payload.rollback_last(end(b, b.count()))) is .Err(_) {
+        b.in_flight = .None
+        b.aborted = true
+        fail .Aborted
+    }
+}
+
+pub fn Builder.offer(mut b: Builder, now: u64, origin: Origin, hash: starknet.Felt, body: Body)
+    -> Decision fails { Error } {
+    if b.poll(now)? is .Some(why) { return .Stopped(why) }
+    if origin == .Prefix && !b.prefix_open { return .Skipped(.PrefixClosed) }
+    if origin is .Pool(_) { b.prefix_open = false }
+    if body is .Missing { return skip(mut b, origin, .Missing) }
+    let handler = match body {
+        .Typed(tx) => tx is .L1Handler(_)
+        .Stored(row, _) => row.payload is .L1Handler(_)
+        .Entry(bytes) => !bytes.is_empty() && bytes[0] == 16
+        .Missing => false
+    }
+    if handler != (origin == .Prefix) { return skip(mut b, origin, .WrongKind) }
+    if b.generation == std.u64.MAX { fail .Sequence }
+    match try append(mut b, body) {
+        .Err(.PayloadBytes) => {
+            if (try check_single(body, b.limits)) is .Err(e) { return skip(mut b, origin, .Invalid(e)) }
+            return skip(mut b, origin, .PayloadSpace)
+        }
+        .Err(e) => { return skip(mut b, origin, .Invalid(e)) }
+        .Ok(_) => {}
+    }
+    if !starknet.canonical(hash) { undo(mut b)?; return skip(mut b, origin, .Invalid(.NonCanonicalFelt)) }
+    if origin is .Pool(expected) && expected != hash { undo(mut b)?; return skip(mut b, origin, .HashMismatch) }
+    if body is .Stored(row, _) && row.hash != hash { undo(mut b)?; return skip(mut b, origin, .HashMismatch) }
+    if b.positions.contains(hash) { undo(mut b)?; return skip(mut b, origin, .Duplicate) }
+    b.generation += 1
+    let ticket = Ticket { builder_id: b.id, generation: b.generation, index: b.count(), hash }
+    b.in_flight = .Some(Pending { ticket, origin })
+    .Execute(ticket)
+}
+
+/// Resolve precisely the ticket that was offered. A fault of the host
+/// invalidates the build. No payload or refusals can be sealed after it.
+pub fn Builder.resolve(mut b: Builder, ticket: Ticket, outcome: Outcome) fails { Error } {
+    let .Some(pending) = b.in_flight else { fail Error.WrongTicket }
+    if pending.ticket != ticket { fail Error.WrongTicket }
+    let origin = pending.origin
+    if outcome == .Included {
+        b.positions.insert(ticket.hash, ticket.index)
+        b.included.push(Included { hash: ticket.hash, end: b.payload.len().to_u32() })
+    } else {
+        undo(mut b)?
+        match outcome {
+            .BlockFull => { let _ = close(mut b, .Bouncer) }
+            .Rejected(why) => { let _ = skip(mut b, origin, .Rejected(why)) }
+            .LocalFault => b.aborted = true
+            .Included => {}
+        }
+    }
+    b.in_flight = .None
+    if b.aborted { fail Error.Aborted }
+}
+
+pub fn Builder.seal(mut b: Builder) -> Stop fails { Error } {
+    if b.aborted { fail .Aborted }
+    if b.in_flight.is_some() { fail .Busy }
+    if b.stop is .Some(why) { return why }
+    let why: Stop = if b.count() >= b.limits.max_txs { .Transactions }
+                    else if b.skipped_bytes { .Payload } else { .Exhausted }
+    b.stop = .Some(why)
+    why
+}
+
+priv fn sealed(b: Builder) fails { Error } {
+    if b.aborted { fail .Aborted }
+    if b.stop.is_none() { fail .NotSealed }
+}
+
+pub fn Builder.bytes(b: Builder) -> [u8] fails { Error } {
+    sealed(b)?
+    b.payload.bytes()
+}
+
+pub fn Builder.payload_id(b: Builder) -> [u8; 48] fails { Error } {
+    sealed(b)?
+    b.payload.id()
+}
+
+pub fn Builder.split(b: Builder) -> proposal_stream.Split fails { Error, proposal_stream.StreamError } {
+    let limits = proposal_stream.Limits { max_txs: b.limits.max_txs, max_payload_bytes: b.limits.max_payload_bytes }
+    proposal_stream.Split.new(b.bytes()?, limits)?
+}
+
+/// Apply refusals only after the host has obtained the state root and
+/// accepted the candidate. Dropped proposals must never evict transactions.
+pub fn Builder.refused(b: Builder) -> [Refusal] fails { Error } {
+    sealed(b)?
+    b.refusals
+}
+
+pub fn Builder.omitted_refusals(b: Builder) -> u64 fails { Error } {
+    sealed(b)?
+    b.omitted
+}

@@ -1,7 +1,7 @@
 Workspace {
     members: [
         ".",
-        "consensus/proposal", "consensus/stream",
+        "consensus/proposal", "consensus/stream", "consensus/builder",
         "examples", "tools/bindgen",
         "bench/blood", "bench/accounts", "bench/providers", "bench/mainnet", "bench/proposal/blood"
     ]

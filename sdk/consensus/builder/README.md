@@ -1,0 +1,26 @@
+# Block builder
+
+`block_builder` selects and encodes a candidate in execution order. It accepts [typed transactions](../proposal), validated [mempool rows](../../src/node/storage) and canonical entries. It writes directly into a single reusable payload and retains the included hashes and byte offsets. Use the [stream package](../stream) to publish committed entries early or split a sealed candidate.
+
+## Offer one transaction
+
+```blood
+namespace app
+
+pub fn offer_invoke(mut builder: block_builder.Builder, now: u64, reserved: starknet.Felt,
+                    prepared: starknet.Felt, row: starknet.StoredTransaction)
+    -> block_builder.Decision fails { block_builder.Error } {
+    builder.offer(now, .Pool(reserved), prepared, .Stored(row, .None))?
+}
+```
+
+Create a builder with `block_builder.Builder.new(writer_id, limits, deadline)?`. Use distinct routing IDs for concurrent builders. Pass the consensus codec limits and monotonic timestamps in the same units. The host supplies a validated transaction and its independently prepared hash. For a stored declaration, supply the original validated Sierra class as the second argument of `.Stored`.
+
+1. Call `poll(now)?` before pulling work from an expensive source. End the loop on a stop reason. Submit consecutive L1 handlers first with `.Prefix`. A skipped handler ends that prefix. Start pool offers from a [candidate lease](../../guides/admission.md#select-transactions-for-a-proposal). Bound any speculative preparation ahead of execution.
+2. On `.Execute(ticket)`, execute exactly that transaction against the host's candidate state. Return `resolve(ticket, outcome)?` before making another offer. Both success and a protocol-included revert use `.Included`. A rejected execution rolls back the staged bytes. Revert speculative state in the executor as well. `.BlockFull` ends the build. `.LocalFault` invalidates the entire candidate, including previously streamed progress.
+3. On `.Skipped(reason)`, continue with later offers. An entry that cannot fit the remaining budget may be followed by a smaller one. A hash mismatch or duplicate is skipped. On `.Stopped(reason)`, stop pulling offers. `since(cursor)?` lends only complete, included entries starting at the given transaction index. Advance the cursor only after the downstream writer accepts them.
+4. Call `seal()?` after the final decision. Borrow `bytes()?`, `payload_id()?` or `split()?`. Check the application result, class commitments, state root and consensus bindings separately. Release the lease and publish refusal feedback only if the build reached a valid root. `refused()?` retains up to the smaller of the transaction limit and 65,536 records. Check `omitted_refusals()?` for overflow. Never count a duplicate, a transient price or nonce rejection, a root-budget skip or a block-capacity stop as a permanent refusal.
+
+Use `reset(deadline)?` between candidates to retain capacity. A stale ticket cannot resolve an offer in a new round. `with_capacity(writer_id, limits, deadline, count_hint, bytes_hint)?` accepts bounded initial capacities. The [guarded tests](builder_tests.blood) check publication boundaries, stale tickets, failures, cancellation and allocation-free reuse.
+
+The [Perseverance reference](../../bench/proposal/reference) runs the upstream per-offer decision method with scripted outcomes. Neither the builder nor the benchmark supplies a consensus engine or executes Cairo.

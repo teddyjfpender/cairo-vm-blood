@@ -15,6 +15,7 @@ PACKAGES = {
     "starknet": "sdk",
     "proposal": "sdk/consensus/proposal",
     "proposal_stream": "sdk/consensus/stream",
+    "block_builder": "sdk/consensus/builder",
 }
 
 ROUND_TRIP = """
@@ -79,7 +80,7 @@ def main():
     if args.public:
         env.pop("BLOOD_PKG_ALLOW_LOCAL", None)
     else:
-        # The two consensus packages resolve starknet transitively via the
+        # The consensus packages resolve starknet transitively via the
         # fetched root workspace. Permit local sources only for this checkout.
         env["BLOOD_PKG_ALLOW_LOCAL"] = "1"
     blood = env.get("BLOOD", "blood")
