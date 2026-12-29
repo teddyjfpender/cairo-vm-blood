@@ -1,0 +1,86 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 840 487" role="img" aria-labelledby="title desc">
+<title id="title">Blood admission throughput relative to Perseverance</title>
+<desc id="desc">Accounts by depth. 1 × 1. Increasing nonce 2.51×, Reverse + duplicate 2.59×. 64 × 8. Increasing nonce 3.74×, Reverse + duplicate 3.37×. 1,024 × 8. Increasing nonce 4.37×, Reverse + duplicate 3.55×. 1 × 32,768. Increasing nonce 3.13×, Reverse + duplicate 2.28×. 65,536 × 1. Increasing nonce 3.62×, Reverse + duplicate 3.77×. 16,384 × 8. Increasing nonce 3.19×, Reverse + duplicate 2.96×. 65,536 × 16. Increasing nonce 2.76×, Reverse + duplicate 2.30×.</desc>
+<style>
+text { fill:#1f2328; font:14px system-ui,sans-serif; font-variant-numeric:tabular-nums }
+.card { fill:#fff; stroke:#d1d9e0 }
+.title { font-size:21px; font-weight:650 }
+.strong { font-weight:630 }
+.note { fill:#57606a; font-size:13px }
+.bar { fill:#bf2350 }
+.guide { stroke:#373c44; stroke-width:1.5; stroke-dasharray:3 3 }
+.track { fill:#eff2f5 }
+.rule { stroke:#d8dee4 }
+@media (prefers-color-scheme:dark) {
+text { fill:#f0f3f6 }
+.card { fill:#161b22; stroke:#3d444d }
+.note { fill:#b1bac4 }
+.bar { fill:#ff6585 }
+.guide { stroke:#f0f3f6 }
+.track { fill:#30363d }
+.rule { stroke:#3d444d }
+}
+</style>
+<rect x="1" y="1" width="838" height="485" rx="14" class="card"/>
+<text x="26" y="37" class="title" text-anchor="start">Transaction admission and drain</text>
+<text x="813" y="36" class="note" text-anchor="end">Apple M5 Max  ·  macOS</text>
+<text x="26" y="63" class="note" text-anchor="start">Relative throughput   ·   Higher is faster   ·   Dashed line marks Perseverance at 1×</text>
+<text x="26" y="101" class="strong" text-anchor="start">Accounts × depth</text>
+<text x="26" y="138" class="" text-anchor="start">1 × 1</text>
+<text x="26" y="176" class="" text-anchor="start">64 × 8</text>
+<text x="26" y="214" class="" text-anchor="start">1,024 × 8</text>
+<text x="26" y="252" class="" text-anchor="start">1 × 32,768</text>
+<text x="26" y="290" class="" text-anchor="start">65,536 × 1</text>
+<text x="26" y="328" class="" text-anchor="start">16,384 × 8</text>
+<text x="26" y="366" class="" text-anchor="start">65,536 × 16</text>
+<text x="207" y="101" class="strong" text-anchor="start">Increasing nonce</text>
+<rect x="207" y="126" width="222.00" height="14" rx="3" class="track"/>
+<rect x="207" y="126" width="111.50" height="14" rx="3" class="bar"/>
+<text x="496" y="138" class="strong" text-anchor="end">2.51×</text>
+<rect x="207" y="164" width="222.00" height="14" rx="3" class="track"/>
+<rect x="207" y="164" width="166.11" height="14" rx="3" class="bar"/>
+<text x="496" y="176" class="strong" text-anchor="end">3.74×</text>
+<rect x="207" y="202" width="222.00" height="14" rx="3" class="track"/>
+<rect x="207" y="202" width="194.17" height="14" rx="3" class="bar"/>
+<text x="496" y="214" class="strong" text-anchor="end">4.37×</text>
+<rect x="207" y="240" width="222.00" height="14" rx="3" class="track"/>
+<rect x="207" y="240" width="139.13" height="14" rx="3" class="bar"/>
+<text x="496" y="252" class="strong" text-anchor="end">3.13×</text>
+<rect x="207" y="278" width="222.00" height="14" rx="3" class="track"/>
+<rect x="207" y="278" width="160.71" height="14" rx="3" class="bar"/>
+<text x="496" y="290" class="strong" text-anchor="end">3.62×</text>
+<rect x="207" y="316" width="222.00" height="14" rx="3" class="track"/>
+<rect x="207" y="316" width="141.66" height="14" rx="3" class="bar"/>
+<text x="496" y="328" class="strong" text-anchor="end">3.19×</text>
+<rect x="207" y="354" width="222.00" height="14" rx="3" class="track"/>
+<rect x="207" y="354" width="122.42" height="14" rx="3" class="bar"/>
+<text x="496" y="366" class="strong" text-anchor="end">2.76×</text>
+<path d="M 251.40 115 V 379" class="guide"/>
+<text x="523" y="101" class="strong" text-anchor="start">Reverse + duplicate</text>
+<rect x="523" y="126" width="222.00" height="14" rx="3" class="track"/>
+<rect x="523" y="126" width="114.80" height="14" rx="3" class="bar"/>
+<text x="812" y="138" class="strong" text-anchor="end">2.59×</text>
+<rect x="523" y="164" width="222.00" height="14" rx="3" class="track"/>
+<rect x="523" y="164" width="149.51" height="14" rx="3" class="bar"/>
+<text x="812" y="176" class="strong" text-anchor="end">3.37×</text>
+<rect x="523" y="202" width="222.00" height="14" rx="3" class="track"/>
+<rect x="523" y="202" width="157.49" height="14" rx="3" class="bar"/>
+<text x="812" y="214" class="strong" text-anchor="end">3.55×</text>
+<rect x="523" y="240" width="222.00" height="14" rx="3" class="track"/>
+<rect x="523" y="240" width="101.31" height="14" rx="3" class="bar"/>
+<text x="812" y="252" class="strong" text-anchor="end">2.28×</text>
+<rect x="523" y="278" width="222.00" height="14" rx="3" class="track"/>
+<rect x="523" y="278" width="167.39" height="14" rx="3" class="bar"/>
+<text x="812" y="290" class="strong" text-anchor="end">3.77×</text>
+<rect x="523" y="316" width="222.00" height="14" rx="3" class="track"/>
+<rect x="523" y="316" width="131.31" height="14" rx="3" class="bar"/>
+<text x="812" y="328" class="strong" text-anchor="end">2.96×</text>
+<rect x="523" y="354" width="222.00" height="14" rx="3" class="track"/>
+<rect x="523" y="354" width="102.12" height="14" rx="3" class="bar"/>
+<text x="812" y="366" class="strong" text-anchor="end">2.30×</text>
+<path d="M 567.40 115 V 379" class="guide"/>
+<path d="M 26 401 H 814" class="rule"/>
+<text x="26" y="430" class="strong" text-anchor="start">Peak RSS at 1,048,576 transactions, increasing nonce</text>
+<text x="813" y="430" class="strong" text-anchor="end">Blood 796 MiB    ·    Rust 1,494 MiB</text>
+<text x="26" y="459" class="note" text-anchor="start">Medians over 8 pairs   ·   Prevalidated Invoke V3   ·   Excludes execution, storage and transport</text>
+</svg>

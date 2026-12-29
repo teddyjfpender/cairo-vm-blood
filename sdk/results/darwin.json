@@ -1,0 +1,7270 @@
+{
+  "meta": {
+    "started": "2026-12-29T12:01:15.789355+00:00",
+    "revision": "876ad337fdf759ad487390565c4dbe2a159774e3",
+    "reference": "baafacf8c9a62832d825d9c4b7d08b05399e36e4",
+    "system": "Darwin",
+    "machine": "arm64",
+    "os_release": "27.3.0",
+    "cpu_count": 18,
+    "pairs": 8,
+    "target_ms": 150,
+    "extended": true,
+    "executables": {
+      "blood": {
+        "sha256": "f7b0273ece8c5150a3fb2b11696353d3a5e1830485905f971f54d4c1f17f2bbc",
+        "size": 983781
+      },
+      "rust": {
+        "sha256": "7d4d4ed439753bfe1ff3ed641e0f086edc47fc418c87230c3aa2edd2083629ea",
+        "size": 11231328
+      },
+      "disk": {
+        "sha256": "1bbbfce4aa3ad8732c05b4121b7806d3fdea19c3a5e7476686831f72150e2716",
+        "size": 19131296
+      }
+    },
+    "cpu": "Apple M5 Max",
+    "finished": "2026-12-29T12:06:14.409731+00:00"
+  },
+  "results": [
+    {
+      "case": {
+        "mode": "admission",
+        "a": 1,
+        "b": 1,
+        "barrier": 0
+      },
+      "verify_sha256": "7c9fa136d4413fa6173637e883b6998d32e1d675f88cddff9dcbcf331820f4b8",
+      "repetitions": 488021,
+      "counter": 1,
+      "units_per_cycle": 1,
+      "summary": {
+        "blood": {
+          "median_ns": 243.89831482661606,
+          "mad_ns": 12.686869007686141,
+          "median_peak_bytes": 2375680.0
+        },
+        "rust": {
+          "median_ns": 612.4727890807978,
+          "mad_ns": 27.158282123105437,
+          "median_peak_bytes": 7356416.0
+        }
+      },
+      "samples": [
+        [
+          {
+            "impl": "blood",
+            "ns": 124741667,
+            "work": 488021,
+            "rss_bytes": 2375680,
+            "wall_ns": 132523333
+          },
+          {
+            "impl": "rust",
+            "ns": 287304542,
+            "work": 488021,
+            "rss_bytes": 7356416,
+            "wall_ns": 295617917
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 329588958,
+            "work": 488021,
+            "rss_bytes": 7323648,
+            "wall_ns": 338576458
+          },
+          {
+            "impl": "blood",
+            "ns": 142829708,
+            "work": 488021,
+            "rss_bytes": 2359296,
+            "wall_ns": 186297708
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 129799625,
+            "work": 488021,
+            "rss_bytes": 2375680,
+            "wall_ns": 137624541
+          },
+          {
+            "impl": "rust",
+            "ns": 315095875,
+            "work": 488021,
+            "rss_bytes": 7356416,
+            "wall_ns": 325330958
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 292069916,
+            "work": 488021,
+            "rss_bytes": 7372800,
+            "wall_ns": 300722750
+          },
+          {
+            "impl": "blood",
+            "ns": 115117416,
+            "work": 488021,
+            "rss_bytes": 2375680,
+            "wall_ns": 121534792
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 122937583,
+            "work": 488021,
+            "rss_bytes": 2375680,
+            "wall_ns": 129089333
+          },
+          {
+            "impl": "rust",
+            "ns": 305729250,
+            "work": 488021,
+            "rss_bytes": 7340032,
+            "wall_ns": 315469250
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 283987000,
+            "work": 488021,
+            "rss_bytes": 7356416,
+            "wall_ns": 292727625
+          },
+          {
+            "impl": "blood",
+            "ns": 115050458,
+            "work": 488021,
+            "rss_bytes": 2375680,
+            "wall_ns": 121970083
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 112358750,
+            "work": 488021,
+            "rss_bytes": 2375680,
+            "wall_ns": 119131125
+          },
+          {
+            "impl": "rust",
+            "ns": 288617167,
+            "work": 488021,
+            "rss_bytes": 7372800,
+            "wall_ns": 301983292
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 331109708,
+            "work": 488021,
+            "rss_bytes": 7356416,
+            "wall_ns": 340763875
+          },
+          {
+            "impl": "blood",
+            "ns": 111164333,
+            "work": 488021,
+            "rss_bytes": 2375680,
+            "wall_ns": 117924375
+          }
+        ]
+      ]
+    },
+    {
+      "case": {
+        "mode": "admission",
+        "a": 64,
+        "b": 8,
+        "barrier": 0
+      },
+      "verify_sha256": "0cca254c474d5e381eb6b5b65ce552e84d58ac395994553f11d6634435b0fd6a",
+      "repetitions": 1583,
+      "counter": 131328,
+      "units_per_cycle": 512,
+      "summary": {
+        "blood": {
+          "median_ns": 203.6926308087887,
+          "mad_ns": 10.82575237879027,
+          "median_peak_bytes": 3366912.0
+        },
+        "rust": {
+          "median_ns": 762.0474067731365,
+          "mad_ns": 31.78496007383137,
+          "median_peak_bytes": 8732672.0
+        }
+      },
+      "samples": [
+        [
+          {
+            "impl": "rust",
+            "ns": 572819750,
+            "work": 207892224,
+            "rss_bytes": 8585216,
+            "wall_ns": 581432416
+          },
+          {
+            "impl": "blood",
+            "ns": 145755958,
+            "work": 207892224,
+            "rss_bytes": 3293184,
+            "wall_ns": 157717833
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 148142500,
+            "work": 207892224,
+            "rss_bytes": 3342336,
+            "wall_ns": 157008292
+          },
+          {
+            "impl": "rust",
+            "ns": 618366125,
+            "work": 207892224,
+            "rss_bytes": 8781824,
+            "wall_ns": 626798209
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 583437625,
+            "work": 207892224,
+            "rss_bytes": 8650752,
+            "wall_ns": 593453875
+          },
+          {
+            "impl": "blood",
+            "ns": 179456958,
+            "work": 207892224,
+            "rss_bytes": 3407872,
+            "wall_ns": 186365375
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 172520667,
+            "work": 207892224,
+            "rss_bytes": 3407872,
+            "wall_ns": 181942750
+          },
+          {
+            "impl": "rust",
+            "ns": 616906625,
+            "work": 207892224,
+            "rss_bytes": 8585216,
+            "wall_ns": 626315084
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 634960791,
+            "work": 207892224,
+            "rss_bytes": 8699904,
+            "wall_ns": 644984709
+          },
+          {
+            "impl": "blood",
+            "ns": 173373250,
+            "work": 207892224,
+            "rss_bytes": 3391488,
+            "wall_ns": 181259542
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 164996625,
+            "work": 207892224,
+            "rss_bytes": 3309568,
+            "wall_ns": 172607333
+          },
+          {
+            "impl": "rust",
+            "ns": 606359375,
+            "work": 207892224,
+            "rss_bytes": 8781824,
+            "wall_ns": 617454541
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 757062666,
+            "work": 207892224,
+            "rss_bytes": 8781824,
+            "wall_ns": 808949625
+          },
+          {
+            "impl": "blood",
+            "ns": 165187500,
+            "work": 207892224,
+            "rss_bytes": 3391488,
+            "wall_ns": 172179542
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 155824792,
+            "work": 207892224,
+            "rss_bytes": 3293184,
+            "wall_ns": 163068875
+          },
+          {
+            "impl": "rust",
+            "ns": 711668792,
+            "work": 207892224,
+            "rss_bytes": 8765440,
+            "wall_ns": 721903834
+          }
+        ]
+      ]
+    },
+    {
+      "case": {
+        "mode": "admission",
+        "a": 1024,
+        "b": 8,
+        "barrier": 0
+      },
+      "verify_sha256": "0d8a09031d9f5d13a192013274e98389e495e02eb32cefeee446d66e9b5b0a36",
+      "repetitions": 44,
+      "counter": 33558528,
+      "units_per_cycle": 8192,
+      "summary": {
+        "blood": {
+          "median_ns": 338.21348710493606,
+          "mad_ns": 6.127270785245031,
+          "median_peak_bytes": 12099584.0
+        },
+        "rust": {
+          "median_ns": 1479.0787547718396,
+          "mad_ns": 62.8521076549182,
+          "median_peak_bytes": 24453120.0
+        }
+      },
+      "samples": [
+        [
+          {
+            "impl": "blood",
+            "ns": 120183500,
+            "work": 1476575232,
+            "rss_bytes": 12550144,
+            "wall_ns": 127725667
+          },
+          {
+            "impl": "rust",
+            "ns": 533409333,
+            "work": 1476575232,
+            "rss_bytes": 24723456,
+            "wall_ns": 545054958
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 532852625,
+            "work": 1476575232,
+            "rss_bytes": 24182784,
+            "wall_ns": 545126750
+          },
+          {
+            "impl": "blood",
+            "ns": 123239958,
+            "work": 1476575232,
+            "rss_bytes": 12124160,
+            "wall_ns": 131639375
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 128218000,
+            "work": 1476575232,
+            "rss_bytes": 12599296,
+            "wall_ns": 137528375
+          },
+          {
+            "impl": "rust",
+            "ns": 569923958,
+            "work": 1476575232,
+            "rss_bytes": 26722304,
+            "wall_ns": 584015709
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 482047333,
+            "work": 1476575232,
+            "rss_bytes": 22446080,
+            "wall_ns": 495940750
+          },
+          {
+            "impl": "blood",
+            "ns": 122664625,
+            "work": 1476575232,
+            "rss_bytes": 12107776,
+            "wall_ns": 130629416
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 133021625,
+            "work": 1476575232,
+            "rss_bytes": 12091392,
+            "wall_ns": 141621458
+          },
+          {
+            "impl": "rust",
+            "ns": 547506791,
+            "work": 1476575232,
+            "rss_bytes": 22085632,
+            "wall_ns": 559844667
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 564065000,
+            "work": 1476575232,
+            "rss_bytes": 25591808,
+            "wall_ns": 576553458
+          },
+          {
+            "impl": "blood",
+            "ns": 119216125,
+            "work": 1476575232,
+            "rss_bytes": 11567104,
+            "wall_ns": 131603250
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 115762416,
+            "work": 1476575232,
+            "rss_bytes": 11567104,
+            "wall_ns": 123595916
+          },
+          {
+            "impl": "rust",
+            "ns": 481236625,
+            "work": 1476575232,
+            "rss_bytes": 22691840,
+            "wall_ns": 494473416
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 530952292,
+            "work": 1476575232,
+            "rss_bytes": 24723456,
+            "wall_ns": 543076667
+          },
+          {
+            "impl": "blood",
+            "ns": 121152125,
+            "work": 1476575232,
+            "rss_bytes": 11419648,
+            "wall_ns": 128822459
+          }
+        ]
+      ]
+    },
+    {
+      "case": {
+        "mode": "admission",
+        "a": 16384,
+        "b": 8,
+        "barrier": 0
+      },
+      "verify_sha256": "530f5f8b259bda360d4a125d06ea9e731194015b6f40c10fbd5a1d3355d5f010",
+      "repetitions": 2,
+      "counter": 8590000128,
+      "units_per_cycle": 131072,
+      "summary": {
+        "blood": {
+          "median_ns": 581.7502346038818,
+          "mad_ns": 74.41560363769531,
+          "median_peak_bytes": 124026880.0
+        },
+        "rust": {
+          "median_ns": 1856.1010341644287,
+          "mad_ns": 153.1141586303711,
+          "median_peak_bytes": 212459520.0
+        }
+      },
+      "samples": [
+        [
+          {
+            "impl": "rust",
+            "ns": 515169625,
+            "work": 17180000256,
+            "rss_bytes": 212434944,
+            "wall_ns": 555364625
+          },
+          {
+            "impl": "blood",
+            "ns": 171230583,
+            "work": 17180000256,
+            "rss_bytes": 126287872,
+            "wall_ns": 186088166
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 172789292,
+            "work": 17180000256,
+            "rss_bytes": 126992384,
+            "wall_ns": 189218209
+          },
+          {
+            "impl": "rust",
+            "ns": 562863333,
+            "work": 17180000256,
+            "rss_bytes": 212418560,
+            "wall_ns": 605781583
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 537357917,
+            "work": 17180000256,
+            "rss_bytes": 212860928,
+            "wall_ns": 580434291
+          },
+          {
+            "impl": "blood",
+            "ns": 150844917,
+            "work": 17180000256,
+            "rss_bytes": 124043264,
+            "wall_ns": 166113667
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 154159750,
+            "work": 17180000256,
+            "rss_bytes": 121372672,
+            "wall_ns": 168824875
+          },
+          {
+            "impl": "rust",
+            "ns": 487522791,
+            "work": 17180000256,
+            "rss_bytes": 212434944,
+            "wall_ns": 521834750
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 445415250,
+            "work": 17180000256,
+            "rss_bytes": 212516864,
+            "wall_ns": 477805667
+          },
+          {
+            "impl": "blood",
+            "ns": 141892625,
+            "work": 17180000256,
+            "rss_bytes": 121389056,
+            "wall_ns": 155623667
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 215609458,
+            "work": 17180000256,
+            "rss_bytes": 130990080,
+            "wall_ns": 234146667
+          },
+          {
+            "impl": "rust",
+            "ns": 485608708,
+            "work": 17180000256,
+            "rss_bytes": 213712896,
+            "wall_ns": 523978375
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 447440333,
+            "work": 17180000256,
+            "rss_bytes": 212484096,
+            "wall_ns": 483217834
+          },
+          {
+            "impl": "blood",
+            "ns": 118982000,
+            "work": 17180000256,
+            "rss_bytes": 124010496,
+            "wall_ns": 136792125
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 118963667,
+            "work": 17180000256,
+            "rss_bytes": 121372672,
+            "wall_ns": 131746167
+          },
+          {
+            "impl": "rust",
+            "ns": 416587875,
+            "work": 17180000256,
+            "rss_bytes": 212353024,
+            "wall_ns": 448240417
+          }
+        ]
+      ]
+    },
+    {
+      "case": {
+        "mode": "admission",
+        "a": 1,
+        "b": 32768,
+        "barrier": 0
+      },
+      "verify_sha256": "76a2f86baf23eee94a2f7c41aa06f1dc78d48dadadb65f0c6c3c64457e3496b9",
+      "repetitions": 14,
+      "counter": 536887296,
+      "units_per_cycle": 32768,
+      "summary": {
+        "blood": {
+          "median_ns": 299.5429273332868,
+          "mad_ns": 3.7312731061662987,
+          "median_peak_bytes": 31637504.0
+        },
+        "rust": {
+          "median_ns": 938.6578510829381,
+          "mad_ns": 21.023523603166836,
+          "median_peak_bytes": 56516608.0
+        }
+      },
+      "samples": [
+        [
+          {
+            "impl": "blood",
+            "ns": 133505666,
+            "work": 7516422144,
+            "rss_bytes": 31408128,
+            "wall_ns": 141179709
+          },
+          {
+            "impl": "rust",
+            "ns": 431395708,
+            "work": 7516422144,
+            "rss_bytes": 57278464,
+            "wall_ns": 446334542
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 414514500,
+            "work": 7516422144,
+            "rss_bytes": 54099968,
+            "wall_ns": 429577250
+          },
+          {
+            "impl": "blood",
+            "ns": 135819542,
+            "work": 7516422144,
+            "rss_bytes": 31408128,
+            "wall_ns": 147233167
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 139243000,
+            "work": 7516422144,
+            "rss_bytes": 32702464,
+            "wall_ns": 152298958
+          },
+          {
+            "impl": "rust",
+            "ns": 415106958,
+            "work": 7516422144,
+            "rss_bytes": 59817984,
+            "wall_ns": 433965459
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 429826625,
+            "work": 7516422144,
+            "rss_bytes": 58998784,
+            "wall_ns": 444640542
+          },
+          {
+            "impl": "blood",
+            "ns": 136470916,
+            "work": 7516422144,
+            "rss_bytes": 31866880,
+            "wall_ns": 149627625
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 140199209,
+            "work": 7516422144,
+            "rss_bytes": 36388864,
+            "wall_ns": 152786916
+          },
+          {
+            "impl": "rust",
+            "ns": 443806542,
+            "work": 7516422144,
+            "rss_bytes": 57344000,
+            "wall_ns": 459651708
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 438515042,
+            "work": 7516422144,
+            "rss_bytes": 55754752,
+            "wall_ns": 458795625
+          },
+          {
+            "impl": "blood",
+            "ns": 136616709,
+            "work": 7516422144,
+            "rss_bytes": 31408128,
+            "wall_ns": 149771584
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 140489875,
+            "work": 7516422144,
+            "rss_bytes": 33079296,
+            "wall_ns": 149195500
+          },
+          {
+            "impl": "rust",
+            "ns": 434692500,
+            "work": 7516422144,
+            "rss_bytes": 55721984,
+            "wall_ns": 452734917
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 419225875,
+            "work": 7516422144,
+            "rss_bytes": 54083584,
+            "wall_ns": 434038125
+          },
+          {
+            "impl": "blood",
+            "ns": 138215125,
+            "work": 7516422144,
+            "rss_bytes": 31391744,
+            "wall_ns": 150045875
+          }
+        ]
+      ]
+    },
+    {
+      "case": {
+        "mode": "admission",
+        "a": 65536,
+        "b": 1,
+        "barrier": 0
+      },
+      "verify_sha256": "f5e71f55750f5dab98024c3c01fc9ba5d67d02dda352c5352e88eedcd9e2d54f",
+      "repetitions": 4,
+      "counter": 2147516416,
+      "units_per_cycle": 65536,
+      "summary": {
+        "blood": {
+          "median_ns": 577.6507053375244,
+          "mad_ns": 21.955251693725586,
+          "median_peak_bytes": 85770240.0
+        },
+        "rust": {
+          "median_ns": 2090.8655319213867,
+          "mad_ns": 96.7922191619873,
+          "median_peak_bytes": 188588032.0
+        }
+      },
+      "samples": [
+        [
+          {
+            "impl": "rust",
+            "ns": 590825875,
+            "work": 8590065664,
+            "rss_bytes": 188563456,
+            "wall_ns": 615551125
+          },
+          {
+            "impl": "blood",
+            "ns": 153276500,
+            "work": 8590065664,
+            "rss_bytes": 85770240,
+            "wall_ns": 165751042
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 146745750,
+            "work": 8590065664,
+            "rss_bytes": 85770240,
+            "wall_ns": 160564292
+          },
+          {
+            "impl": "rust",
+            "ns": 532945500,
+            "work": 8590065664,
+            "rss_bytes": 188596224,
+            "wall_ns": 577255958
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 525481584,
+            "work": 8590065664,
+            "rss_bytes": 188579840,
+            "wall_ns": 546338875
+          },
+          {
+            "impl": "blood",
+            "ns": 149578833,
+            "work": 8590065664,
+            "rss_bytes": 86589440,
+            "wall_ns": 162214125
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 144598708,
+            "work": 8590065664,
+            "rss_bytes": 85770240,
+            "wall_ns": 159372834
+          },
+          {
+            "impl": "rust",
+            "ns": 519987125,
+            "work": 8590065664,
+            "rss_bytes": 188596224,
+            "wall_ns": 545745375
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 532035792,
+            "work": 8590065664,
+            "rss_bytes": 188579840,
+            "wall_ns": 557969166
+          },
+          {
+            "impl": "blood",
+            "ns": 190890041,
+            "work": 8590065664,
+            "rss_bytes": 87998464,
+            "wall_ns": 204894667
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 168753500,
+            "work": 8590065664,
+            "rss_bytes": 85770240,
+            "wall_ns": 188040000
+          },
+          {
+            "impl": "rust",
+            "ns": 670440875,
+            "work": 8590065664,
+            "rss_bytes": 188579840,
+            "wall_ns": 701205625
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 727858791,
+            "work": 8590065664,
+            "rss_bytes": 188628992,
+            "wall_ns": 756105584
+          },
+          {
+            "impl": "blood",
+            "ns": 161352291,
+            "work": 8590065664,
+            "rss_bytes": 85786624,
+            "wall_ns": 175214334
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 146877500,
+            "work": 8590065664,
+            "rss_bytes": 85770240,
+            "wall_ns": 162224958
+          },
+          {
+            "impl": "rust",
+            "ns": 563270208,
+            "work": 8590065664,
+            "rss_bytes": 188612608,
+            "wall_ns": 588511167
+          }
+        ]
+      ]
+    },
+    {
+      "case": {
+        "mode": "admission",
+        "a": 65536,
+        "b": 16,
+        "barrier": 0
+      },
+      "verify_sha256": "fbd31fa990f487befb848498e8f0de9f5eab4c7198974cb5c24e0d75fa51560a",
+      "repetitions": 1,
+      "counter": 549756338176,
+      "units_per_cycle": 1048576,
+      "summary": {
+        "blood": {
+          "median_ns": 765.5243473052979,
+          "mad_ns": 18.101056575775146,
+          "median_peak_bytes": 834666496.0
+        },
+        "rust": {
+          "median_ns": 2110.6491289138794,
+          "mad_ns": 11.601865768432617,
+          "median_peak_bytes": 1566646272.0
+        }
+      },
+      "samples": [
+        [
+          {
+            "impl": "blood",
+            "ns": 835724375,
+            "work": 549756338176,
+            "rss_bytes": 834666496,
+            "wall_ns": 894304209
+          },
+          {
+            "impl": "rust",
+            "ns": 2249584208,
+            "work": 549756338176,
+            "rss_bytes": 1566638080,
+            "wall_ns": 2457907375
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 2398412917,
+            "work": 549756338176,
+            "rss_bytes": 1566670848,
+            "wall_ns": 2602759167
+          },
+          {
+            "impl": "blood",
+            "ns": 813714833,
+            "work": 549756338176,
+            "rss_bytes": 834666496,
+            "wall_ns": 873774292
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 822108875,
+            "work": 549756338176,
+            "rss_bytes": 834666496,
+            "wall_ns": 879288042
+          },
+          {
+            "impl": "rust",
+            "ns": 2266604166,
+            "work": 549756338176,
+            "rss_bytes": 1566736384,
+            "wall_ns": 2475259250
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 2214581125,
+            "work": 549756338176,
+            "rss_bytes": 1566621696,
+            "wall_ns": 2418716625
+          },
+          {
+            "impl": "blood",
+            "ns": 792659416,
+            "work": 549756338176,
+            "rss_bytes": 824098816,
+            "wall_ns": 851866875
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 777276875,
+            "work": 549756338176,
+            "rss_bytes": 824082432,
+            "wall_ns": 836274709
+          },
+          {
+            "impl": "rust",
+            "ns": 2197366666,
+            "work": 549756338176,
+            "rss_bytes": 1566572544,
+            "wall_ns": 2404128667
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 2205585500,
+            "work": 549756338176,
+            "rss_bytes": 1566654464,
+            "wall_ns": 2410646292
+          },
+          {
+            "impl": "blood",
+            "ns": 812761500,
+            "work": 549756338176,
+            "rss_bytes": 824066048,
+            "wall_ns": 873201958
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 779912417,
+            "work": 549756338176,
+            "rss_bytes": 834666496,
+            "wall_ns": 838812209
+          },
+          {
+            "impl": "rust",
+            "ns": 2204654500,
+            "work": 549756338176,
+            "rss_bytes": 1566703616,
+            "wall_ns": 2410233041
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 2211770917,
+            "work": 549756338176,
+            "rss_bytes": 1566588928,
+            "wall_ns": 2419916084
+          },
+          {
+            "impl": "blood",
+            "ns": 784148208,
+            "work": 549756338176,
+            "rss_bytes": 834666496,
+            "wall_ns": 842800917
+          }
+        ]
+      ]
+    },
+    {
+      "case": {
+        "mode": "gaps",
+        "a": 1,
+        "b": 1,
+        "barrier": 0
+      },
+      "verify_sha256": "7c9fa136d4413fa6173637e883b6998d32e1d675f88cddff9dcbcf331820f4b8",
+      "repetitions": 582277,
+      "counter": 1,
+      "units_per_cycle": 1,
+      "summary": {
+        "blood": {
+          "median_ns": 249.02913475888624,
+          "mad_ns": 1.345722911947405,
+          "median_peak_bytes": 2375680.0
+        },
+        "rust": {
+          "median_ns": 643.8748937361428,
+          "mad_ns": 8.289118409279467,
+          "median_peak_bytes": 7356416.0
+        }
+      },
+      "samples": [
+        [
+          {
+            "impl": "rust",
+            "ns": 369289958,
+            "work": 582277,
+            "rss_bytes": 7356416,
+            "wall_ns": 382894667
+          },
+          {
+            "impl": "blood",
+            "ns": 141794792,
+            "work": 582277,
+            "rss_bytes": 2375680,
+            "wall_ns": 153069417
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 144976833,
+            "work": 582277,
+            "rss_bytes": 2375680,
+            "wall_ns": 156617416
+          },
+          {
+            "impl": "rust",
+            "ns": 378690708,
+            "work": 582277,
+            "rss_bytes": 7356416,
+            "wall_ns": 393258042
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 369736666,
+            "work": 582277,
+            "rss_bytes": 7356416,
+            "wall_ns": 384290250
+          },
+          {
+            "impl": "blood",
+            "ns": 144059250,
+            "work": 582277,
+            "rss_bytes": 2375680,
+            "wall_ns": 150402209
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 145626417,
+            "work": 582277,
+            "rss_bytes": 2375680,
+            "wall_ns": 151917208
+          },
+          {
+            "impl": "rust",
+            "ns": 386412333,
+            "work": 582277,
+            "rss_bytes": 7356416,
+            "wall_ns": 400281084
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 374210250,
+            "work": 582277,
+            "rss_bytes": 7340032,
+            "wall_ns": 387645417
+          },
+          {
+            "impl": "blood",
+            "ns": 146136666,
+            "work": 582277,
+            "rss_bytes": 2375680,
+            "wall_ns": 157545625
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 142555584,
+            "work": 582277,
+            "rss_bytes": 2375680,
+            "wall_ns": 154170000
+          },
+          {
+            "impl": "rust",
+            "ns": 375616833,
+            "work": 582277,
+            "rss_bytes": 7356416,
+            "wall_ns": 389556583
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 380115250,
+            "work": 582277,
+            "rss_bytes": 7340032,
+            "wall_ns": 392210583
+          },
+          {
+            "impl": "blood",
+            "ns": 145031042,
+            "work": 582277,
+            "rss_bytes": 2375680,
+            "wall_ns": 154171166
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 145041042,
+            "work": 582277,
+            "rss_bytes": 2375680,
+            "wall_ns": 156845209
+          },
+          {
+            "impl": "rust",
+            "ns": 370437291,
+            "work": 582277,
+            "rss_bytes": 7356416,
+            "wall_ns": 379086792
+          }
+        ]
+      ]
+    },
+    {
+      "case": {
+        "mode": "gaps",
+        "a": 64,
+        "b": 8,
+        "barrier": 0
+      },
+      "verify_sha256": "0cca254c474d5e381eb6b5b65ce552e84d58ac395994553f11d6634435b0fd6a",
+      "repetitions": 1391,
+      "counter": 131328,
+      "units_per_cycle": 512,
+      "summary": {
+        "blood": {
+          "median_ns": 206.5403655194105,
+          "mad_ns": 0.44451917460460777,
+          "median_peak_bytes": 3170304.0
+        },
+        "rust": {
+          "median_ns": 695.4706090492452,
+          "mad_ns": 0.9778493720795609,
+          "median_peak_bytes": 8380416.0
+        }
+      },
+      "samples": [
+        [
+          {
+            "impl": "blood",
+            "ns": 146848875,
+            "work": 182677248,
+            "rss_bytes": 3145728,
+            "wall_ns": 176778042
+          },
+          {
+            "impl": "rust",
+            "ns": 493955125,
+            "work": 182677248,
+            "rss_bytes": 8339456,
+            "wall_ns": 503262333
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 495418458,
+            "work": 182677248,
+            "rss_bytes": 8372224,
+            "wall_ns": 508927667
+          },
+          {
+            "impl": "blood",
+            "ns": 147482041,
+            "work": 182677248,
+            "rss_bytes": 3162112,
+            "wall_ns": 159280916
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 146419209,
+            "work": 182677248,
+            "rss_bytes": 3162112,
+            "wall_ns": 158525500
+          },
+          {
+            "impl": "rust",
+            "ns": 494590875,
+            "work": 182677248,
+            "rss_bytes": 8372224,
+            "wall_ns": 509419791
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 494633500,
+            "work": 182677248,
+            "rss_bytes": 8388608,
+            "wall_ns": 504757167
+          },
+          {
+            "impl": "blood",
+            "ns": 147189000,
+            "work": 182677248,
+            "rss_bytes": 3194880,
+            "wall_ns": 157820917
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 147039209,
+            "work": 182677248,
+            "rss_bytes": 3178496,
+            "wall_ns": 158606209
+          },
+          {
+            "impl": "rust",
+            "ns": 507158042,
+            "work": 182677248,
+            "rss_bytes": 8454144,
+            "wall_ns": 521977458
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 496598042,
+            "work": 182677248,
+            "rss_bytes": 8503296,
+            "wall_ns": 511124833
+          },
+          {
+            "impl": "blood",
+            "ns": 148926250,
+            "work": 182677248,
+            "rss_bytes": 3194880,
+            "wall_ns": 155189625
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 146287834,
+            "work": 182677248,
+            "rss_bytes": 3162112,
+            "wall_ns": 155167250
+          },
+          {
+            "impl": "rust",
+            "ns": 495198750,
+            "work": 182677248,
+            "rss_bytes": 8372224,
+            "wall_ns": 504610542
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 495700250,
+            "work": 182677248,
+            "rss_bytes": 8388608,
+            "wall_ns": 509277333
+          },
+          {
+            "impl": "blood",
+            "ns": 147153583,
+            "work": 182677248,
+            "rss_bytes": 3178496,
+            "wall_ns": 157512125
+          }
+        ]
+      ]
+    },
+    {
+      "case": {
+        "mode": "gaps",
+        "a": 1024,
+        "b": 8,
+        "barrier": 0
+      },
+      "verify_sha256": "0d8a09031d9f5d13a192013274e98389e495e02eb32cefeee446d66e9b5b0a36",
+      "repetitions": 53,
+      "counter": 33558528,
+      "units_per_cycle": 8192,
+      "summary": {
+        "blood": {
+          "median_ns": 285.8407834610849,
+          "mad_ns": 1.1882174509876506,
+          "median_peak_bytes": 9633792.0
+        },
+        "rust": {
+          "median_ns": 1013.9194232292896,
+          "mad_ns": 6.553025731500497,
+          "median_peak_bytes": 19677184.0
+        }
+      },
+      "samples": [
+        [
+          {
+            "impl": "rust",
+            "ns": 439374667,
+            "work": 1778601984,
+            "rss_bytes": 19693568,
+            "wall_ns": 449392084
+          },
+          {
+            "impl": "blood",
+            "ns": 124340792,
+            "work": 1778601984,
+            "rss_bytes": 9469952,
+            "wall_ns": 135573917
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 123992625,
+            "work": 1778601984,
+            "rss_bytes": 9633792,
+            "wall_ns": 134243500
+          },
+          {
+            "impl": "rust",
+            "ns": 438543500,
+            "work": 1778601984,
+            "rss_bytes": 19562496,
+            "wall_ns": 453857833
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 445155459,
+            "work": 1778601984,
+            "rss_bytes": 19677184,
+            "wall_ns": 459763583
+          },
+          {
+            "impl": "blood",
+            "ns": 123768500,
+            "work": 1778601984,
+            "rss_bytes": 9633792,
+            "wall_ns": 135947750
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 124217791,
+            "work": 1778601984,
+            "rss_bytes": 9633792,
+            "wall_ns": 136257708
+          },
+          {
+            "impl": "rust",
+            "ns": 443911500,
+            "work": 1778601984,
+            "rss_bytes": 19709952,
+            "wall_ns": 459758334
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 441064292,
+            "work": 1778601984,
+            "rss_bytes": 19693568,
+            "wall_ns": 454255833
+          },
+          {
+            "impl": "blood",
+            "ns": 124940167,
+            "work": 1778601984,
+            "rss_bytes": 9469952,
+            "wall_ns": 134314667
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 128705917,
+            "work": 1778601984,
+            "rss_bytes": 9633792,
+            "wall_ns": 185234875
+          },
+          {
+            "impl": "rust",
+            "ns": 442217792,
+            "work": 1778601984,
+            "rss_bytes": 19595264,
+            "wall_ns": 453978167
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 430624291,
+            "work": 1778601984,
+            "rss_bytes": 19660800,
+            "wall_ns": 445680625
+          },
+          {
+            "impl": "blood",
+            "ns": 123410125,
+            "work": 1778601984,
+            "rss_bytes": 9666560,
+            "wall_ns": 135362208
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 122884709,
+            "work": 1778601984,
+            "rss_bytes": 9453568,
+            "wall_ns": 132669916
+          },
+          {
+            "impl": "rust",
+            "ns": 433712584,
+            "work": 1778601984,
+            "rss_bytes": 19677184,
+            "wall_ns": 448879459
+          }
+        ]
+      ]
+    },
+    {
+      "case": {
+        "mode": "gaps",
+        "a": 16384,
+        "b": 8,
+        "barrier": 0
+      },
+      "verify_sha256": "530f5f8b259bda360d4a125d06ea9e731194015b6f40c10fbd5a1d3355d5f010",
+      "repetitions": 2,
+      "counter": 8590000128,
+      "units_per_cycle": 131072,
+      "summary": {
+        "blood": {
+          "median_ns": 507.31206130981445,
+          "mad_ns": 2.370676040649414,
+          "median_peak_bytes": 122077184.0
+        },
+        "rust": {
+          "median_ns": 1500.3960151672363,
+          "mad_ns": 4.867870330810547,
+          "median_peak_bytes": 214114304.0
+        }
+      },
+      "samples": [
+        [
+          {
+            "impl": "blood",
+            "ns": 133421667,
+            "work": 17180000256,
+            "rss_bytes": 122077184,
+            "wall_ns": 151487917
+          },
+          {
+            "impl": "rust",
+            "ns": 390798542,
+            "work": 17180000256,
+            "rss_bytes": 212713472,
+            "wall_ns": 428370167
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 393382709,
+            "work": 17180000256,
+            "rss_bytes": 212697088,
+            "wall_ns": 429989667
+          },
+          {
+            "impl": "blood",
+            "ns": 131893041,
+            "work": 17180000256,
+            "rss_bytes": 124682240,
+            "wall_ns": 148024083
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 132829334,
+            "work": 17180000256,
+            "rss_bytes": 124731392,
+            "wall_ns": 150803000
+          },
+          {
+            "impl": "rust",
+            "ns": 395029000,
+            "work": 17180000256,
+            "rss_bytes": 214188032,
+            "wall_ns": 432159125
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 396906208,
+            "work": 17180000256,
+            "rss_bytes": 214171648,
+            "wall_ns": 438426375
+          },
+          {
+            "impl": "blood",
+            "ns": 135220792,
+            "work": 17180000256,
+            "rss_bytes": 122060800,
+            "wall_ns": 153367292
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 131365042,
+            "work": 17180000256,
+            "rss_bytes": 124731392,
+            "wall_ns": 149636500
+          },
+          {
+            "impl": "rust",
+            "ns": 389266209,
+            "work": 17180000256,
+            "rss_bytes": 214155264,
+            "wall_ns": 426373833
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 393256917,
+            "work": 17180000256,
+            "rss_bytes": 214106112,
+            "wall_ns": 428350250
+          },
+          {
+            "impl": "blood",
+            "ns": 133570709,
+            "work": 17180000256,
+            "rss_bytes": 122077184,
+            "wall_ns": 151312334
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 133148292,
+            "work": 17180000256,
+            "rss_bytes": 122077184,
+            "wall_ns": 151683083
+          },
+          {
+            "impl": "rust",
+            "ns": 394096709,
+            "work": 17180000256,
+            "rss_bytes": 212697088,
+            "wall_ns": 431473250
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 392476834,
+            "work": 17180000256,
+            "rss_bytes": 214122496,
+            "wall_ns": 427480959
+          },
+          {
+            "impl": "blood",
+            "ns": 132327792,
+            "work": 17180000256,
+            "rss_bytes": 122077184,
+            "wall_ns": 150725458
+          }
+        ]
+      ]
+    },
+    {
+      "case": {
+        "mode": "gaps",
+        "a": 1,
+        "b": 32768,
+        "barrier": 0
+      },
+      "verify_sha256": "76a2f86baf23eee94a2f7c41aa06f1dc78d48dadadb65f0c6c3c64457e3496b9",
+      "repetitions": 12,
+      "counter": 536887296,
+      "units_per_cycle": 32768,
+      "summary": {
+        "blood": {
+          "median_ns": 360.6757049560547,
+          "mad_ns": 3.051705678304046,
+          "median_peak_bytes": 31227904.0
+        },
+        "rust": {
+          "median_ns": 823.0002721150715,
+          "mad_ns": 28.768539428710994,
+          "median_peak_bytes": 54083584.0
+        }
+      },
+      "samples": [
+        [
+          {
+            "impl": "rust",
+            "ns": 323266500,
+            "work": 6442647552,
+            "rss_bytes": 54083584,
+            "wall_ns": 342217333
+          },
+          {
+            "impl": "blood",
+            "ns": 141171750,
+            "work": 6442647552,
+            "rss_bytes": 31244288,
+            "wall_ns": 154948750
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 143247750,
+            "work": 6442647552,
+            "rss_bytes": 31227904,
+            "wall_ns": 157238166
+          },
+          {
+            "impl": "rust",
+            "ns": 329408500,
+            "work": 6442647552,
+            "rss_bytes": 54050816,
+            "wall_ns": 349559708
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 323967250,
+            "work": 6442647552,
+            "rss_bytes": 54116352,
+            "wall_ns": 344802125
+          },
+          {
+            "impl": "blood",
+            "ns": 142475166,
+            "work": 6442647552,
+            "rss_bytes": 31227904,
+            "wall_ns": 152478583
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 142799125,
+            "work": 6442647552,
+            "rss_bytes": 31227904,
+            "wall_ns": 155942708
+          },
+          {
+            "impl": "rust",
+            "ns": 324099000,
+            "work": 6442647552,
+            "rss_bytes": 54083584,
+            "wall_ns": 344686875
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 340449750,
+            "work": 6442647552,
+            "rss_bytes": 54083584,
+            "wall_ns": 360663333
+          },
+          {
+            "impl": "blood",
+            "ns": 144776417,
+            "work": 6442647552,
+            "rss_bytes": 31227904,
+            "wall_ns": 155365500
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 139872041,
+            "work": 6442647552,
+            "rss_bytes": 31227904,
+            "wall_ns": 149245625
+          },
+          {
+            "impl": "rust",
+            "ns": 294725208,
+            "work": 6442647552,
+            "rss_bytes": 54083584,
+            "wall_ns": 312529500
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 284435542,
+            "work": 6442647552,
+            "rss_bytes": 54050816,
+            "wall_ns": 304638959
+          },
+          {
+            "impl": "blood",
+            "ns": 141065166,
+            "work": 6442647552,
+            "rss_bytes": 31227904,
+            "wall_ns": 155211875
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 139157000,
+            "work": 6442647552,
+            "rss_bytes": 31227904,
+            "wall_ns": 151910458
+          },
+          {
+            "impl": "rust",
+            "ns": 290002500,
+            "work": 6442647552,
+            "rss_bytes": 54083584,
+            "wall_ns": 310262875
+          }
+        ]
+      ]
+    },
+    {
+      "case": {
+        "mode": "gaps",
+        "a": 65536,
+        "b": 1,
+        "barrier": 0
+      },
+      "verify_sha256": "f5e71f55750f5dab98024c3c01fc9ba5d67d02dda352c5352e88eedcd9e2d54f",
+      "repetitions": 4,
+      "counter": 2147516416,
+      "units_per_cycle": 65536,
+      "summary": {
+        "blood": {
+          "median_ns": 476.98243522644043,
+          "mad_ns": 5.737464904785156,
+          "median_peak_bytes": 85778432.0
+        },
+        "rust": {
+          "median_ns": 1798.2903308868408,
+          "mad_ns": 22.480247497558594,
+          "median_peak_bytes": 188588032.0
+        }
+      },
+      "samples": [
+        [
+          {
+            "impl": "blood",
+            "ns": 119525708,
+            "work": 8590065664,
+            "rss_bytes": 85786624,
+            "wall_ns": 133302042
+          },
+          {
+            "impl": "rust",
+            "ns": 468838375,
+            "work": 8590065664,
+            "rss_bytes": 188563456,
+            "wall_ns": 494777292
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 458757792,
+            "work": 8590065664,
+            "rss_bytes": 188645376,
+            "wall_ns": 506410000
+          },
+          {
+            "impl": "blood",
+            "ns": 125740292,
+            "work": 8590065664,
+            "rss_bytes": 85770240,
+            "wall_ns": 141165916
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 126490042,
+            "work": 8590065664,
+            "rss_bytes": 85770240,
+            "wall_ns": 141580333
+          },
+          {
+            "impl": "rust",
+            "ns": 462278416,
+            "work": 8590065664,
+            "rss_bytes": 188612608,
+            "wall_ns": 481709292
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 464805959,
+            "work": 8590065664,
+            "rss_bytes": 188628992,
+            "wall_ns": 490863166
+          },
+          {
+            "impl": "blood",
+            "ns": 124335875,
+            "work": 8590065664,
+            "rss_bytes": 85770240,
+            "wall_ns": 139189167
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 126814833,
+            "work": 8590065664,
+            "rss_bytes": 85786624,
+            "wall_ns": 139610875
+          },
+          {
+            "impl": "rust",
+            "ns": 484690792,
+            "work": 8590065664,
+            "rss_bytes": 188563456,
+            "wall_ns": 509910542
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 473983666,
+            "work": 8590065664,
+            "rss_bytes": 188612608,
+            "wall_ns": 499702334
+          },
+          {
+            "impl": "blood",
+            "ns": 123481958,
+            "work": 8590065664,
+            "rss_bytes": 85770240,
+            "wall_ns": 138382708
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 124080583,
+            "work": 8590065664,
+            "rss_bytes": 85786624,
+            "wall_ns": 137018500
+          },
+          {
+            "impl": "rust",
+            "ns": 475547208,
+            "work": 8590065664,
+            "rss_bytes": 188563456,
+            "wall_ns": 501280375
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 476592083,
+            "work": 8590065664,
+            "rss_bytes": 188563456,
+            "wall_ns": 502973416
+          },
+          {
+            "impl": "blood",
+            "ns": 127055583,
+            "work": 8590065664,
+            "rss_bytes": 85786624,
+            "wall_ns": 142740500
+          }
+        ]
+      ]
+    },
+    {
+      "case": {
+        "mode": "gaps",
+        "a": 65536,
+        "b": 16,
+        "barrier": 0
+      },
+      "verify_sha256": "fbd31fa990f487befb848498e8f0de9f5eab4c7198974cb5c24e0d75fa51560a",
+      "repetitions": 1,
+      "counter": 549756338176,
+      "units_per_cycle": 1048576,
+      "summary": {
+        "blood": {
+          "median_ns": 754.4219093322754,
+          "mad_ns": 35.024325370788574,
+          "median_peak_bytes": 831684608.0
+        },
+        "rust": {
+          "median_ns": 1735.109667301178,
+          "mad_ns": 22.26803684234619,
+          "median_peak_bytes": 1573732352.0
+        }
+      },
+      "samples": [
+        [
+          {
+            "impl": "rust",
+            "ns": 1846778709,
+            "work": 549756338176,
+            "rss_bytes": 1573781504,
+            "wall_ns": 2051768334
+          },
+          {
+            "impl": "blood",
+            "ns": 733770583,
+            "work": 549756338176,
+            "rss_bytes": 831684608,
+            "wall_ns": 792160708
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 805548541,
+            "work": 549756338176,
+            "rss_bytes": 831668224,
+            "wall_ns": 864508209
+          },
+          {
+            "impl": "rust",
+            "ns": 1790897542,
+            "work": 549756338176,
+            "rss_bytes": 1573748736,
+            "wall_ns": 1998307375
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 1780385167,
+            "work": 549756338176,
+            "rss_bytes": 1573699584,
+            "wall_ns": 1986327958
+          },
+          {
+            "impl": "blood",
+            "ns": 776588875,
+            "work": 549756338176,
+            "rss_bytes": 821100544,
+            "wall_ns": 836405000
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 751927458,
+            "work": 549756338176,
+            "rss_bytes": 831684608,
+            "wall_ns": 814022917
+          },
+          {
+            "impl": "rust",
+            "ns": 1840304375,
+            "work": 549756338176,
+            "rss_bytes": 1573814272,
+            "wall_ns": 2042406042
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 1818333417,
+            "work": 549756338176,
+            "rss_bytes": 1573715968,
+            "wall_ns": 2025038000
+          },
+          {
+            "impl": "blood",
+            "ns": 748654791,
+            "work": 549756338176,
+            "rss_bytes": 831684608,
+            "wall_ns": 809645584
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 806755042,
+            "work": 549756338176,
+            "rss_bytes": 831684608,
+            "wall_ns": 866923375
+          },
+          {
+            "impl": "rust",
+            "ns": 1845183792,
+            "work": 549756338176,
+            "rss_bytes": 1567637504,
+            "wall_ns": 2053032875
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 1820455292,
+            "work": 549756338176,
+            "rss_bytes": 1573797888,
+            "wall_ns": 2022071542
+          },
+          {
+            "impl": "blood",
+            "ns": 825378792,
+            "work": 549756338176,
+            "rss_bytes": 821084160,
+            "wall_ns": 886278708
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 878914917,
+            "work": 549756338176,
+            "rss_bytes": 831684608,
+            "wall_ns": 938364791
+          },
+          {
+            "impl": "rust",
+            "ns": 1815168500,
+            "work": 549756338176,
+            "rss_bytes": 1573715968,
+            "wall_ns": 2024862542
+          }
+        ]
+      ]
+    },
+    {
+      "case": {
+        "mode": "persist",
+        "a": 0,
+        "b": 250,
+        "barrier": 0
+      },
+      "verify_sha256": "6c98137ebd8d7ae799c39cba641b961a64f6953066d2fe42604bc5754e6f0e4c",
+      "repetitions": 1064391,
+      "counter": 256,
+      "units_per_cycle": 1,
+      "summary": {
+        "blood": {
+          "median_ns": 142.5842726028311,
+          "mad_ns": 2.0511926538273997,
+          "median_peak_bytes": 2342912.0
+        },
+        "rust": {
+          "median_ns": 227.751635911991,
+          "mad_ns": 1.4362475819506244,
+          "median_peak_bytes": 7176192.0
+        }
+      },
+      "samples": [
+        [
+          {
+            "impl": "blood",
+            "ns": 151824417,
+            "work": 272484096,
+            "rss_bytes": 2342912,
+            "wall_ns": 162666833
+          },
+          {
+            "impl": "rust",
+            "ns": 243832083,
+            "work": 272484096,
+            "rss_bytes": 7176192,
+            "wall_ns": 256039500
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 238209625,
+            "work": 272484096,
+            "rss_bytes": 7176192,
+            "wall_ns": 253004250
+          },
+          {
+            "impl": "blood",
+            "ns": 161505541,
+            "work": 272484096,
+            "rss_bytes": 2342912,
+            "wall_ns": 173531584
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 154632375,
+            "work": 272484096,
+            "rss_bytes": 2342912,
+            "wall_ns": 164549291
+          },
+          {
+            "impl": "rust",
+            "ns": 243084583,
+            "work": 272484096,
+            "rss_bytes": 7176192,
+            "wall_ns": 257191750
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 241583167,
+            "work": 272484096,
+            "rss_bytes": 7176192,
+            "wall_ns": 255470709
+          },
+          {
+            "impl": "blood",
+            "ns": 148129375,
+            "work": 272484096,
+            "rss_bytes": 2342912,
+            "wall_ns": 159054250
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 162485875,
+            "work": 272484096,
+            "rss_bytes": 2342912,
+            "wall_ns": 174214542
+          },
+          {
+            "impl": "rust",
+            "ns": 245529250,
+            "work": 272484096,
+            "rss_bytes": 7176192,
+            "wall_ns": 259404583
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 246735792,
+            "work": 272484096,
+            "rss_bytes": 7176192,
+            "wall_ns": 260682708
+          },
+          {
+            "impl": "blood",
+            "ns": 151706416,
+            "work": 272484096,
+            "rss_bytes": 2342912,
+            "wall_ns": 157299833
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 150265833,
+            "work": 272484096,
+            "rss_bytes": 2342912,
+            "wall_ns": 161962000
+          },
+          {
+            "impl": "rust",
+            "ns": 240774625,
+            "work": 272484096,
+            "rss_bytes": 7176192,
+            "wall_ns": 253729250
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 241749000,
+            "work": 272484096,
+            "rss_bytes": 7176192,
+            "wall_ns": 249970375
+          },
+          {
+            "impl": "blood",
+            "ns": 150748166,
+            "work": 272484096,
+            "rss_bytes": 2342912,
+            "wall_ns": 156769750
+          }
+        ]
+      ]
+    },
+    {
+      "case": {
+        "mode": "persist",
+        "a": 8,
+        "b": 251,
+        "barrier": 0
+      },
+      "verify_sha256": "2fb9f33eab08e5613b3a6c1d3e187b7f896450b3b07ea6908496225b84854dee",
+      "repetitions": 830246,
+      "counter": 398,
+      "units_per_cycle": 1,
+      "summary": {
+        "blood": {
+          "median_ns": 182.07713376517322,
+          "mad_ns": 5.260890145812212,
+          "median_peak_bytes": 2342912.0
+        },
+        "rust": {
+          "median_ns": 381.6603000797354,
+          "mad_ns": 4.965822780236238,
+          "median_peak_bytes": 7159808.0
+        }
+      },
+      "samples": [
+        [
+          {
+            "impl": "rust",
+            "ns": 313145708,
+            "work": 330437908,
+            "rss_bytes": 7159808,
+            "wall_ns": 321554375
+          },
+          {
+            "impl": "blood",
+            "ns": 145891667,
+            "work": 330437908,
+            "rss_bytes": 2342912,
+            "wall_ns": 151891459
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 152700166,
+            "work": 330437908,
+            "rss_bytes": 2342912,
+            "wall_ns": 158567584
+          },
+          {
+            "impl": "rust",
+            "ns": 369896708,
+            "work": 330437908,
+            "rss_bytes": 7159808,
+            "wall_ns": 378347250
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 312352458,
+            "work": 330437908,
+            "rss_bytes": 7159808,
+            "wall_ns": 325688917
+          },
+          {
+            "impl": "blood",
+            "ns": 142299292,
+            "work": 330437908,
+            "rss_bytes": 2342912,
+            "wall_ns": 153968125
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 153789667,
+            "work": 330437908,
+            "rss_bytes": 2342912,
+            "wall_ns": 163968958
+          },
+          {
+            "impl": "rust",
+            "ns": 313920917,
+            "work": 330437908,
+            "rss_bytes": 7143424,
+            "wall_ns": 327900917
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 324373708,
+            "work": 330437908,
+            "rss_bytes": 7159808,
+            "wall_ns": 338200709
+          },
+          {
+            "impl": "blood",
+            "ns": 144609542,
+            "work": 330437908,
+            "rss_bytes": 2342912,
+            "wall_ns": 157040709
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 149637458,
+            "work": 330437908,
+            "rss_bytes": 2342912,
+            "wall_ns": 160020709
+          },
+          {
+            "impl": "rust",
+            "ns": 315681125,
+            "work": 330437908,
+            "rss_bytes": 7159808,
+            "wall_ns": 329703875
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 323028750,
+            "work": 330437908,
+            "rss_bytes": 7159808,
+            "wall_ns": 334745000
+          },
+          {
+            "impl": "blood",
+            "ns": 154627333,
+            "work": 330437908,
+            "rss_bytes": 2342912,
+            "wall_ns": 166413250
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 158822875,
+            "work": 330437908,
+            "rss_bytes": 2342912,
+            "wall_ns": 170220833
+          },
+          {
+            "impl": "rust",
+            "ns": 318062750,
+            "work": 330437908,
+            "rss_bytes": 7159808,
+            "wall_ns": 332297417
+          }
+        ]
+      ]
+    },
+    {
+      "case": {
+        "mode": "persist",
+        "a": 256,
+        "b": 65536,
+        "barrier": 0
+      },
+      "verify_sha256": "e03e38a95ae2af09f2e577ec7ed3b356ca3e092003d29ea189253209e0103ee5",
+      "repetitions": 73548,
+      "counter": 4742,
+      "units_per_cycle": 1,
+      "summary": {
+        "blood": {
+          "median_ns": 1413.4575923206612,
+          "mad_ns": 59.007382933594386,
+          "median_peak_bytes": 2375680.0
+        },
+        "rust": {
+          "median_ns": 4688.881750693425,
+          "mad_ns": 95.81554223092417,
+          "median_peak_bytes": 7176192.0
+        }
+      },
+      "samples": [
+        [
+          {
+            "impl": "blood",
+            "ns": 107072000,
+            "work": 348764616,
+            "rss_bytes": 2375680,
+            "wall_ns": 118598417
+          },
+          {
+            "impl": "rust",
+            "ns": 324199125,
+            "work": 348764616,
+            "rss_bytes": 7176192,
+            "wall_ns": 338582000
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 354102292,
+            "work": 348764616,
+            "rss_bytes": 7176192,
+            "wall_ns": 367876750
+          },
+          {
+            "impl": "blood",
+            "ns": 83722959,
+            "work": 348764616,
+            "rss_bytes": 2375680,
+            "wall_ns": 95083584
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 121724083,
+            "work": 348764616,
+            "rss_bytes": 2375680,
+            "wall_ns": 133433333
+          },
+          {
+            "impl": "rust",
+            "ns": 344348833,
+            "work": 348764616,
+            "rss_bytes": 7176192,
+            "wall_ns": 354857917
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 345366917,
+            "work": 348764616,
+            "rss_bytes": 7176192,
+            "wall_ns": 358065375
+          },
+          {
+            "impl": "blood",
+            "ns": 100841958,
+            "work": 348764616,
+            "rss_bytes": 2375680,
+            "wall_ns": 106716625
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 100679958,
+            "work": 348764616,
+            "rss_bytes": 2375680,
+            "wall_ns": 106772875
+          },
+          {
+            "impl": "rust",
+            "ns": 350607166,
+            "work": 348764616,
+            "rss_bytes": 7176192,
+            "wall_ns": 362128584
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 338107875,
+            "work": 348764616,
+            "rss_bytes": 7176192,
+            "wall_ns": 352543791
+          },
+          {
+            "impl": "blood",
+            "ns": 99196042,
+            "work": 348764616,
+            "rss_bytes": 2375680,
+            "wall_ns": 110150125
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 107875792,
+            "work": 348764616,
+            "rss_bytes": 2375680,
+            "wall_ns": 119059750
+          },
+          {
+            "impl": "rust",
+            "ns": 337513792,
+            "work": 348764616,
+            "rss_bytes": 7176192,
+            "wall_ns": 351453584
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 353660000,
+            "work": 348764616,
+            "rss_bytes": 7176192,
+            "wall_ns": 365990875
+          },
+          {
+            "impl": "blood",
+            "ns": 112781834,
+            "work": 348764616,
+            "rss_bytes": 2375680,
+            "wall_ns": 124556208
+          }
+        ]
+      ]
+    },
+    {
+      "case": {
+        "mode": "persist",
+        "a": 4096,
+        "b": 4294967296,
+        "barrier": 0
+      },
+      "verify_sha256": "ec74d4e067b9275d59cda6437d46f9324ae951e1db73d1bb816398acf5bb18a3",
+      "repetitions": 3836,
+      "counter": 73866,
+      "units_per_cycle": 1,
+      "summary": {
+        "blood": {
+          "median_ns": 28874.706725755997,
+          "mad_ns": 2220.0153806047947,
+          "median_peak_bytes": 2621440.0
+        },
+        "rust": {
+          "median_ns": 70892.47692909281,
+          "mad_ns": 1259.3467153284655,
+          "median_peak_bytes": 7372800.0
+        }
+      },
+      "samples": [
+        [
+          {
+            "impl": "rust",
+            "ns": 266000625,
+            "work": 283349976,
+            "rss_bytes": 7372800,
+            "wall_ns": 280461375
+          },
+          {
+            "impl": "blood",
+            "ns": 117788459,
+            "work": 283349976,
+            "rss_bytes": 2621440,
+            "wall_ns": 124300125
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 103225250,
+            "work": 283349976,
+            "rss_bytes": 2621440,
+            "wall_ns": 109441917
+          },
+          {
+            "impl": "rust",
+            "ns": 298497250,
+            "work": 283349976,
+            "rss_bytes": 7372800,
+            "wall_ns": 307262833
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 271513708,
+            "work": 283349976,
+            "rss_bytes": 7471104,
+            "wall_ns": 286484917
+          },
+          {
+            "impl": "blood",
+            "ns": 144874209,
+            "work": 283349976,
+            "rss_bytes": 2621440,
+            "wall_ns": 156698459
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 103738291,
+            "work": 283349976,
+            "rss_bytes": 2621440,
+            "wall_ns": 115843458
+          },
+          {
+            "impl": "rust",
+            "ns": 277769750,
+            "work": 283349976,
+            "rss_bytes": 7372800,
+            "wall_ns": 291490459
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 268108042,
+            "work": 283349976,
+            "rss_bytes": 7372800,
+            "wall_ns": 282769959
+          },
+          {
+            "impl": "blood",
+            "ns": 119410792,
+            "work": 283349976,
+            "rss_bytes": 2621440,
+            "wall_ns": 129374708
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 93808833,
+            "work": 283349976,
+            "rss_bytes": 2621440,
+            "wall_ns": 103545208
+          },
+          {
+            "impl": "rust",
+            "ns": 268384958,
+            "work": 283349976,
+            "rss_bytes": 7372800,
+            "wall_ns": 282405500
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 277895750,
+            "work": 283349976,
+            "rss_bytes": 7372800,
+            "wall_ns": 292716125
+          },
+          {
+            "impl": "blood",
+            "ns": 119147916,
+            "work": 283349976,
+            "rss_bytes": 2621440,
+            "wall_ns": 130978166
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 94195708,
+            "work": 283349976,
+            "rss_bytes": 2621440,
+            "wall_ns": 103439458
+          },
+          {
+            "impl": "rust",
+            "ns": 272373375,
+            "work": 283349976,
+            "rss_bytes": 7356416,
+            "wall_ns": 284665042
+          }
+        ]
+      ]
+    },
+    {
+      "case": {
+        "mode": "persist",
+        "a": 65536,
+        "b": 18446744073709551615,
+        "barrier": 0
+      },
+      "verify_sha256": "3f9e2272d8265dd103204ee6b7ddffe4406a9c8db84d6c7c8a55f72b998227ac",
+      "repetitions": 234,
+      "counter": 1179788,
+      "units_per_cycle": 1,
+      "summary": {
+        "blood": {
+          "median_ns": 414489.2264957265,
+          "mad_ns": 11572.472222222248,
+          "median_peak_bytes": 5718016.0
+        },
+        "rust": {
+          "median_ns": 1117057.8717948718,
+          "mad_ns": 4997.4209401708795,
+          "median_peak_bytes": 10452992.0
+        }
+      },
+      "samples": [
+        [
+          {
+            "impl": "blood",
+            "ns": 100940250,
+            "work": 276070392,
+            "rss_bytes": 6946816,
+            "wall_ns": 107024167
+          },
+          {
+            "impl": "rust",
+            "ns": 270458458,
+            "work": 276070392,
+            "rss_bytes": 10452992,
+            "wall_ns": 280804708
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 260692791,
+            "work": 276070392,
+            "rss_bytes": 10452992,
+            "wall_ns": 269390916
+          },
+          {
+            "impl": "blood",
+            "ns": 97405750,
+            "work": 276070392,
+            "rss_bytes": 5718016,
+            "wall_ns": 108610125
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 96566292,
+            "work": 276070392,
+            "rss_bytes": 5718016,
+            "wall_ns": 108119750
+          },
+          {
+            "impl": "rust",
+            "ns": 260141583,
+            "work": 276070392,
+            "rss_bytes": 10436608,
+            "wall_ns": 275722750
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 260302708,
+            "work": 276070392,
+            "rss_bytes": 10452992,
+            "wall_ns": 275941250
+          },
+          {
+            "impl": "blood",
+            "ns": 104936250,
+            "work": 276070392,
+            "rss_bytes": 5718016,
+            "wall_ns": 115728250
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 93123000,
+            "work": 276070392,
+            "rss_bytes": 5718016,
+            "wall_ns": 100776167
+          },
+          {
+            "impl": "rust",
+            "ns": 261463000,
+            "work": 276070392,
+            "rss_bytes": 10452992,
+            "wall_ns": 275569834
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 274024250,
+            "work": 276070392,
+            "rss_bytes": 10452992,
+            "wall_ns": 285904292
+          },
+          {
+            "impl": "blood",
+            "ns": 96575208,
+            "work": 276070392,
+            "rss_bytes": 5718016,
+            "wall_ns": 103081792
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 95442041,
+            "work": 276070392,
+            "rss_bytes": 5718016,
+            "wall_ns": 101942958
+          },
+          {
+            "impl": "rust",
+            "ns": 261320084,
+            "work": 276070392,
+            "rss_bytes": 10452992,
+            "wall_ns": 271308333
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 263206959,
+            "work": 276070392,
+            "rss_bytes": 10452992,
+            "wall_ns": 275437292
+          },
+          {
+            "impl": "blood",
+            "ns": 108088750,
+            "work": 276070392,
+            "rss_bytes": 5718016,
+            "wall_ns": 119166667
+          }
+        ]
+      ]
+    },
+    {
+      "case": {
+        "mode": "persist",
+        "a": 524288,
+        "b": 0,
+        "barrier": 0
+      },
+      "verify_sha256": "41465993955f724b9873d2f9221911227d8afe32779a0a14f88806306506dedc",
+      "repetitions": 32,
+      "counter": 9666692,
+      "units_per_cycle": 1,
+      "summary": {
+        "blood": {
+          "median_ns": 3230443.359375,
+          "mad_ns": 74379.5625,
+          "median_peak_bytes": 28884992.0
+        },
+        "rust": {
+          "median_ns": 9483957.6875,
+          "mad_ns": 56447.265625,
+          "median_peak_bytes": 33636352.0
+        }
+      },
+      "samples": [
+        [
+          {
+            "impl": "rust",
+            "ns": 303579750,
+            "work": 309334144,
+            "rss_bytes": 33636352,
+            "wall_ns": 324113958
+          },
+          {
+            "impl": "blood",
+            "ns": 97773625,
+            "work": 309334144,
+            "rss_bytes": 28884992,
+            "wall_ns": 109566375
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 123372584,
+            "work": 309334144,
+            "rss_bytes": 28884992,
+            "wall_ns": 137054583
+          },
+          {
+            "impl": "rust",
+            "ns": 303393542,
+            "work": 309334144,
+            "rss_bytes": 33636352,
+            "wall_ns": 322815583
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 308053375,
+            "work": 309334144,
+            "rss_bytes": 33619968,
+            "wall_ns": 329980375
+          },
+          {
+            "impl": "blood",
+            "ns": 113242625,
+            "work": 309334144,
+            "rss_bytes": 28884992,
+            "wall_ns": 126561083
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 103290750,
+            "work": 309334144,
+            "rss_bytes": 28884992,
+            "wall_ns": 110793875
+          },
+          {
+            "impl": "rust",
+            "ns": 300824209,
+            "work": 309334144,
+            "rss_bytes": 33636352,
+            "wall_ns": 315579833
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 298542625,
+            "work": 309334144,
+            "rss_bytes": 33619968,
+            "wall_ns": 313267334
+          },
+          {
+            "impl": "blood",
+            "ns": 103457625,
+            "work": 309334144,
+            "rss_bytes": 28884992,
+            "wall_ns": 116274291
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 103604792,
+            "work": 309334144,
+            "rss_bytes": 28884992,
+            "wall_ns": 116088875
+          },
+          {
+            "impl": "rust",
+            "ns": 304436834,
+            "work": 309334144,
+            "rss_bytes": 33636352,
+            "wall_ns": 322779833
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 302963667,
+            "work": 309334144,
+            "rss_bytes": 33636352,
+            "wall_ns": 317446125
+          },
+          {
+            "impl": "blood",
+            "ns": 100570167,
+            "work": 309334144,
+            "rss_bytes": 28884992,
+            "wall_ns": 112557625
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 101417916,
+            "work": 309334144,
+            "rss_bytes": 28884992,
+            "wall_ns": 111891708
+          },
+          {
+            "impl": "rust",
+            "ns": 320551792,
+            "work": 309334144,
+            "rss_bytes": 33636352,
+            "wall_ns": 341389500
+          }
+        ]
+      ]
+    },
+    {
+      "case": {
+        "mode": "restore",
+        "a": 0,
+        "b": 250,
+        "barrier": 0
+      },
+      "verify_sha256": "6c98137ebd8d7ae799c39cba641b961a64f6953066d2fe42604bc5754e6f0e4c",
+      "repetitions": 1076908,
+      "counter": 256,
+      "units_per_cycle": 1,
+      "summary": {
+        "blood": {
+          "median_ns": 139.58045859070597,
+          "mad_ns": 1.2249189345793638,
+          "median_peak_bytes": 2392064.0
+        },
+        "rust": {
+          "median_ns": 396.58115363615093,
+          "mad_ns": 2.2649529950562055,
+          "median_peak_bytes": 7208960.0
+        }
+      },
+      "samples": [
+        [
+          {
+            "impl": "blood",
+            "ns": 148818292,
+            "work": 275688448,
+            "rss_bytes": 2392064,
+            "wall_ns": 160489625
+          },
+          {
+            "impl": "rust",
+            "ns": 427819792,
+            "work": 275688448,
+            "rss_bytes": 7208960,
+            "wall_ns": 440683583
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 421217916,
+            "work": 275688448,
+            "rss_bytes": 7208960,
+            "wall_ns": 436544291
+          },
+          {
+            "impl": "blood",
+            "ns": 149174083,
+            "work": 275688448,
+            "rss_bytes": 2392064,
+            "wall_ns": 159968584
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 147155042,
+            "work": 275688448,
+            "rss_bytes": 2392064,
+            "wall_ns": 155484667
+          },
+          {
+            "impl": "rust",
+            "ns": 423791333,
+            "work": 275688448,
+            "rss_bytes": 7208960,
+            "wall_ns": 436510875
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 429273417,
+            "work": 275688448,
+            "rss_bytes": 7208960,
+            "wall_ns": 438567042
+          },
+          {
+            "impl": "blood",
+            "ns": 149722625,
+            "work": 275688448,
+            "rss_bytes": 2392064,
+            "wall_ns": 160353542
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 152143541,
+            "work": 275688448,
+            "rss_bytes": 2392064,
+            "wall_ns": 161244708
+          },
+          {
+            "impl": "rust",
+            "ns": 425341750,
+            "work": 275688448,
+            "rss_bytes": 7208960,
+            "wall_ns": 438003375
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 430865667,
+            "work": 275688448,
+            "rss_bytes": 7192576,
+            "wall_ns": 443266291
+          },
+          {
+            "impl": "blood",
+            "ns": 153622333,
+            "work": 275688448,
+            "rss_bytes": 2392064,
+            "wall_ns": 163114833
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 151376625,
+            "work": 275688448,
+            "rss_bytes": 2392064,
+            "wall_ns": 162966708
+          },
+          {
+            "impl": "rust",
+            "ns": 426343042,
+            "work": 275688448,
+            "rss_bytes": 7208960,
+            "wall_ns": 434797292
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 429767709,
+            "work": 275688448,
+            "rss_bytes": 7192576,
+            "wall_ns": 441797667
+          },
+          {
+            "impl": "blood",
+            "ns": 150908000,
+            "work": 275688448,
+            "rss_bytes": 2392064,
+            "wall_ns": 157229250
+          }
+        ]
+      ]
+    },
+    {
+      "case": {
+        "mode": "restore",
+        "a": 8,
+        "b": 251,
+        "barrier": 0
+      },
+      "verify_sha256": "2fb9f33eab08e5613b3a6c1d3e187b7f896450b3b07ea6908496225b84854dee",
+      "repetitions": 861306,
+      "counter": 398,
+      "units_per_cycle": 1,
+      "summary": {
+        "blood": {
+          "median_ns": 177.8660110344059,
+          "mad_ns": 8.012976804991496,
+          "median_peak_bytes": 2392064.0
+        },
+        "rust": {
+          "median_ns": 531.370504211047,
+          "mad_ns": 20.723954088326394,
+          "median_peak_bytes": 7258112.0
+        }
+      },
+      "samples": [
+        [
+          {
+            "impl": "rust",
+            "ns": 457720916,
+            "work": 342799788,
+            "rss_bytes": 7241728,
+            "wall_ns": 466318292
+          },
+          {
+            "impl": "blood",
+            "ns": 151980375,
+            "work": 342799788,
+            "rss_bytes": 2392064,
+            "wall_ns": 158525042
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 150514084,
+            "work": 342799788,
+            "rss_bytes": 2392064,
+            "wall_ns": 161732584
+          },
+          {
+            "impl": "rust",
+            "ns": 457624291,
+            "work": 342799788,
+            "rss_bytes": 7225344,
+            "wall_ns": 471519792
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 435413542,
+            "work": 342799788,
+            "rss_bytes": 7241728,
+            "wall_ns": 445858750
+          },
+          {
+            "impl": "blood",
+            "ns": 144064708,
+            "work": 342799788,
+            "rss_bytes": 2392064,
+            "wall_ns": 150088292
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 144895375,
+            "work": 342799788,
+            "rss_bytes": 2392064,
+            "wall_ns": 155600000
+          },
+          {
+            "impl": "rust",
+            "ns": 444232333,
+            "work": 342799788,
+            "rss_bytes": 7241728,
+            "wall_ns": 452519625
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 451752125,
+            "work": 342799788,
+            "rss_bytes": 7274496,
+            "wall_ns": 464790084
+          },
+          {
+            "impl": "blood",
+            "ns": 154413750,
+            "work": 342799788,
+            "rss_bytes": 2392064,
+            "wall_ns": 163749167
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 158698625,
+            "work": 342799788,
+            "rss_bytes": 2392064,
+            "wall_ns": 169563542
+          },
+          {
+            "impl": "rust",
+            "ns": 660719000,
+            "work": 342799788,
+            "rss_bytes": 7290880,
+            "wall_ns": 673489250
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 658563000,
+            "work": 342799788,
+            "rss_bytes": 7274496,
+            "wall_ns": 674660417
+          },
+          {
+            "impl": "blood",
+            "ns": 191102000,
+            "work": 342799788,
+            "rss_bytes": 2392064,
+            "wall_ns": 201924417
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 187594208,
+            "work": 342799788,
+            "rss_bytes": 2392064,
+            "wall_ns": 196856541
+          },
+          {
+            "impl": "rust",
+            "ns": 587945041,
+            "work": 342799788,
+            "rss_bytes": 7274496,
+            "wall_ns": 600076083
+          }
+        ]
+      ]
+    },
+    {
+      "case": {
+        "mode": "restore",
+        "a": 256,
+        "b": 65536,
+        "barrier": 0
+      },
+      "verify_sha256": "e03e38a95ae2af09f2e577ec7ed3b356ca3e092003d29ea189253209e0103ee5",
+      "repetitions": 97358,
+      "counter": 4742,
+      "units_per_cycle": 1,
+      "summary": {
+        "blood": {
+          "median_ns": 1190.6524579387415,
+          "mad_ns": 125.15514390188775,
+          "median_peak_bytes": 2424832.0
+        },
+        "rust": {
+          "median_ns": 4856.112661517287,
+          "mad_ns": 534.8965519012299,
+          "median_peak_bytes": 7241728.0
+        }
+      },
+      "samples": [
+        [
+          {
+            "impl": "blood",
+            "ns": 118430459,
+            "work": 461671636,
+            "rss_bytes": 2424832,
+            "wall_ns": 128235500
+          },
+          {
+            "impl": "rust",
+            "ns": 484472250,
+            "work": 461671636,
+            "rss_bytes": 7241728,
+            "wall_ns": 498956417
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 483155417,
+            "work": 461671636,
+            "rss_bytes": 7225344,
+            "wall_ns": 496503833
+          },
+          {
+            "impl": "blood",
+            "ns": 126811625,
+            "work": 461671636,
+            "rss_bytes": 2424832,
+            "wall_ns": 138712333
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 132882667,
+            "work": 461671636,
+            "rss_bytes": 2424832,
+            "wall_ns": 141302875
+          },
+          {
+            "impl": "rust",
+            "ns": 530710500,
+            "work": 461671636,
+            "rss_bytes": 7241728,
+            "wall_ns": 573421291
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 398932875,
+            "work": 461671636,
+            "rss_bytes": 7241728,
+            "wall_ns": 413818125
+          },
+          {
+            "impl": "blood",
+            "ns": 102018250,
+            "work": 461671636,
+            "rss_bytes": 2424832,
+            "wall_ns": 113884000
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 103642500,
+            "work": 461671636,
+            "rss_bytes": 2424832,
+            "wall_ns": 114915167
+          },
+          {
+            "impl": "rust",
+            "ns": 519005250,
+            "work": 461671636,
+            "rss_bytes": 7225344,
+            "wall_ns": 532890709
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 462407416,
+            "work": 461671636,
+            "rss_bytes": 7241728,
+            "wall_ns": 477483500
+          },
+          {
+            "impl": "blood",
+            "ns": 133698459,
+            "work": 461671636,
+            "rss_bytes": 2424832,
+            "wall_ns": 142648666
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 113408625,
+            "work": 461671636,
+            "rss_bytes": 2424832,
+            "wall_ns": 120772208
+          },
+          {
+            "impl": "rust",
+            "ns": 392243459,
+            "work": 461671636,
+            "rss_bytes": 7225344,
+            "wall_ns": 402660834
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 389808542,
+            "work": 461671636,
+            "rss_bytes": 7241728,
+            "wall_ns": 403609125
+          },
+          {
+            "impl": "blood",
+            "ns": 103826875,
+            "work": 461671636,
+            "rss_bytes": 2424832,
+            "wall_ns": 112324584
+          }
+        ]
+      ]
+    },
+    {
+      "case": {
+        "mode": "restore",
+        "a": 4096,
+        "b": 4294967296,
+        "barrier": 0
+      },
+      "verify_sha256": "ec74d4e067b9275d59cda6437d46f9324ae951e1db73d1bb816398acf5bb18a3",
+      "repetitions": 11018,
+      "counter": 73866,
+      "units_per_cycle": 1,
+      "summary": {
+        "blood": {
+          "median_ns": 13724.7572154656,
+          "mad_ns": 1298.4964149573425,
+          "median_peak_bytes": 3145728.0
+        },
+        "rust": {
+          "median_ns": 57206.51057360682,
+          "mad_ns": 2101.3947177346126,
+          "median_peak_bytes": 7864320.0
+        }
+      },
+      "samples": [
+        [
+          {
+            "impl": "rust",
+            "ns": 607084708,
+            "work": 813855588,
+            "rss_bytes": 7864320,
+            "wall_ns": 615243083
+          },
+          {
+            "impl": "blood",
+            "ns": 147631625,
+            "work": 813855588,
+            "rss_bytes": 2818048,
+            "wall_ns": 153818500
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 152286291,
+            "work": 813855588,
+            "rss_bytes": 3145728,
+            "wall_ns": 197979834
+          },
+          {
+            "impl": "rust",
+            "ns": 612880375,
+            "work": 813855588,
+            "rss_bytes": 7847936,
+            "wall_ns": 622188542
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 607211625,
+            "work": 813855588,
+            "rss_bytes": 7864320,
+            "wall_ns": 617926375
+          },
+          {
+            "impl": "blood",
+            "ns": 131455875,
+            "work": 813855588,
+            "rss_bytes": 3145728,
+            "wall_ns": 137730375
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 150152459,
+            "work": 813855588,
+            "rss_bytes": 3145728,
+            "wall_ns": 156114042
+          },
+          {
+            "impl": "rust",
+            "ns": 617322459,
+            "work": 813855588,
+            "rss_bytes": 7864320,
+            "wall_ns": 631401875
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 643280208,
+            "work": 813855588,
+            "rss_bytes": 7897088,
+            "wall_ns": 654178500
+          },
+          {
+            "impl": "blood",
+            "ns": 142369208,
+            "work": 813855588,
+            "rss_bytes": 3145728,
+            "wall_ns": 150315750
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 214193542,
+            "work": 813855588,
+            "rss_bytes": 3145728,
+            "wall_ns": 221953792
+          },
+          {
+            "impl": "rust",
+            "ns": 1004578625,
+            "work": 813855588,
+            "rss_bytes": 7880704,
+            "wall_ns": 1024281625
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 980406333,
+            "work": 813855588,
+            "rss_bytes": 7864320,
+            "wall_ns": 995412208
+          },
+          {
+            "impl": "blood",
+            "ns": 201382708,
+            "work": 813855588,
+            "rss_bytes": 3145728,
+            "wall_ns": 211319750
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 189506834,
+            "work": 813855588,
+            "rss_bytes": 2981888,
+            "wall_ns": 202678625
+          },
+          {
+            "impl": "rust",
+            "ns": 827631417,
+            "work": 813855588,
+            "rss_bytes": 7864320,
+            "wall_ns": 844233208
+          }
+        ]
+      ]
+    },
+    {
+      "case": {
+        "mode": "restore",
+        "a": 65536,
+        "b": 18446744073709551615,
+        "barrier": 0
+      },
+      "verify_sha256": "3f9e2272d8265dd103204ee6b7ddffe4406a9c8db84d6c7c8a55f72b998227ac",
+      "repetitions": 436,
+      "counter": 1179788,
+      "units_per_cycle": 1,
+      "summary": {
+        "blood": {
+          "median_ns": 209452.93348623853,
+          "mad_ns": 803.4690366972354,
+          "median_peak_bytes": 7897088.0
+        },
+        "rust": {
+          "median_ns": 871206.7568807339,
+          "mad_ns": 5698.059633027471,
+          "median_peak_bytes": 15777792.0
+        }
+      },
+      "samples": [
+        [
+          {
+            "impl": "blood",
+            "ns": 105087709,
+            "work": 514387568,
+            "rss_bytes": 7897088,
+            "wall_ns": 116100792
+          },
+          {
+            "impl": "rust",
+            "ns": 386488708,
+            "work": 514387568,
+            "rss_bytes": 14729216,
+            "wall_ns": 403448542
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 377417250,
+            "work": 514387568,
+            "rss_bytes": 12615680,
+            "wall_ns": 394031542
+          },
+          {
+            "impl": "blood",
+            "ns": 90999000,
+            "work": 514387568,
+            "rss_bytes": 7897088,
+            "wall_ns": 103215625
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 91712458,
+            "work": 514387568,
+            "rss_bytes": 7897088,
+            "wall_ns": 103503958
+          },
+          {
+            "impl": "rust",
+            "ns": 372967250,
+            "work": 514387568,
+            "rss_bytes": 14729216,
+            "wall_ns": 389520584
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 380065625,
+            "work": 514387568,
+            "rss_bytes": 14729216,
+            "wall_ns": 392714584
+          },
+          {
+            "impl": "blood",
+            "ns": 91699625,
+            "work": 514387568,
+            "rss_bytes": 7897088,
+            "wall_ns": 98967250
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 90782750,
+            "work": 514387568,
+            "rss_bytes": 7897088,
+            "wall_ns": 98078708
+          },
+          {
+            "impl": "rust",
+            "ns": 381195834,
+            "work": 514387568,
+            "rss_bytes": 16842752,
+            "wall_ns": 393611833
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 379626667,
+            "work": 514387568,
+            "rss_bytes": 16826368,
+            "wall_ns": 390272375
+          },
+          {
+            "impl": "blood",
+            "ns": 91137583,
+            "work": 514387568,
+            "rss_bytes": 7897088,
+            "wall_ns": 103315208
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 91505375,
+            "work": 514387568,
+            "rss_bytes": 7897088,
+            "wall_ns": 101026500
+          },
+          {
+            "impl": "rust",
+            "ns": 377306334,
+            "work": 514387568,
+            "rss_bytes": 16842752,
+            "wall_ns": 393062208
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 383047583,
+            "work": 514387568,
+            "rss_bytes": 16842752,
+            "wall_ns": 395240458
+          },
+          {
+            "impl": "blood",
+            "ns": 91014958,
+            "work": 514387568,
+            "rss_bytes": 7897088,
+            "wall_ns": 102558875
+          }
+        ]
+      ]
+    },
+    {
+      "case": {
+        "mode": "restore",
+        "a": 524288,
+        "b": 0,
+        "barrier": 0
+      },
+      "verify_sha256": "41465993955f724b9873d2f9221911227d8afe32779a0a14f88806306506dedc",
+      "repetitions": 58,
+      "counter": 9666692,
+      "units_per_cycle": 1,
+      "summary": {
+        "blood": {
+          "median_ns": 1960519.396551724,
+          "mad_ns": 68385.06034482748,
+          "median_peak_bytes": 45744128.0
+        },
+        "rust": {
+          "median_ns": 8344841.956896551,
+          "mad_ns": 373589.4396551722,
+          "median_peak_bytes": 1014054912.0
+        }
+      },
+      "samples": [
+        [
+          {
+            "impl": "rust",
+            "ns": 505959500,
+            "work": 560668136,
+            "rss_bytes": 1014087680,
+            "wall_ns": 552212041
+          },
+          {
+            "impl": "blood",
+            "ns": 336950083,
+            "work": 560668136,
+            "rss_bytes": 45744128,
+            "wall_ns": 355541666
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 196802417,
+            "work": 560668136,
+            "rss_bytes": 45744128,
+            "wall_ns": 216095334
+          },
+          {
+            "impl": "rust",
+            "ns": 757138709,
+            "work": 560668136,
+            "rss_bytes": 1014054912,
+            "wall_ns": 820488709
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 605722292,
+            "work": 560668136,
+            "rss_bytes": 1014087680,
+            "wall_ns": 658429875
+          },
+          {
+            "impl": "blood",
+            "ns": 149214541,
+            "work": 560668136,
+            "rss_bytes": 45744128,
+            "wall_ns": 166900791
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 113096541,
+            "work": 560668136,
+            "rss_bytes": 45744128,
+            "wall_ns": 130541167
+          },
+          {
+            "impl": "rust",
+            "ns": 492179167,
+            "work": 560668136,
+            "rss_bytes": 1009811456,
+            "wall_ns": 534627583
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 475822500,
+            "work": 560668136,
+            "rss_bytes": 1009827840,
+            "wall_ns": 518143958
+          },
+          {
+            "impl": "blood",
+            "ns": 112199458,
+            "work": 560668136,
+            "rss_bytes": 45744128,
+            "wall_ns": 131572333
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 107463708,
+            "work": 560668136,
+            "rss_bytes": 45744128,
+            "wall_ns": 128343459
+          },
+          {
+            "impl": "rust",
+            "ns": 456921500,
+            "work": 560668136,
+            "rss_bytes": 1014054912,
+            "wall_ns": 495921208
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 462623125,
+            "work": 560668136,
+            "rss_bytes": 1011974144,
+            "wall_ns": 509440083
+          },
+          {
+            "impl": "blood",
+            "ns": 114323709,
+            "work": 560668136,
+            "rss_bytes": 45744128,
+            "wall_ns": 130528125
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 112023875,
+            "work": 560668136,
+            "rss_bytes": 45744128,
+            "wall_ns": 129305375
+          },
+          {
+            "impl": "rust",
+            "ns": 472426334,
+            "work": 560668136,
+            "rss_bytes": 1014054912,
+            "wall_ns": 515754417
+          }
+        ]
+      ]
+    },
+    {
+      "case": {
+        "mode": "relay",
+        "a": 1,
+        "b": 512,
+        "barrier": 0
+      },
+      "verify_sha256": "b028b0dae5a2e390510ad52b0f8b7ebb963ff3872284ca93f7dc799e60f40646",
+      "repetitions": 1965096,
+      "counter": 611,
+      "units_per_cycle": 1,
+      "summary": {
+        "blood": {
+          "median_ns": 86.98547653651526,
+          "mad_ns": 7.539156356737784,
+          "median_peak_bytes": 2375680.0
+        },
+        "rust": {
+          "median_ns": 114.99145588816017,
+          "mad_ns": 7.828074048290773,
+          "median_peak_bytes": 7176192.0
+        }
+      },
+      "samples": [
+        [
+          {
+            "impl": "blood",
+            "ns": 153803667,
+            "work": 1200673656,
+            "rss_bytes": 2375680,
+            "wall_ns": 164966417
+          },
+          {
+            "impl": "rust",
+            "ns": 211786041,
+            "work": 1200673656,
+            "rss_bytes": 7176192,
+            "wall_ns": 220726625
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 209386625,
+            "work": 1200673656,
+            "rss_bytes": 7176192,
+            "wall_ns": 220307708
+          },
+          {
+            "impl": "blood",
+            "ns": 163002083,
+            "work": 1200673656,
+            "rss_bytes": 2375680,
+            "wall_ns": 171797000
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 205734417,
+            "work": 1200673656,
+            "rss_bytes": 2375680,
+            "wall_ns": 218226584
+          },
+          {
+            "impl": "rust",
+            "ns": 235484375,
+            "work": 1200673656,
+            "rss_bytes": 7225344,
+            "wall_ns": 248306792
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 207685875,
+            "work": 1200673656,
+            "rss_bytes": 7176192,
+            "wall_ns": 221338709
+          },
+          {
+            "impl": "blood",
+            "ns": 159171583,
+            "work": 1200673656,
+            "rss_bytes": 2375680,
+            "wall_ns": 170702125
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 178867541,
+            "work": 1200673656,
+            "rss_bytes": 2375680,
+            "wall_ns": 189136959
+          },
+          {
+            "impl": "rust",
+            "ns": 221879250,
+            "work": 1200673656,
+            "rss_bytes": 7176192,
+            "wall_ns": 235317291
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 341326042,
+            "work": 1200673656,
+            "rss_bytes": 7176192,
+            "wall_ns": 352615625
+          },
+          {
+            "impl": "blood",
+            "ns": 194255042,
+            "work": 1200673656,
+            "rss_bytes": 2375680,
+            "wall_ns": 205047750
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 158435625,
+            "work": 1200673656,
+            "rss_bytes": 2375680,
+            "wall_ns": 166407208
+          },
+          {
+            "impl": "rust",
+            "ns": 230059250,
+            "work": 1200673656,
+            "rss_bytes": 7176192,
+            "wall_ns": 244336208
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 259495875,
+            "work": 1200673656,
+            "rss_bytes": 7176192,
+            "wall_ns": 273506375
+          },
+          {
+            "impl": "blood",
+            "ns": 198446791,
+            "work": 1200673656,
+            "rss_bytes": 2375680,
+            "wall_ns": 210713166
+          }
+        ]
+      ]
+    },
+    {
+      "case": {
+        "mode": "relay",
+        "a": 8,
+        "b": 512,
+        "barrier": 0
+      },
+      "verify_sha256": "4ec19c38d382305867c857cca38e7fcc91d4792f20a148b8f322e61b93f924fd",
+      "repetitions": 389136,
+      "counter": 4230,
+      "units_per_cycle": 8,
+      "summary": {
+        "blood": {
+          "median_ns": 38.579358341299695,
+          "mad_ns": 1.1757284085769442,
+          "median_peak_bytes": 2310144.0
+        },
+        "rust": {
+          "median_ns": 48.13708414281896,
+          "mad_ns": 2.5544904287961003,
+          "median_peak_bytes": 7192576.0
+        }
+      },
+      "samples": [
+        [
+          {
+            "impl": "rust",
+            "ns": 170726333,
+            "work": 1646045280,
+            "rss_bytes": 7192576,
+            "wall_ns": 183603500
+          },
+          {
+            "impl": "blood",
+            "ns": 147067500,
+            "work": 1646045280,
+            "rss_bytes": 2326528,
+            "wall_ns": 157677250
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 136384834,
+            "work": 1646045280,
+            "rss_bytes": 2310144,
+            "wall_ns": 144296542
+          },
+          {
+            "impl": "rust",
+            "ns": 172089750,
+            "work": 1646045280,
+            "rss_bytes": 7192576,
+            "wall_ns": 181577083
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 183731792,
+            "work": 1646045280,
+            "rss_bytes": 7208960,
+            "wall_ns": 193660708
+          },
+          {
+            "impl": "blood",
+            "ns": 121172625,
+            "work": 1646045280,
+            "rss_bytes": 2310144,
+            "wall_ns": 138550834
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 119029250,
+            "work": 1646045280,
+            "rss_bytes": 2310144,
+            "wall_ns": 128772791
+          },
+          {
+            "impl": "rust",
+            "ns": 154552875,
+            "work": 1646045280,
+            "rss_bytes": 7192576,
+            "wall_ns": 167100000
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 145157083,
+            "work": 1646045280,
+            "rss_bytes": 7192576,
+            "wall_ns": 159430292
+          },
+          {
+            "impl": "blood",
+            "ns": 122363459,
+            "work": 1646045280,
+            "rss_bytes": 2310144,
+            "wall_ns": 132790541
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 116794333,
+            "work": 1646045280,
+            "rss_bytes": 2310144,
+            "wall_ns": 125722875
+          },
+          {
+            "impl": "rust",
+            "ns": 143332625,
+            "work": 1646045280,
+            "rss_bytes": 7192576,
+            "wall_ns": 158017542
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 141264584,
+            "work": 1646045280,
+            "rss_bytes": 7192576,
+            "wall_ns": 155350417
+          },
+          {
+            "impl": "blood",
+            "ns": 115682000,
+            "work": 1646045280,
+            "rss_bytes": 2310144,
+            "wall_ns": 127457500
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 116087250,
+            "work": 1646045280,
+            "rss_bytes": 2310144,
+            "wall_ns": 126699834
+          },
+          {
+            "impl": "rust",
+            "ns": 142540667,
+            "work": 1646045280,
+            "rss_bytes": 7192576,
+            "wall_ns": 150934541
+          }
+        ]
+      ]
+    },
+    {
+      "case": {
+        "mode": "relay",
+        "a": 64,
+        "b": 512,
+        "barrier": 0
+      },
+      "verify_sha256": "73f951a613564f493c9a181d98ac82b0e0e7834605970cb253bd3c5830006bf9",
+      "repetitions": 70044,
+      "counter": 33182,
+      "units_per_cycle": 64,
+      "summary": {
+        "blood": {
+          "median_ns": 33.78750466224801,
+          "mad_ns": 0.11458567561103905,
+          "median_peak_bytes": 2523136.0
+        },
+        "rust": {
+          "median_ns": 50.29387498840015,
+          "mad_ns": 0.8918687494646242,
+          "median_peak_bytes": 7307264.0
+        }
+      },
+      "samples": [
+        [
+          {
+            "impl": "blood",
+            "ns": 152219500,
+            "work": 2324200008,
+            "rss_bytes": 2523136,
+            "wall_ns": 163103542
+          },
+          {
+            "impl": "rust",
+            "ns": 230764209,
+            "work": 2324200008,
+            "rss_bytes": 7323648,
+            "wall_ns": 243296042
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 224102458,
+            "work": 2324200008,
+            "rss_bytes": 7290880,
+            "wall_ns": 238591750
+          },
+          {
+            "impl": "blood",
+            "ns": 151487958,
+            "work": 2324200008,
+            "rss_bytes": 2523136,
+            "wall_ns": 161877000
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 150958125,
+            "work": 2324200008,
+            "rss_bytes": 2523136,
+            "wall_ns": 162376375
+          },
+          {
+            "impl": "rust",
+            "ns": 226813917,
+            "work": 2324200008,
+            "rss_bytes": 7356416,
+            "wall_ns": 238095250
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 214017041,
+            "work": 2324200008,
+            "rss_bytes": 7323648,
+            "wall_ns": 227956125
+          },
+          {
+            "impl": "blood",
+            "ns": 150940875,
+            "work": 2324200008,
+            "rss_bytes": 2637824,
+            "wall_ns": 157439250
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 151438375,
+            "work": 2324200008,
+            "rss_bytes": 2523136,
+            "wall_ns": 157656417
+          },
+          {
+            "impl": "rust",
+            "ns": 228148333,
+            "work": 2324200008,
+            "rss_bytes": 7290880,
+            "wall_ns": 240623833
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 227994500,
+            "work": 2324200008,
+            "rss_bytes": 7290880,
+            "wall_ns": 241752416
+          },
+          {
+            "impl": "blood",
+            "ns": 150066708,
+            "work": 2324200008,
+            "rss_bytes": 2523136,
+            "wall_ns": 160253458
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 152341791,
+            "work": 2324200008,
+            "rss_bytes": 2523136,
+            "wall_ns": 162329167
+          },
+          {
+            "impl": "rust",
+            "ns": 215441333,
+            "work": 2324200008,
+            "rss_bytes": 7290880,
+            "wall_ns": 229384250
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 207980166,
+            "work": 2324200008,
+            "rss_bytes": 7323648,
+            "wall_ns": 222190833
+          },
+          {
+            "impl": "blood",
+            "ns": 151755542,
+            "work": 2324200008,
+            "rss_bytes": 2637824,
+            "wall_ns": 157913292
+          }
+        ]
+      ]
+    },
+    {
+      "case": {
+        "mode": "relay",
+        "a": 64,
+        "b": 2048,
+        "barrier": 0
+      },
+      "verify_sha256": "bdcb69e9d545a1fdec63097e15734daa5881806ff843cec05cf7b31e18c673cc",
+      "repetitions": 18358,
+      "counter": 131486,
+      "units_per_cycle": 64,
+      "summary": {
+        "blood": {
+          "median_ns": 114.60287366202746,
+          "mad_ns": 1.1874119082961059,
+          "median_peak_bytes": 2932736.0
+        },
+        "rust": {
+          "median_ns": 135.149607800414,
+          "mad_ns": 0.5109957171260646,
+          "median_peak_bytes": 7733248.0
+        }
+      },
+      "samples": [
+        [
+          {
+            "impl": "rust",
+            "ns": 160628375,
+            "work": 2413819988,
+            "rss_bytes": 7733248,
+            "wall_ns": 168953875
+          },
+          {
+            "impl": "blood",
+            "ns": 139530833,
+            "work": 2413819988,
+            "rss_bytes": 2932736,
+            "wall_ns": 149922208
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 134670958,
+            "work": 2413819988,
+            "rss_bytes": 2932736,
+            "wall_ns": 145757917
+          },
+          {
+            "impl": "rust",
+            "ns": 159212292,
+            "work": 2413819988,
+            "rss_bytes": 7602176,
+            "wall_ns": 171971791
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 157465084,
+            "work": 2413819988,
+            "rss_bytes": 7733248,
+            "wall_ns": 171418958
+          },
+          {
+            "impl": "blood",
+            "ns": 137352167,
+            "work": 2413819988,
+            "rss_bytes": 2932736,
+            "wall_ns": 148918958
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 133899750,
+            "work": 2413819988,
+            "rss_bytes": 2932736,
+            "wall_ns": 143482042
+          },
+          {
+            "impl": "rust",
+            "ns": 158175500,
+            "work": 2413819988,
+            "rss_bytes": 7733248,
+            "wall_ns": 172385375
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 158754458,
+            "work": 2413819988,
+            "rss_bytes": 7733248,
+            "wall_ns": 173163333
+          },
+          {
+            "impl": "blood",
+            "ns": 131939791,
+            "work": 2413819988,
+            "rss_bytes": 2932736,
+            "wall_ns": 143494791
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 133878500,
+            "work": 2413819988,
+            "rss_bytes": 2932736,
+            "wall_ns": 145221417
+          },
+          {
+            "impl": "rust",
+            "ns": 158823334,
+            "work": 2413819988,
+            "rss_bytes": 7766016,
+            "wall_ns": 170037959
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 159896000,
+            "work": 2413819988,
+            "rss_bytes": 7897088,
+            "wall_ns": 168809417
+          },
+          {
+            "impl": "blood",
+            "ns": 136668709,
+            "work": 2413819988,
+            "rss_bytes": 2932736,
+            "wall_ns": 143551375
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 134625625,
+            "work": 2413819988,
+            "rss_bytes": 2932736,
+            "wall_ns": 146911125
+          },
+          {
+            "impl": "rust",
+            "ns": 158201542,
+            "work": 2413819988,
+            "rss_bytes": 7602176,
+            "wall_ns": 171952333
+          }
+        ]
+      ]
+    },
+    {
+      "case": {
+        "mode": "relay",
+        "a": 1,
+        "b": 262045,
+        "barrier": 0
+      },
+      "verify_sha256": "ef2880a0e0b8ce5f9d6a171aa82165a7228ac666ec59446e19bab43ef7149d00",
+      "repetitions": 15050,
+      "counter": 262144,
+      "units_per_cycle": 1,
+      "summary": {
+        "blood": {
+          "median_ns": 11668.783222591363,
+          "mad_ns": 327.15807308970216,
+          "median_peak_bytes": 3227648.0
+        },
+        "rust": {
+          "median_ns": 11083.4219269103,
+          "mad_ns": 407.5996677740868,
+          "median_peak_bytes": 7946240.0
+        }
+      },
+      "samples": [
+        [
+          {
+            "impl": "blood",
+            "ns": 170612917,
+            "work": 3945267200,
+            "rss_bytes": 3227648,
+            "wall_ns": 177286750
+          },
+          {
+            "impl": "rust",
+            "ns": 175040625,
+            "work": 3945267200,
+            "rss_bytes": 7946240,
+            "wall_ns": 187297209
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 162928959,
+            "work": 3945267200,
+            "rss_bytes": 7946240,
+            "wall_ns": 175125541
+          },
+          {
+            "impl": "blood",
+            "ns": 177918333,
+            "work": 3945267200,
+            "rss_bytes": 3227648,
+            "wall_ns": 187230083
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 170770000,
+            "work": 3945267200,
+            "rss_bytes": 3227648,
+            "wall_ns": 180918375
+          },
+          {
+            "impl": "rust",
+            "ns": 167828583,
+            "work": 3945267200,
+            "rss_bytes": 7946240,
+            "wall_ns": 181854666
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 157330791,
+            "work": 3945267200,
+            "rss_bytes": 7946240,
+            "wall_ns": 175163208
+          },
+          {
+            "impl": "blood",
+            "ns": 192334916,
+            "work": 3945267200,
+            "rss_bytes": 3227648,
+            "wall_ns": 201691000
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 191999125,
+            "work": 3945267200,
+            "rss_bytes": 3227648,
+            "wall_ns": 202643625
+          },
+          {
+            "impl": "rust",
+            "ns": 191521125,
+            "work": 3945267200,
+            "rss_bytes": 7946240,
+            "wall_ns": 203436083
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 160936417,
+            "work": 3945267200,
+            "rss_bytes": 7946240,
+            "wall_ns": 169534750
+          },
+          {
+            "impl": "blood",
+            "ns": 176604667,
+            "work": 3945267200,
+            "rss_bytes": 3784704,
+            "wall_ns": 183108917
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 167480792,
+            "work": 3945267200,
+            "rss_bytes": 3227648,
+            "wall_ns": 174231958
+          },
+          {
+            "impl": "rust",
+            "ns": 173205167,
+            "work": 3945267200,
+            "rss_bytes": 7946240,
+            "wall_ns": 186896584
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 165782417,
+            "work": 3945267200,
+            "rss_bytes": 7946240,
+            "wall_ns": 179985208
+          },
+          {
+            "impl": "blood",
+            "ns": 174625708,
+            "work": 3945267200,
+            "rss_bytes": 3227648,
+            "wall_ns": 186424167
+          }
+        ]
+      ]
+    },
+    {
+      "case": {
+        "mode": "relay",
+        "a": 64,
+        "b": 4089,
+        "barrier": 0
+      },
+      "verify_sha256": "730ecfbbd7029ba9c156608d11d7c1120c2e2ffe33901d9ae7ddf78734bf4615",
+      "repetitions": 9417,
+      "counter": 262110,
+      "units_per_cycle": 64,
+      "summary": {
+        "blood": {
+          "median_ns": 246.31802275804398,
+          "mad_ns": 0.2718720133800332,
+          "median_peak_bytes": 3457024.0
+        },
+        "rust": {
+          "median_ns": 270.25965258973133,
+          "mad_ns": 6.766698523946047,
+          "median_peak_bytes": 7946240.0
+        }
+      },
+      "samples": [
+        [
+          {
+            "impl": "rust",
+            "ns": 167288333,
+            "work": 2468289870,
+            "rss_bytes": 8208384,
+            "wall_ns": 181514917
+          },
+          {
+            "impl": "blood",
+            "ns": 148412250,
+            "work": 2468289870,
+            "rss_bytes": 3457024,
+            "wall_ns": 160308250
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 148638541,
+            "work": 2468289870,
+            "rss_bytes": 3457024,
+            "wall_ns": 159434042
+          },
+          {
+            "impl": "rust",
+            "ns": 158633375,
+            "work": 2468289870,
+            "rss_bytes": 7946240,
+            "wall_ns": 170487042
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 158568500,
+            "work": 2468289870,
+            "rss_bytes": 7946240,
+            "wall_ns": 172489875
+          },
+          {
+            "impl": "blood",
+            "ns": 147756500,
+            "work": 2468289870,
+            "rss_bytes": 3457024,
+            "wall_ns": 159812792
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 148421083,
+            "work": 2468289870,
+            "rss_bytes": 3457024,
+            "wall_ns": 159646708
+          },
+          {
+            "impl": "rust",
+            "ns": 167760416,
+            "work": 2468289870,
+            "rss_bytes": 7946240,
+            "wall_ns": 227289333
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 166789791,
+            "work": 2468289870,
+            "rss_bytes": 8224768,
+            "wall_ns": 176926750
+          },
+          {
+            "impl": "blood",
+            "ns": 147899375,
+            "work": 2468289870,
+            "rss_bytes": 3457024,
+            "wall_ns": 156448583
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 148484750,
+            "work": 2468289870,
+            "rss_bytes": 3457024,
+            "wall_ns": 159762125
+          },
+          {
+            "impl": "rust",
+            "ns": 159751708,
+            "work": 2468289870,
+            "rss_bytes": 7946240,
+            "wall_ns": 172492166
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 166012791,
+            "work": 2468289870,
+            "rss_bytes": 7946240,
+            "wall_ns": 180629125
+          },
+          {
+            "impl": "blood",
+            "ns": 148595000,
+            "work": 2468289870,
+            "rss_bytes": 3457024,
+            "wall_ns": 159338541
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 148957750,
+            "work": 2468289870,
+            "rss_bytes": 3457024,
+            "wall_ns": 160628542
+          },
+          {
+            "impl": "rust",
+            "ns": 159153834,
+            "work": 2468289870,
+            "rss_bytes": 7946240,
+            "wall_ns": 172019000
+          }
+        ]
+      ]
+    },
+    {
+      "case": {
+        "mode": "relay-items",
+        "a": 1,
+        "b": 512,
+        "barrier": 0
+      },
+      "verify_sha256": "b028b0dae5a2e390510ad52b0f8b7ebb963ff3872284ca93f7dc799e60f40646",
+      "repetitions": 1937597,
+      "counter": 611,
+      "units_per_cycle": 1,
+      "summary": {
+        "blood": {
+          "median_ns": 75.79042081506114,
+          "mad_ns": 1.6732819053704233,
+          "median_peak_bytes": 2359296.0
+        },
+        "rust": {
+          "median_ns": 102.59894962677998,
+          "mad_ns": 1.2918062940848927,
+          "median_peak_bytes": 7176192.0
+        }
+      },
+      "samples": [
+        [
+          {
+            "impl": "blood",
+            "ns": 143385375,
+            "work": 1183871767,
+            "rss_bytes": 2359296,
+            "wall_ns": 153350959
+          },
+          {
+            "impl": "rust",
+            "ns": 196726084,
+            "work": 1183871767,
+            "rss_bytes": 7176192,
+            "wall_ns": 204817125
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 211773041,
+            "work": 1183871767,
+            "rss_bytes": 7176192,
+            "wall_ns": 219981417
+          },
+          {
+            "impl": "blood",
+            "ns": 171363458,
+            "work": 1183871767,
+            "rss_bytes": 2359296,
+            "wall_ns": 179173625
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 154271958,
+            "work": 1183871767,
+            "rss_bytes": 2359296,
+            "wall_ns": 163438375
+          },
+          {
+            "impl": "rust",
+            "ns": 193050916,
+            "work": 1183871767,
+            "rss_bytes": 7176192,
+            "wall_ns": 205857417
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 197384917,
+            "work": 1183871767,
+            "rss_bytes": 7176192,
+            "wall_ns": 211512291
+          },
+          {
+            "impl": "blood",
+            "ns": 146905542,
+            "work": 1183871767,
+            "rss_bytes": 2359296,
+            "wall_ns": 157263500
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 143832917,
+            "work": 1183871767,
+            "rss_bytes": 2359296,
+            "wall_ns": 157598500
+          },
+          {
+            "impl": "rust",
+            "ns": 195858750,
+            "work": 1183871767,
+            "rss_bytes": 7176192,
+            "wall_ns": 209172875
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 200205917,
+            "work": 1183871767,
+            "rss_bytes": 7176192,
+            "wall_ns": 208039375
+          },
+          {
+            "impl": "blood",
+            "ns": 146797042,
+            "work": 1183871767,
+            "rss_bytes": 2359296,
+            "wall_ns": 158763459
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 139529375,
+            "work": 1183871767,
+            "rss_bytes": 2359296,
+            "wall_ns": 145620042
+          },
+          {
+            "impl": "rust",
+            "ns": 200307166,
+            "work": 1183871767,
+            "rss_bytes": 7176192,
+            "wall_ns": 214361666
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 203808666,
+            "work": 1183871767,
+            "rss_bytes": 7176192,
+            "wall_ns": 215177083
+          },
+          {
+            "impl": "blood",
+            "ns": 147307792,
+            "work": 1183871767,
+            "rss_bytes": 2359296,
+            "wall_ns": 154443625
+          }
+        ]
+      ]
+    },
+    {
+      "case": {
+        "mode": "relay-items",
+        "a": 8,
+        "b": 512,
+        "barrier": 0
+      },
+      "verify_sha256": "4ec19c38d382305867c857cca38e7fcc91d4792f20a148b8f322e61b93f924fd",
+      "repetitions": 420825,
+      "counter": 4230,
+      "units_per_cycle": 8,
+      "summary": {
+        "blood": {
+          "median_ns": 45.12611031901622,
+          "mad_ns": 0.715045297926693,
+          "median_peak_bytes": 2310144.0
+        },
+        "rust": {
+          "median_ns": 49.20755227826294,
+          "mad_ns": 2.301289282956102,
+          "median_peak_bytes": 7192576.0
+        }
+      },
+      "samples": [
+        [
+          {
+            "impl": "rust",
+            "ns": 253589875,
+            "work": 1780089750,
+            "rss_bytes": 7192576,
+            "wall_ns": 266944625
+          },
+          {
+            "impl": "blood",
+            "ns": 205693250,
+            "work": 1780089750,
+            "rss_bytes": 2310144,
+            "wall_ns": 214557541
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 202833958,
+            "work": 1780089750,
+            "rss_bytes": 2310144,
+            "wall_ns": 212939167
+          },
+          {
+            "impl": "rust",
+            "ns": 210786167,
+            "work": 1780089750,
+            "rss_bytes": 7208960,
+            "wall_ns": 224579041
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 165890000,
+            "work": 1780089750,
+            "rss_bytes": 7192576,
+            "wall_ns": 177581709
+          },
+          {
+            "impl": "blood",
+            "ns": 152994584,
+            "work": 1780089750,
+            "rss_bytes": 2310144,
+            "wall_ns": 165917625
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 157561667,
+            "work": 1780089750,
+            "rss_bytes": 2310144,
+            "wall_ns": 168787791
+          },
+          {
+            "impl": "rust",
+            "ns": 158735208,
+            "work": 1780089750,
+            "rss_bytes": 7192576,
+            "wall_ns": 171986292
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 157094042,
+            "work": 1780089750,
+            "rss_bytes": 7192576,
+            "wall_ns": 167146042
+          },
+          {
+            "impl": "blood",
+            "ns": 150524708,
+            "work": 1780089750,
+            "rss_bytes": 2310144,
+            "wall_ns": 159781625
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 150188000,
+            "work": 1780089750,
+            "rss_bytes": 2310144,
+            "wall_ns": 156285208
+          },
+          {
+            "impl": "rust",
+            "ns": 155159625,
+            "work": 1780089750,
+            "rss_bytes": 7208960,
+            "wall_ns": 163356917
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 170329625,
+            "work": 1780089750,
+            "rss_bytes": 7192576,
+            "wall_ns": 184831375
+          },
+          {
+            "impl": "blood",
+            "ns": 148840583,
+            "work": 1780089750,
+            "rss_bytes": 2310144,
+            "wall_ns": 160002917
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 150848542,
+            "work": 1780089750,
+            "rss_bytes": 2310144,
+            "wall_ns": 160412291
+          },
+          {
+            "impl": "rust",
+            "ns": 165434291,
+            "work": 1780089750,
+            "rss_bytes": 7192576,
+            "wall_ns": 179250666
+          }
+        ]
+      ]
+    },
+    {
+      "case": {
+        "mode": "relay-items",
+        "a": 64,
+        "b": 512,
+        "barrier": 0
+      },
+      "verify_sha256": "73f951a613564f493c9a181d98ac82b0e0e7834605970cb253bd3c5830006bf9",
+      "repetitions": 45706,
+      "counter": 33182,
+      "units_per_cycle": 64,
+      "summary": {
+        "blood": {
+          "median_ns": 56.717471960738195,
+          "mad_ns": 0.6133304776725161,
+          "median_peak_bytes": 2473984.0
+        },
+        "rust": {
+          "median_ns": 48.73276074257209,
+          "mad_ns": 0.4181077156172073,
+          "median_peak_bytes": 7299072.0
+        }
+      },
+      "samples": [
+        [
+          {
+            "impl": "blood",
+            "ns": 167956375,
+            "work": 1516616492,
+            "rss_bytes": 2473984,
+            "wall_ns": 178914250
+          },
+          {
+            "impl": "rust",
+            "ns": 140923375,
+            "work": 1516616492,
+            "rss_bytes": 7290880,
+            "wall_ns": 152911959
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 141517333,
+            "work": 1516616492,
+            "rss_bytes": 7307264,
+            "wall_ns": 155274959
+          },
+          {
+            "impl": "blood",
+            "ns": 165726666,
+            "work": 1516616492,
+            "rss_bytes": 2473984,
+            "wall_ns": 175053625
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 165094459,
+            "work": 1516616492,
+            "rss_bytes": 2473984,
+            "wall_ns": 175732208
+          },
+          {
+            "impl": "rust",
+            "ns": 150081042,
+            "work": 1516616492,
+            "rss_bytes": 7323648,
+            "wall_ns": 160446125
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 149771375,
+            "work": 1516616492,
+            "rss_bytes": 7389184,
+            "wall_ns": 161403667
+          },
+          {
+            "impl": "blood",
+            "ns": 168691500,
+            "work": 1516616492,
+            "rss_bytes": 2473984,
+            "wall_ns": 180206375
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 160453625,
+            "work": 1516616492,
+            "rss_bytes": 2473984,
+            "wall_ns": 170138833
+          },
+          {
+            "impl": "rust",
+            "ns": 142225334,
+            "work": 1516616492,
+            "rss_bytes": 7356416,
+            "wall_ns": 155589791
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 141645250,
+            "work": 1516616492,
+            "rss_bytes": 7290880,
+            "wall_ns": 188692500
+          },
+          {
+            "impl": "blood",
+            "ns": 161023334,
+            "work": 1516616492,
+            "rss_bytes": 2473984,
+            "wall_ns": 168837166
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 166091417,
+            "work": 1516616492,
+            "rss_bytes": 2473984,
+            "wall_ns": 177402042
+          },
+          {
+            "impl": "rust",
+            "ns": 143963417,
+            "work": 1516616492,
+            "rss_bytes": 7290880,
+            "wall_ns": 156248000
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 142879250,
+            "work": 1516616492,
+            "rss_bytes": 7290880,
+            "wall_ns": 156000833
+          },
+          {
+            "impl": "blood",
+            "ns": 167449917,
+            "work": 1516616492,
+            "rss_bytes": 2473984,
+            "wall_ns": 178467750
+          }
+        ]
+      ]
+    },
+    {
+      "case": {
+        "mode": "relay-items",
+        "a": 64,
+        "b": 2048,
+        "barrier": 0
+      },
+      "verify_sha256": "bdcb69e9d545a1fdec63097e15734daa5881806ff843cec05cf7b31e18c673cc",
+      "repetitions": 17256,
+      "counter": 131486,
+      "units_per_cycle": 64,
+      "summary": {
+        "blood": {
+          "median_ns": 154.92092198003593,
+          "mad_ns": 0.6751120986903203,
+          "median_peak_bytes": 2785280.0
+        },
+        "rust": {
+          "median_ns": 135.30583927329627,
+          "mad_ns": 0.553362779612911,
+          "median_peak_bytes": 7602176.0
+        }
+      },
+      "samples": [
+        [
+          {
+            "impl": "rust",
+            "ns": 152946000,
+            "work": 2268922416,
+            "rss_bytes": 7602176,
+            "wall_ns": 167003417
+          },
+          {
+            "impl": "blood",
+            "ns": 172616166,
+            "work": 2268922416,
+            "rss_bytes": 2785280,
+            "wall_ns": 182746084
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 171291208,
+            "work": 2268922416,
+            "rss_bytes": 2785280,
+            "wall_ns": 179785667
+          },
+          {
+            "impl": "rust",
+            "ns": 149271292,
+            "work": 2268922416,
+            "rss_bytes": 7602176,
+            "wall_ns": 159450167
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 150500125,
+            "work": 2268922416,
+            "rss_bytes": 7733248,
+            "wall_ns": 158781292
+          },
+          {
+            "impl": "blood",
+            "ns": 170893167,
+            "work": 2268922416,
+            "rss_bytes": 2785280,
+            "wall_ns": 176952792
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 170619417,
+            "work": 2268922416,
+            "rss_bytes": 2785280,
+            "wall_ns": 182178583
+          },
+          {
+            "impl": "rust",
+            "ns": 149587916,
+            "work": 2268922416,
+            "rss_bytes": 7602176,
+            "wall_ns": 163712584
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 148584250,
+            "work": 2268922416,
+            "rss_bytes": 7602176,
+            "wall_ns": 161920417
+          },
+          {
+            "impl": "blood",
+            "ns": 170742792,
+            "work": 2268922416,
+            "rss_bytes": 2785280,
+            "wall_ns": 181189292
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 172110583,
+            "work": 2268922416,
+            "rss_bytes": 2785280,
+            "wall_ns": 183811041
+          },
+          {
+            "impl": "rust",
+            "ns": 152374666,
+            "work": 2268922416,
+            "rss_bytes": 7602176,
+            "wall_ns": 164289167
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 149186125,
+            "work": 2268922416,
+            "rss_bytes": 7585792,
+            "wall_ns": 163134375
+          },
+          {
+            "impl": "blood",
+            "ns": 169856500,
+            "work": 2268922416,
+            "rss_bytes": 2785280,
+            "wall_ns": 181229708
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 172353791,
+            "work": 2268922416,
+            "rss_bytes": 2785280,
+            "wall_ns": 179761458
+          },
+          {
+            "impl": "rust",
+            "ns": 149052708,
+            "work": 2268922416,
+            "rss_bytes": 7733248,
+            "wall_ns": 159975709
+          }
+        ]
+      ]
+    },
+    {
+      "case": {
+        "mode": "relay-items",
+        "a": 1,
+        "b": 262045,
+        "barrier": 0
+      },
+      "verify_sha256": "ef2880a0e0b8ce5f9d6a171aa82165a7228ac666ec59446e19bab43ef7149d00",
+      "repetitions": 8938,
+      "counter": 262144,
+      "units_per_cycle": 1,
+      "summary": {
+        "blood": {
+          "median_ns": 11273.145502349518,
+          "mad_ns": 293.22594540165574,
+          "median_peak_bytes": 3211264.0
+        },
+        "rust": {
+          "median_ns": 11039.258894607294,
+          "mad_ns": 810.6772767957027,
+          "median_peak_bytes": 7946240.0
+        }
+      },
+      "samples": [
+        [
+          {
+            "impl": "blood",
+            "ns": 97128000,
+            "work": 2343043072,
+            "rss_bytes": 3211264,
+            "wall_ns": 108048125
+          },
+          {
+            "impl": "rust",
+            "ns": 114645875,
+            "work": 2343043072,
+            "rss_bytes": 7946240,
+            "wall_ns": 128458209
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 87652125,
+            "work": 2343043072,
+            "rss_bytes": 8224768,
+            "wall_ns": 100044000
+          },
+          {
+            "impl": "blood",
+            "ns": 109560625,
+            "work": 2343043072,
+            "rss_bytes": 3768320,
+            "wall_ns": 120238792
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 111931041,
+            "work": 2343043072,
+            "rss_bytes": 3211264,
+            "wall_ns": 121456416
+          },
+          {
+            "impl": "rust",
+            "ns": 95194000,
+            "work": 2343043072,
+            "rss_bytes": 7946240,
+            "wall_ns": 105619583
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 113210250,
+            "work": 2343043072,
+            "rss_bytes": 7946240,
+            "wall_ns": 122089959
+          },
+          {
+            "impl": "blood",
+            "ns": 98835625,
+            "work": 2343043072,
+            "rss_bytes": 3211264,
+            "wall_ns": 111213334
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 102148667,
+            "work": 2343043072,
+            "rss_bytes": 3194880,
+            "wall_ns": 113667958
+          },
+          {
+            "impl": "rust",
+            "ns": 95882250,
+            "work": 2343043072,
+            "rss_bytes": 7946240,
+            "wall_ns": 103962667
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 111867625,
+            "work": 2343043072,
+            "rss_bytes": 7946240,
+            "wall_ns": 120416208
+          },
+          {
+            "impl": "blood",
+            "ns": 97441417,
+            "work": 2343043072,
+            "rss_bytes": 3211264,
+            "wall_ns": 108459000
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 101339208,
+            "work": 2343043072,
+            "rss_bytes": 3211264,
+            "wall_ns": 111238625
+          },
+          {
+            "impl": "rust",
+            "ns": 101308125,
+            "work": 2343043072,
+            "rss_bytes": 7946240,
+            "wall_ns": 109313542
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 96029667,
+            "work": 2343043072,
+            "rss_bytes": 7946240,
+            "wall_ns": 104994166
+          },
+          {
+            "impl": "blood",
+            "ns": 100179541,
+            "work": 2343043072,
+            "rss_bytes": 3211264,
+            "wall_ns": 110130250
+          }
+        ]
+      ]
+    },
+    {
+      "case": {
+        "mode": "relay-items",
+        "a": 64,
+        "b": 4089,
+        "barrier": 0
+      },
+      "verify_sha256": "730ecfbbd7029ba9c156608d11d7c1120c2e2ffe33901d9ae7ddf78734bf4615",
+      "repetitions": 8505,
+      "counter": 262110,
+      "units_per_cycle": 64,
+      "summary": {
+        "blood": {
+          "median_ns": 282.4018197016461,
+          "mad_ns": 0.8150077160493936,
+          "median_peak_bytes": 3227648.0
+        },
+        "rust": {
+          "median_ns": 266.1192331716637,
+          "mad_ns": 2.751522082598484,
+          "median_peak_bytes": 8192000.0
+        }
+      },
+      "samples": [
+        [
+          {
+            "impl": "rust",
+            "ns": 145178750,
+            "work": 2229245550,
+            "rss_bytes": 8192000,
+            "wall_ns": 156985375
+          },
+          {
+            "impl": "blood",
+            "ns": 153468208,
+            "work": 2229245550,
+            "rss_bytes": 3227648,
+            "wall_ns": 159472166
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 154961500,
+            "work": 2229245550,
+            "rss_bytes": 3227648,
+            "wall_ns": 165248792
+          },
+          {
+            "impl": "rust",
+            "ns": 143580250,
+            "work": 2229245550,
+            "rss_bytes": 8208384,
+            "wall_ns": 156345125
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 150730833,
+            "work": 2229245550,
+            "rss_bytes": 8208384,
+            "wall_ns": 158985167
+          },
+          {
+            "impl": "blood",
+            "ns": 153422875,
+            "work": 2229245550,
+            "rss_bytes": 3227648,
+            "wall_ns": 163201375
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 153965709,
+            "work": 2229245550,
+            "rss_bytes": 3784704,
+            "wall_ns": 208563000
+          },
+          {
+            "impl": "rust",
+            "ns": 145221625,
+            "work": 2229245550,
+            "rss_bytes": 7946240,
+            "wall_ns": 155452417
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 144529292,
+            "work": 2229245550,
+            "rss_bytes": 8192000,
+            "wall_ns": 154080625
+          },
+          {
+            "impl": "blood",
+            "ns": 153232458,
+            "work": 2229245550,
+            "rss_bytes": 3227648,
+            "wall_ns": 164227584
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 155911334,
+            "work": 2229245550,
+            "rss_bytes": 3227648,
+            "wall_ns": 166177708
+          },
+          {
+            "impl": "rust",
+            "ns": 151346292,
+            "work": 2229245550,
+            "rss_bytes": 8208384,
+            "wall_ns": 163048750
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 142927667,
+            "work": 2229245550,
+            "rss_bytes": 7946240,
+            "wall_ns": 157308125
+          },
+          {
+            "impl": "blood",
+            "ns": 155797791,
+            "work": 2229245550,
+            "rss_bytes": 3227648,
+            "wall_ns": 165395583
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 153314209,
+            "work": 2229245550,
+            "rss_bytes": 3227648,
+            "wall_ns": 165209417
+          },
+          {
+            "impl": "rust",
+            "ns": 143132375,
+            "work": 2229245550,
+            "rss_bytes": 7946240,
+            "wall_ns": 157105334
+          }
+        ]
+      ]
+    },
+    {
+      "case": {
+        "mode": "seen",
+        "a": 1,
+        "b": 12,
+        "barrier": 0
+      },
+      "verify_sha256": "b405fa49a1acd778fa2a4352273d18232152e8b80c74b1486af2fd39c6e113a9",
+      "repetitions": 695318,
+      "counter": 44,
+      "units_per_cycle": 12,
+      "summary": {
+        "blood": {
+          "median_ns": 17.577126880554413,
+          "mad_ns": 0.2908041716164398,
+          "median_peak_bytes": 2228224.0
+        },
+        "rust": {
+          "median_ns": 114.59311099381866,
+          "mad_ns": 0.21376609934831237,
+          "median_peak_bytes": 7208960.0
+        }
+      },
+      "samples": [
+        [
+          {
+            "impl": "blood",
+            "ns": 144269417,
+            "work": 30593992,
+            "rss_bytes": 2228224,
+            "wall_ns": 155296292
+          },
+          {
+            "impl": "rust",
+            "ns": 954103958,
+            "work": 30593992,
+            "rss_bytes": 7225344,
+            "wall_ns": 966732334
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 956111583,
+            "work": 30593992,
+            "rss_bytes": 7225344,
+            "wall_ns": 969878083
+          },
+          {
+            "impl": "blood",
+            "ns": 147674125,
+            "work": 30593992,
+            "rss_bytes": 2228224,
+            "wall_ns": 158738459
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 149122250,
+            "work": 30593992,
+            "rss_bytes": 2228224,
+            "wall_ns": 161672416
+          },
+          {
+            "impl": "rust",
+            "ns": 956176083,
+            "work": 30593992,
+            "rss_bytes": 7208960,
+            "wall_ns": 970375792
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 955153042,
+            "work": 30593992,
+            "rss_bytes": 7208960,
+            "wall_ns": 969732500
+          },
+          {
+            "impl": "blood",
+            "ns": 145646500,
+            "work": 30593992,
+            "rss_bytes": 2228224,
+            "wall_ns": 155699125
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 140109250,
+            "work": 30593992,
+            "rss_bytes": 2228224,
+            "wall_ns": 151721334
+          },
+          {
+            "impl": "rust",
+            "ns": 960025916,
+            "work": 30593992,
+            "rss_bytes": 7208960,
+            "wall_ns": 974317416
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 958057209,
+            "work": 30593992,
+            "rss_bytes": 7208960,
+            "wall_ns": 971956959
+          },
+          {
+            "impl": "blood",
+            "ns": 145465584,
+            "work": 30593992,
+            "rss_bytes": 2228224,
+            "wall_ns": 157023292
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 153445292,
+            "work": 30593992,
+            "rss_bytes": 2228224,
+            "wall_ns": 164956542
+          },
+          {
+            "impl": "rust",
+            "ns": 954489959,
+            "work": 30593992,
+            "rss_bytes": 7208960,
+            "wall_ns": 968809542
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 962438750,
+            "work": 30593992,
+            "rss_bytes": 7225344,
+            "wall_ns": 977265416
+          },
+          {
+            "impl": "blood",
+            "ns": 153785083,
+            "work": 30593992,
+            "rss_bytes": 2228224,
+            "wall_ns": 164728625
+          }
+        ]
+      ]
+    },
+    {
+      "case": {
+        "mode": "seen",
+        "a": 64,
+        "b": 8192,
+        "barrier": 0
+      },
+      "verify_sha256": "17cc0ba6409748c6d39affa065e2accf56d80cbe686c233f9ce72aaecb312a27",
+      "repetitions": 703,
+      "counter": 31284,
+      "units_per_cycle": 8192,
+      "summary": {
+        "blood": {
+          "median_ns": 25.373633437611133,
+          "mad_ns": 0.09369799422675484,
+          "median_peak_bytes": 3031040.0
+        },
+        "rust": {
+          "median_ns": 174.4796080067012,
+          "mad_ns": 0.05333699949434845,
+          "median_peak_bytes": 8159232.0
+        }
+      },
+      "samples": [
+        [
+          {
+            "impl": "rust",
+            "ns": 1004650000,
+            "work": 21992652,
+            "rss_bytes": 8159232,
+            "wall_ns": 1018253750
+          },
+          {
+            "impl": "blood",
+            "ns": 147499875,
+            "work": 21992652,
+            "rss_bytes": 3031040,
+            "wall_ns": 158899500
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 146214667,
+            "work": 21992652,
+            "rss_bytes": 3031040,
+            "wall_ns": 155269834
+          },
+          {
+            "impl": "rust",
+            "ns": 1002471500,
+            "work": 21992652,
+            "rss_bytes": 8159232,
+            "wall_ns": 1015616916
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 1006468959,
+            "work": 21992652,
+            "rss_bytes": 8159232,
+            "wall_ns": 1076493250
+          },
+          {
+            "impl": "blood",
+            "ns": 145572917,
+            "work": 21992652,
+            "rss_bytes": 3031040,
+            "wall_ns": 155551375
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 146396042,
+            "work": 21992652,
+            "rss_bytes": 3031040,
+            "wall_ns": 155368041
+          },
+          {
+            "impl": "rust",
+            "ns": 1005167250,
+            "work": 21992652,
+            "rss_bytes": 8159232,
+            "wall_ns": 1018917792
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 1004643208,
+            "work": 21992652,
+            "rss_bytes": 8159232,
+            "wall_ns": 1013305458
+          },
+          {
+            "impl": "blood",
+            "ns": 145490750,
+            "work": 21992652,
+            "rss_bytes": 3031040,
+            "wall_ns": 154083916
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 147276791,
+            "work": 21992652,
+            "rss_bytes": 3031040,
+            "wall_ns": 158870875
+          },
+          {
+            "impl": "rust",
+            "ns": 1004997750,
+            "work": 21992652,
+            "rss_bytes": 8159232,
+            "wall_ns": 1018343000
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 1004552917,
+            "work": 21992652,
+            "rss_bytes": 8159232,
+            "wall_ns": 1017576708
+          },
+          {
+            "impl": "blood",
+            "ns": 146037625,
+            "work": 21992652,
+            "rss_bytes": 3031040,
+            "wall_ns": 156488875
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 145600166,
+            "work": 21992652,
+            "rss_bytes": 3031040,
+            "wall_ns": 156715500
+          },
+          {
+            "impl": "rust",
+            "ns": 1005717083,
+            "work": 21992652,
+            "rss_bytes": 8159232,
+            "wall_ns": 1019857917
+          }
+        ]
+      ]
+    },
+    {
+      "case": {
+        "mode": "seen",
+        "a": 4096,
+        "b": 131072,
+        "barrier": 0
+      },
+      "verify_sha256": "9e412d0495ab190ef76652dbc93f13d09c8d0260e38bd950684007986de310a3",
+      "repetitions": 48,
+      "counter": 412334,
+      "units_per_cycle": 131072,
+      "summary": {
+        "blood": {
+          "median_ns": 23.151000340779625,
+          "mad_ns": 0.24113384882609346,
+          "median_peak_bytes": 12804096.0
+        },
+        "rust": {
+          "median_ns": 204.46791251500446,
+          "mad_ns": 7.574409166971819,
+          "median_peak_bytes": 21921792.0
+        }
+      },
+      "samples": [
+        [
+          {
+            "impl": "blood",
+            "ns": 143056167,
+            "work": 19792032,
+            "rss_bytes": 12795904,
+            "wall_ns": 155679708
+          },
+          {
+            "impl": "rust",
+            "ns": 1235602917,
+            "work": 19792032,
+            "rss_bytes": 20004864,
+            "wall_ns": 1250500292
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 1364035041,
+            "work": 19792032,
+            "rss_bytes": 21315584,
+            "wall_ns": 1373894792
+          },
+          {
+            "impl": "blood",
+            "ns": 145753833,
+            "work": 19792032,
+            "rss_bytes": 12795904,
+            "wall_ns": 158006834
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 145498625,
+            "work": 19792032,
+            "rss_bytes": 12795904,
+            "wall_ns": 157539417
+          },
+          {
+            "impl": "rust",
+            "ns": 1241890709,
+            "work": 19792032,
+            "rss_bytes": 19562496,
+            "wall_ns": 1255179375
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 1246125250,
+            "work": 19792032,
+            "rss_bytes": 21184512,
+            "wall_ns": 1261525417
+          },
+          {
+            "impl": "blood",
+            "ns": 145553167,
+            "work": 19792032,
+            "rss_bytes": 12795904,
+            "wall_ns": 158085584
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 145216667,
+            "work": 19792032,
+            "rss_bytes": 12812288,
+            "wall_ns": 157414666
+          },
+          {
+            "impl": "rust",
+            "ns": 1283963500,
+            "work": 19792032,
+            "rss_bytes": 22528000,
+            "wall_ns": 1299425625
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 1288838250,
+            "work": 19792032,
+            "rss_bytes": 25755648,
+            "wall_ns": 1360112791
+          },
+          {
+            "impl": "blood",
+            "ns": 166481416,
+            "work": 19792032,
+            "rss_bytes": 14417920,
+            "wall_ns": 179055458
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 157615625,
+            "work": 19792032,
+            "rss_bytes": 14090240,
+            "wall_ns": 166225625
+          },
+          {
+            "impl": "rust",
+            "ns": 1783530250,
+            "work": 19792032,
+            "rss_bytes": 25133056,
+            "wall_ns": 1799066959
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 1640166417,
+            "work": 19792032,
+            "rss_bytes": 23838720,
+            "wall_ns": 1656421334
+          },
+          {
+            "impl": "blood",
+            "ns": 196209500,
+            "work": 19792032,
+            "rss_bytes": 14172160,
+            "wall_ns": 207701041
+          }
+        ]
+      ]
+    },
+    {
+      "case": {
+        "mode": "seen",
+        "a": 32768,
+        "b": 1048576,
+        "barrier": 0
+      },
+      "verify_sha256": "78966876b4a65512a6a30f4e0079404e3e18d52cffb140053f0f4dea23ce1928",
+      "repetitions": 5,
+      "counter": 3269971,
+      "units_per_cycle": 1048576,
+      "summary": {
+        "blood": {
+          "median_ns": 26.18755893707275,
+          "mad_ns": 1.7071604728698695,
+          "median_peak_bytes": 86228992.0
+        },
+        "rust": {
+          "median_ns": 221.82672424316405,
+          "mad_ns": 16.412123107910148,
+          "median_peak_bytes": 110411776.0
+        }
+      },
+      "samples": [
+        [
+          {
+            "impl": "rust",
+            "ns": 1154333667,
+            "work": 16349855,
+            "rss_bytes": 111116288,
+            "wall_ns": 1177988458
+          },
+          {
+            "impl": "blood",
+            "ns": 161523750,
+            "work": 16349855,
+            "rss_bytes": 88080384,
+            "wall_ns": 175928000
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 135849042,
+            "work": 16349855,
+            "rss_bytes": 86228992,
+            "wall_ns": 150272833
+          },
+          {
+            "impl": "rust",
+            "ns": 1171688125,
+            "work": 16349855,
+            "rss_bytes": 112640000,
+            "wall_ns": 1198009375
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 1307357166,
+            "work": 16349855,
+            "rss_bytes": 117473280,
+            "wall_ns": 1332937250
+          },
+          {
+            "impl": "blood",
+            "ns": 290608125,
+            "work": 16349855,
+            "rss_bytes": 93519872,
+            "wall_ns": 307598500
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 235848542,
+            "work": 16349855,
+            "rss_bytes": 86228992,
+            "wall_ns": 257752459
+          },
+          {
+            "impl": "rust",
+            "ns": 1646155584,
+            "work": 16349855,
+            "rss_bytes": 116899840,
+            "wall_ns": 1676275833
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 1215098542,
+            "work": 16349855,
+            "rss_bytes": 109707264,
+            "wall_ns": 1240053375
+          },
+          {
+            "impl": "blood",
+            "ns": 137216916,
+            "work": 16349855,
+            "rss_bytes": 86228992,
+            "wall_ns": 155914750
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 137379542,
+            "work": 16349855,
+            "rss_bytes": 86212608,
+            "wall_ns": 156218167
+          },
+          {
+            "impl": "rust",
+            "ns": 1074794000,
+            "work": 16349855,
+            "rss_bytes": 109707264,
+            "wall_ns": 1099749250
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 1079134208,
+            "work": 16349855,
+            "rss_bytes": 109707264,
+            "wall_ns": 1100523375
+          },
+          {
+            "impl": "blood",
+            "ns": 128616833,
+            "work": 16349855,
+            "rss_bytes": 86212608,
+            "wall_ns": 147875417
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 128078750,
+            "work": 16349855,
+            "rss_bytes": 86228992,
+            "wall_ns": 147066208
+          },
+          {
+            "impl": "rust",
+            "ns": 1062042208,
+            "work": 16349855,
+            "rss_bytes": 109707264,
+            "wall_ns": 1084543375
+          }
+        ]
+      ]
+    },
+    {
+      "case": {
+        "mode": "disk",
+        "a": 128,
+        "b": 8,
+        "barrier": 0
+      },
+      "verify_sha256": "b6a5764fe8d086e4f0b4913570af05b793632a5bf2d35738c4c36bf6e2100a77",
+      "repetitions": 1,
+      "counter": 50944,
+      "units_per_cycle": 128,
+      "summary": {
+        "blood": {
+          "median_ns": 4365.72265625,
+          "mad_ns": 447.265625,
+          "median_peak_bytes": 2703360.0
+        },
+        "rust": {
+          "median_ns": 5117.671875,
+          "mad_ns": 266.9296875,
+          "median_peak_bytes": 45572096.0
+        }
+      },
+      "samples": [
+        [
+          {
+            "impl": "blood",
+            "ns": 571375,
+            "work": 50944,
+            "rss_bytes": 2703360,
+            "wall_ns": 16449666
+          },
+          {
+            "impl": "rust",
+            "ns": 594250,
+            "work": 50944,
+            "rss_bytes": 45645824,
+            "wall_ns": 43377500
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 641541,
+            "work": 50944,
+            "rss_bytes": 45547520,
+            "wall_ns": 43556417
+          },
+          {
+            "impl": "blood",
+            "ns": 684000,
+            "work": 50944,
+            "rss_bytes": 2703360,
+            "wall_ns": 18241625
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 635375,
+            "work": 50944,
+            "rss_bytes": 2703360,
+            "wall_ns": 14955458
+          },
+          {
+            "impl": "rust",
+            "ns": 702416,
+            "work": 50944,
+            "rss_bytes": 45547520,
+            "wall_ns": 42543458
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 676042,
+            "work": 50944,
+            "rss_bytes": 45449216,
+            "wall_ns": 44055000
+          },
+          {
+            "impl": "blood",
+            "ns": 464833,
+            "work": 50944,
+            "rss_bytes": 2686976,
+            "wall_ns": 18310209
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 520875,
+            "work": 50944,
+            "rss_bytes": 2703360,
+            "wall_ns": 15676833
+          },
+          {
+            "impl": "rust",
+            "ns": 586667,
+            "work": 50944,
+            "rss_bytes": 45580288,
+            "wall_ns": 42940459
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 589333,
+            "work": 50944,
+            "rss_bytes": 45596672,
+            "wall_ns": 43108084
+          },
+          {
+            "impl": "blood",
+            "ns": 534208,
+            "work": 50944,
+            "rss_bytes": 2703360,
+            "wall_ns": 18219500
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 653208,
+            "work": 50944,
+            "rss_bytes": 2703360,
+            "wall_ns": 16592209
+          },
+          {
+            "impl": "rust",
+            "ns": 668583,
+            "work": 50944,
+            "rss_bytes": 45563904,
+            "wall_ns": 43184459
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 669459,
+            "work": 50944,
+            "rss_bytes": 45596672,
+            "wall_ns": 44547250
+          },
+          {
+            "impl": "blood",
+            "ns": 546250,
+            "work": 50944,
+            "rss_bytes": 2703360,
+            "wall_ns": 19325625
+          }
+        ]
+      ]
+    },
+    {
+      "case": {
+        "mode": "disk",
+        "a": 128,
+        "b": 8,
+        "barrier": 64
+      },
+      "verify_sha256": "b6a5764fe8d086e4f0b4913570af05b793632a5bf2d35738c4c36bf6e2100a77",
+      "repetitions": 1,
+      "counter": 50944,
+      "units_per_cycle": 128,
+      "summary": {
+        "blood": {
+          "median_ns": 62343.9140625,
+          "mad_ns": 664.875,
+          "median_peak_bytes": 2703360.0
+        },
+        "rust": {
+          "median_ns": 5804.359375,
+          "mad_ns": 147.13671875,
+          "median_peak_bytes": 45547520.0
+        }
+      },
+      "samples": [
+        [
+          {
+            "impl": "rust",
+            "ns": 723833,
+            "work": 50944,
+            "rss_bytes": 45596672,
+            "wall_ns": 48555708
+          },
+          {
+            "impl": "blood",
+            "ns": 7872292,
+            "work": 50944,
+            "rss_bytes": 2703360,
+            "wall_ns": 24516667
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 7935083,
+            "work": 50944,
+            "rss_bytes": 2703360,
+            "wall_ns": 23704167
+          },
+          {
+            "impl": "rust",
+            "ns": 792000,
+            "work": 50944,
+            "rss_bytes": 45547520,
+            "wall_ns": 48328958
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 797583,
+            "work": 50944,
+            "rss_bytes": 45547520,
+            "wall_ns": 47573292
+          },
+          {
+            "impl": "blood",
+            "ns": 7972792,
+            "work": 50944,
+            "rss_bytes": 2703360,
+            "wall_ns": 22115583
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 7987250,
+            "work": 50944,
+            "rss_bytes": 2703360,
+            "wall_ns": 19742375
+          },
+          {
+            "impl": "rust",
+            "ns": 761500,
+            "work": 50944,
+            "rss_bytes": 45596672,
+            "wall_ns": 45124958
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 702125,
+            "work": 50944,
+            "rss_bytes": 45563904,
+            "wall_ns": 46508167
+          },
+          {
+            "impl": "blood",
+            "ns": 7878625,
+            "work": 50944,
+            "rss_bytes": 2703360,
+            "wall_ns": 26392958
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 8295084,
+            "work": 50944,
+            "rss_bytes": 2703360,
+            "wall_ns": 23128000
+          },
+          {
+            "impl": "rust",
+            "ns": 744833,
+            "work": 50944,
+            "rss_bytes": 45514752,
+            "wall_ns": 48430042
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 726834,
+            "work": 50944,
+            "rss_bytes": 45481984,
+            "wall_ns": 46393917
+          },
+          {
+            "impl": "blood",
+            "ns": 9191125,
+            "work": 50944,
+            "rss_bytes": 2703360,
+            "wall_ns": 31130042
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 8048833,
+            "work": 50944,
+            "rss_bytes": 2703360,
+            "wall_ns": 23692875
+          },
+          {
+            "impl": "rust",
+            "ns": 741083,
+            "work": 50944,
+            "rss_bytes": 45498368,
+            "wall_ns": 49417083
+          }
+        ]
+      ]
+    },
+    {
+      "case": {
+        "mode": "disk",
+        "a": 4096,
+        "b": 32,
+        "barrier": 0
+      },
+      "verify_sha256": "b3639a673fb0063ebeaa3d03fe5dc358bdabeaf2cac0d618e7c3a79dce633558",
+      "repetitions": 1,
+      "counter": 3350528,
+      "units_per_cycle": 4096,
+      "summary": {
+        "blood": {
+          "median_ns": 3366.0482177734375,
+          "mad_ns": 53.299072265625,
+          "median_peak_bytes": 10174464.0
+        },
+        "rust": {
+          "median_ns": 4690.5313720703125,
+          "mad_ns": 44.952392578125,
+          "median_peak_bytes": 54403072.0
+        }
+      },
+      "samples": [
+        [
+          {
+            "impl": "blood",
+            "ns": 14313959,
+            "work": 3350528,
+            "rss_bytes": 10174464,
+            "wall_ns": 47508583
+          },
+          {
+            "impl": "rust",
+            "ns": 19164125,
+            "work": 3350528,
+            "rss_bytes": 54362112,
+            "wall_ns": 77527834
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 19007209,
+            "work": 3350528,
+            "rss_bytes": 54378496,
+            "wall_ns": 75307500
+          },
+          {
+            "impl": "blood",
+            "ns": 14174375,
+            "work": 3350528,
+            "rss_bytes": 10174464,
+            "wall_ns": 41873708
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 13661917,
+            "work": 3350528,
+            "rss_bytes": 10174464,
+            "wall_ns": 43607708
+          },
+          {
+            "impl": "rust",
+            "ns": 19607292,
+            "work": 3350528,
+            "rss_bytes": 54460416,
+            "wall_ns": 78171375
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 18872375,
+            "work": 3350528,
+            "rss_bytes": 54411264,
+            "wall_ns": 75804250
+          },
+          {
+            "impl": "blood",
+            "ns": 13557208,
+            "work": 3350528,
+            "rss_bytes": 10174464,
+            "wall_ns": 40512208
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 13912750,
+            "work": 3350528,
+            "rss_bytes": 10190848,
+            "wall_ns": 39651500
+          },
+          {
+            "impl": "rust",
+            "ns": 19375459,
+            "work": 3350528,
+            "rss_bytes": 54394880,
+            "wall_ns": 72608375
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 19316042,
+            "work": 3350528,
+            "rss_bytes": 54509568,
+            "wall_ns": 72739500
+          },
+          {
+            "impl": "blood",
+            "ns": 13496334,
+            "work": 3350528,
+            "rss_bytes": 10174464,
+            "wall_ns": 41295958
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 13580833,
+            "work": 3350528,
+            "rss_bytes": 10174464,
+            "wall_ns": 39316125
+          },
+          {
+            "impl": "rust",
+            "ns": 18730750,
+            "work": 3350528,
+            "rss_bytes": 54345728,
+            "wall_ns": 71781791
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 19260708,
+            "work": 3350528,
+            "rss_bytes": 54493184,
+            "wall_ns": 72567625
+          },
+          {
+            "impl": "blood",
+            "ns": 13980334,
+            "work": 3350528,
+            "rss_bytes": 10174464,
+            "wall_ns": 41432667
+          }
+        ]
+      ]
+    },
+    {
+      "case": {
+        "mode": "disk",
+        "a": 4096,
+        "b": 32,
+        "barrier": 64
+      },
+      "verify_sha256": "b3639a673fb0063ebeaa3d03fe5dc358bdabeaf2cac0d618e7c3a79dce633558",
+      "repetitions": 1,
+      "counter": 3350528,
+      "units_per_cycle": 4096,
+      "summary": {
+        "blood": {
+          "median_ns": 63367.482421875,
+          "mad_ns": 600.4842529296875,
+          "median_peak_bytes": 10174464.0
+        },
+        "rust": {
+          "median_ns": 5963.9434814453125,
+          "mad_ns": 256.3680419921875,
+          "median_peak_bytes": 54501376.0
+        }
+      },
+      "samples": [
+        [
+          {
+            "impl": "rust",
+            "ns": 23801791,
+            "work": 3350528,
+            "rss_bytes": 54444032,
+            "wall_ns": 82896875
+          },
+          {
+            "impl": "blood",
+            "ns": 262751584,
+            "work": 3350528,
+            "rss_bytes": 10174464,
+            "wall_ns": 291859459
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 257879958,
+            "work": 3350528,
+            "rss_bytes": 10190848,
+            "wall_ns": 288739542
+          },
+          {
+            "impl": "rust",
+            "ns": 25318000,
+            "work": 3350528,
+            "rss_bytes": 54460416,
+            "wall_ns": 82086500
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 22669916,
+            "work": 3350528,
+            "rss_bytes": 54345728,
+            "wall_ns": 75847334
+          },
+          {
+            "impl": "blood",
+            "ns": 261074208,
+            "work": 3350528,
+            "rss_bytes": 10174464,
+            "wall_ns": 291853625
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 293195583,
+            "work": 3350528,
+            "rss_bytes": 10174464,
+            "wall_ns": 328116500
+          },
+          {
+            "impl": "rust",
+            "ns": 31584791,
+            "work": 3350528,
+            "rss_bytes": 54509568,
+            "wall_ns": 91452375
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 23217833,
+            "work": 3350528,
+            "rss_bytes": 54493184,
+            "wall_ns": 79285792
+          },
+          {
+            "impl": "blood",
+            "ns": 257832417,
+            "work": 3350528,
+            "rss_bytes": 10174464,
+            "wall_ns": 292143875
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 255875292,
+            "work": 3350528,
+            "rss_bytes": 10174464,
+            "wall_ns": 284374791
+          },
+          {
+            "impl": "rust",
+            "ns": 24128500,
+            "work": 3350528,
+            "rss_bytes": 54509568,
+            "wall_ns": 85875458
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 26570958,
+            "work": 3350528,
+            "rss_bytes": 54509568,
+            "wall_ns": 87034458
+          },
+          {
+            "impl": "blood",
+            "ns": 258032208,
+            "work": 3350528,
+            "rss_bytes": 10174464,
+            "wall_ns": 283662291
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 269917667,
+            "work": 3350528,
+            "rss_bytes": 10174464,
+            "wall_ns": 298316708
+          },
+          {
+            "impl": "rust",
+            "ns": 24728125,
+            "work": 3350528,
+            "rss_bytes": 54558720,
+            "wall_ns": 85869334
+          }
+        ]
+      ]
+    },
+    {
+      "case": {
+        "mode": "disk",
+        "a": 64,
+        "b": 8,
+        "barrier": 1
+      },
+      "verify_sha256": "6ae5b630e0a464bfa11ec8d701c1ea235cb777ef3b8544b03e3c49c57f87da1b",
+      "repetitions": 1,
+      "counter": 25472,
+      "units_per_cycle": 64,
+      "summary": {
+        "blood": {
+          "median_ns": 3413348.953125,
+          "mad_ns": 132458.6640625,
+          "median_peak_bytes": 2637824.0
+        },
+        "rust": {
+          "median_ns": 42406.578125,
+          "mad_ns": 9186.203125,
+          "median_peak_bytes": 45629440.0
+        }
+      },
+      "samples": [
+        [
+          {
+            "impl": "blood",
+            "ns": 199151084,
+            "work": 25472,
+            "rss_bytes": 2637824,
+            "wall_ns": 212279875
+          },
+          {
+            "impl": "rust",
+            "ns": 4168541,
+            "work": 25472,
+            "rss_bytes": 48889856,
+            "wall_ns": 56171667
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 2009083,
+            "work": 25472,
+            "rss_bytes": 45678592,
+            "wall_ns": 51889250
+          },
+          {
+            "impl": "blood",
+            "ns": 234980708,
+            "work": 25472,
+            "rss_bytes": 2637824,
+            "wall_ns": 251701709
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 215783541,
+            "work": 25472,
+            "rss_bytes": 2637824,
+            "wall_ns": 234673041
+          },
+          {
+            "impl": "rust",
+            "ns": 2369625,
+            "work": 25472,
+            "rss_bytes": 45580288,
+            "wall_ns": 59501000
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 2243125,
+            "work": 25472,
+            "rss_bytes": 44269568,
+            "wall_ns": 58662125
+          },
+          {
+            "impl": "blood",
+            "ns": 217038958,
+            "work": 25472,
+            "rss_bytes": 2637824,
+            "wall_ns": 233706416
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 256536708,
+            "work": 25472,
+            "rss_bytes": 2637824,
+            "wall_ns": 290399584
+          },
+          {
+            "impl": "rust",
+            "ns": 5414292,
+            "work": 25472,
+            "rss_bytes": 53526528,
+            "wall_ns": 76353375
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 5060958,
+            "work": 25472,
+            "rss_bytes": 52887552,
+            "wall_ns": 75705375
+          },
+          {
+            "impl": "blood",
+            "ns": 232738250,
+            "work": 25472,
+            "rss_bytes": 2654208,
+            "wall_ns": 248485667
+          }
+        ],
+        [
+          {
+            "impl": "blood",
+            "ns": 219869708,
+            "work": 25472,
+            "rss_bytes": 2637824,
+            "wall_ns": 237771834
+          },
+          {
+            "impl": "rust",
+            "ns": 3058417,
+            "work": 25472,
+            "rss_bytes": 45580288,
+            "wall_ns": 65348167
+          }
+        ],
+        [
+          {
+            "impl": "rust",
+            "ns": 2342083,
+            "work": 25472,
+            "rss_bytes": 45498368,
+            "wall_ns": 61021125
+          },
+          {
+            "impl": "blood",
+            "ns": 216950334,
+            "work": 25472,
+            "rss_bytes": 2621440,
+            "wall_ns": 234117666
+          }
+        ]
+      ]
+    }
+  ]
+}

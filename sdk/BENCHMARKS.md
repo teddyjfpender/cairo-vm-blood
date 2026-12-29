@@ -55,7 +55,7 @@ python3 sdk/bench/compare.py --peer "$peer" --disk "$disk" \
 
 Omit `--disk` to skip RocksDB. Omit `--extended` for a smaller sweep. Select specific operations with `--modes admission,gaps,seen`. Use the [Linux procedure](bench/perseverance/linux/README.md) for ten pairs per disk workload in a single guest.
 
-The [report generator](bench/report.py) validates the complete published sweeps and continuous checks. Run `python3 sdk/bench/report.py --check` to check the committed tables and chart. To render a new full report without changing the published one, place the two JSON files and three CSV files under a scratch directory with the same filenames, then pass that directory with `--root`.
+The [report generator](bench/report.py) validates the complete published sweeps and load checks. Run `python3 sdk/bench/report.py --check` to check the committed tables and chart. To render a new full report without changing the published one, place the two JSON files and three CSV files under a scratch directory with the same filenames, then pass that directory with `--root`.
 
 ## Correctness checks
 
@@ -93,17 +93,17 @@ With the pinned cairo-vm-lean checkout available, run the following from the rep
 make -C sdk mainnet-check ORACLE=/absolute/path/to/cairo-vm-lean/tools/oracle
 ```
 
-## Continuous checks
+## Sustained load checks
 
 These are deliberately paced, synthetic workloads. They run without a node, use generated transaction IDs and never send transactions. Every wave or round checks the observed result. Each CSV records elapsed nanoseconds, cumulative work and memory. Use the specified commit for each run. Subsequent changes have separate regression and differential checks.
 
 | Source | Command after building sdkbench | Checks |
 | --- | --- | --- |
-| `23571e55` | `build/sdkbench soak 21600 512 8 100` | Six hours of 4,096-item waves with 100 ms pauses. Alternating nonce order, duplicates, row codecs, relay groups, fair queues, cache limits, complete drains |
+| `23571e55` | `build/sdkbench soak 21600 512 8 100` | 4,096-item waves with 100 ms pauses. Alternating nonce order, duplicates, row codecs, relay groups, fair queues, cache limits, complete drains |
 | `7552d9ee` | `build/sdkbench recovery 18900 128 1000` | A temporary journal, stable commits, nonce advancement, link refusal, timeouts, stale replies, compact and reopen after each 16 rounds |
 | `ab25505f` | `build/sdkbench recovery 17100 512 1000` | The same exercise with 512 senders, synchronization after reopening and a priority check on every selected batch |
 
-Journal runs pause for one second between rounds. Each round admits two transactions per sender and consumes the earlier nonce. The writer stages a removal after each checkpoint, discards the uncommitted change and verifies the row remains present after reopening. All three runs overlap in time. They exercise long-lived state independently of the paired timing measurements.
+Journal runs pause for one second between rounds. Each round admits two transactions per sender and consumes the earlier nonce. The writer stages a removal after each checkpoint, discards the uncommitted change and verifies the row remains present after reopening. The commands show the intended durations. A restart interrupted all three processes. The report counts only completed work up to the last recorded sample. The three runs overlap in time. They exercise long-lived state independently of the paired timing measurements.
 
 For simulated failures, [checkpoint tests](checkpoint_tests.blood) cut power on either side of modifying filesystem operations. [Recovery histories](recovery_tests.blood) compare the committed pool with an uninterrupted in-memory model across replacements, expirations, partial staging and ten simulated crashes per history. [Seeded properties](invariants_tests.blood) check Cairo values, row canonicality, malformed relay frames and ownership of every outbound queue slot. [Batch selection](ready_tests.blood) checks both priority policies against a destructive drain.
 

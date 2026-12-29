@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Recompute the published tables from all samples and validate the continuous runs."""
+"""Recompute the published tables from all samples and validate each load-test interval."""
 from __future__ import annotations
 
 import argparse
@@ -134,12 +134,12 @@ def report(root):
     for c, row in linux.items():
         if row["verify_sha256"] != mac[c]["verify_sha256"]:
             raise ValueError(f"disk readback differs across systems for {c}")
-    hot = soak(root / "soak.csv", 21600, 4096)
-    small = soak(root / "recovery-128.csv", 18900, 256, True)
-    large = soak(root / "recovery-512.csv", 17100, 1024, True)
+    hot = soak(root / "soak-1.csv", 13560, 4096)
+    small = soak(root / "recovery-128-1.csv", 11825, 256, True)
+    large = soak(root / "recovery-512-1.csv", 9436, 1024, True)
 
-    def journal_row(count, duration, commit, log):
-        return (f"| [{count} senders](recovery-{count}.csv) | {duration} | `{commit}` | "
+    def journal_row(count, commit, log):
+        return (f"| [{count} senders](recovery-{count}-1.csv) | {log['elapsed_ns']/1e9:,.0f} | `{commit}` | "
                 f"{log['transactions']:,} | {log['retried_items']:,} | {log['reopens']:,} | "
                 f"{log['max_log_bytes']:,} | {log['peak_bytes']/2**20:.2f} |")
 
@@ -151,13 +151,14 @@ def report(root):
         "input transaction for admission, per row for storage, per item for relay and per event for "
         "duplicate tracking. A ratio above 1 means less elapsed time in Blood. Memory is the median "
         "whole-process peak RSS in MiB. A zero barrier means no explicit sync during writes.", "",
-        "## Continuous checks", "",
-        f"The [six-hour in-memory run](soak.csv) at `23571e55` processed **{hot['transactions']:,}** synthetic "
-        f"transactions over {hot['waves']:,} waves. Peak RSS was {hot['peak_bytes']/2**20:.2f} MiB.", "",
-        "| Journal | Duration | Revision | Transactions | Retried items | Reopens | Max log bytes | Peak MiB |",
+        "## Sustained load", "",
+        f"The [in-memory run](soak-1.csv) at `23571e55` processed **{hot['transactions']:,}** synthetic "
+        f"transactions over {hot['waves']:,} waves in {hot['elapsed_ns']/1e9:,.0f} seconds. Peak RSS was {hot['peak_bytes']/2**20:.2f} MiB.", "",
+        "| Journal | Seconds | Revision | Transactions | Retried items | Reopens | Max log bytes | Peak MiB |",
         "| --- | --- | --- | ---: | ---: | ---: | ---: | ---: |",
-        journal_row(128, "5 h 15 m", "7552d9ee", small),
-        journal_row(512, "4 h 45 m", "ab25505f", large), "",
+        journal_row(128, "7552d9ee", small),
+        journal_row(512, "ab25505f", large), "",
+        "A worker restart interrupted all three checks. Counts end at the last complete sample. "
         "The 512-sender run includes the reopen barriers and priority batch checks. The runs deliberately "
         "pause between waves, use separate revisions and overlap in time. They check sustained reuse, "
         "so these counts cannot be interpreted as maximum throughput.", "",
@@ -180,7 +181,7 @@ def main():
         else:
             path.write_text(text)
     if args.check:
-        print("Verified SDK results and three continuous tests")
+        print("Verified SDK results and load-test samples")
 
 
 if __name__ == "__main__":

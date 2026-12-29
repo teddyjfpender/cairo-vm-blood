@@ -4,6 +4,7 @@ ORACLE ?= ../../cairo-vm-lean/tools/oracle
 .PHONY: check demo test lint bindings package-check bench-build sanitize mainnet-check
 
 check: lint test demo bindings bench-build
+	$(PYTHON) -B bench/report.py --check
 	$(PYTHON) -B bench/perseverance/check.py ../build/sdkbench
 
 lint:

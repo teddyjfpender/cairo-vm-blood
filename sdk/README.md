@@ -17,6 +17,12 @@ blood run --release quickstart.main
 
 The example reads a balance at a pinned block, signs a synthetic transfer, commits it, compacts the journal and reads it back after reopening. It then queues one relay job and suppresses a duplicate.
 
+## Performance
+
+[![Admission throughput relative to Perseverance, from one to 1,048,576 transactions](results/admission.svg)](BENCHMARKS.md)
+
+With 65,536 senders and 16 prevalidated transactions each, admission and drain took **766 ns per transaction** in Blood and **2,111 ns** in Perseverance. Median process peaks were 796 and 1,494 MiB. Several individual relay cases favored Rust. The [full tables](results/README.md) cover both outcomes, storage and duplicate tracking. These component timings exclude validation, execution and consensus.
+
 ## Install
 
 Install [Blood 0.0.25](https://github.com/anomalyco/blood/releases/tag/v0.0.25). In an application workspace, add the SDK as a Git dependency. This example pins the code used for verification.
