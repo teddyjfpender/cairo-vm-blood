@@ -49,3 +49,23 @@ test "decimal quantities and known networks" {
         x = addf(x, x)
     }
 }
+
+test "full-width unsigned amounts keep the high bits and reject overflow" {
+    let max = "115792089237316195423570985008687907853269984665640564039457584007913129639935"
+    let over = "115792089237316195423570985008687907853269984665640564039457584007913129639936"
+    let top = U256.from_decimal(max)?
+    assert top.decimal() == max
+    assert top.hex() == "0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+    assert U256.from_hex(top.hex())? == top
+    assert (try U256.from_decimal(over)) is .Err(.OutOfRange)
+    assert (try top.to_felt()) is .Err(.OutOfRange)
+    assert U256.from_u64(123).to_felt()? == felt(123)
+    for bit in 0u64..256 {
+        let bytes = [0u8; 32]
+        bytes[bit / 8] = 1u8 << (bit % 8).to_u8()
+        let value = U256.from_be(bytes)
+        assert value.bytes() == bytes
+        assert U256.from_hex(value.hex())? == value
+        assert U256.from_decimal(value.decimal())? == value
+    }
+}

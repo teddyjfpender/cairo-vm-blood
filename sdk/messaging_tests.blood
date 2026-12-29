@@ -1,0 +1,43 @@
+namespace starknet
+
+// Goerli fixtures from starknet-rust-core/src/types/msg.rs at 941f286b.
+test "both directions match the full Goerli message IDs" {
+    let sender = eth_address("0xc3511006C04EF1d78af4C8E0e74Ec18A6E64Ff9e")?
+    let inbound = MsgFromL1 {
+        from_address: sender,
+        to_address: parse_felt("0x73314940630fd6dcda0d772d4c972c4e0a9946bef9dabf4ef84eda8ef542b82")?,
+        entry_point_selector: parse_felt("0x2d757788a8d8d6f21d1cd40bce38a8222d70654214e96ff95d8086e684fbee5")?,
+        payload: [
+            parse_felt("0x689ead7d814e51ed93644bc145f0754839b8dcb340027ce0c30953f38f55d7")?,
+            parse_felt("0x2c68af0bb140000")?, felt(0)
+        ]
+    }
+    assert inbound.hash(775628)? == hash256("c51a543ef9563ad2545342b390b67edfcddf9886aa36846cf70382362fc5fab3")?
+    let outbound = MsgToL1 {
+        from_address: parse_felt("0x0164cba33fb7152531f6b4cfc3fff26b4d7b26b4900e0881042edd607b428a92")?,
+        to_address: parse_felt("0xb6dbfaa86bb683152e4fc2401260f9ca249519c0")?,
+        payload: [felt(0), felt(0), felt(0x182b8), felt(0), felt(0x384), felt(0)]
+    }
+    assert outbound.hash()? == hash256("0x326a04493fc8f24ac6c6ae7bdba23243ce03ec3aae53f0ed3a0d686eb8cac930")?
+    assert eth_address_from_felt(felt_from_be(sender)?)? == sender
+    assert (try eth_address_from_felt(Felt { a: 0, c: 1u64 << 32 })) is .Err(.OutOfRange)
+    assert (try eth_address("0x01")) is .Err(.Length)
+    assert (try eth_address("0xb6dbfaa86bb683152e4fc2401260f9ca249519cg")) is .Err(.InvalidHex)
+}
+
+test "message streaming agrees with legacy Keccak at, before and after a rate boundary" {
+    let msg = MsgToL1 { from_address: felt(10), to_address: felt(20), payload: [] }
+    for n in 0u64..40 {
+        let data: Vec<u8> = []
+        data.push_bytes(felt_bytes(msg.from_address))
+        data.push_bytes(felt_bytes(msg.to_address))
+        data.push_bytes(felt_bytes(felt(n)))
+        for word in msg.payload { data.push_bytes(felt_bytes(word)) }
+        let digest = msg.hash()?
+        digest[0] &= 3
+        assert felt_from_be(digest)? == starknet_keccak(data)
+        msg.payload.push(felt(n))
+    }
+    msg.payload.push(Felt { a: 0, d: std.u64.MAX })
+    assert (try msg.hash()) is .Err(.NonCanonical)
+}

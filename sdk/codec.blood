@@ -44,6 +44,13 @@ pub fn parse_felt(s: str) -> Felt fails { CodecError } {
 }
 
 pub fn parse_felt_bytes(s: [u8]) -> Felt fails { CodecError } {
+    let value = hex_limbs(s)?
+    if !canonical(value) { fail .OutOfRange }
+    value
+}
+
+// This helper may return all 256 bits. Only the public felt parser checks the field bound.
+priv fn hex_limbs(s: [u8]) -> Felt fails { CodecError } {
     if s.len() < 3 || s.len() > 66 || s[0] != 48 || s[1] != 120 { fail .InvalidHex }
     let n = s.len()
     if n <= 18 { return felt(hex_limb(s, 2, n)?) }
@@ -57,7 +64,6 @@ pub fn parse_felt_bytes(s: [u8]) -> Felt fails { CodecError } {
         } else {
             x.c = hex_limb(s, n - 48, n - 32)?
             x.d = hex_limb(s, 2, n - 48)?
-            if !canonical(x) { fail .OutOfRange }
         }
     }
     x
@@ -152,7 +158,14 @@ priv fn decimal_limb(x: u64, carry_in: u64) -> (u64, u64) {
 
 /// Unsigned base ten. Reject out-of-field quantities before reduction.
 pub fn parse_decimal(s: str) -> Felt fails { CodecError } {
-    if s.is_empty() || s.len() > 76 { fail .InvalidDecimal }
+    if s.len() > 76 { fail .InvalidDecimal }
+    let x = decimal_limbs(s)?
+    if !canonical(x) { fail .OutOfRange }
+    x
+}
+
+priv fn decimal_limbs(s: str) -> Felt fails { CodecError } {
+    if s.is_empty() || s.len() > 78 { fail .InvalidDecimal }
     let x = felt(0)
     for i in 0u64..s.len() {
         let digit = s.byte(i)
@@ -162,7 +175,7 @@ pub fn parse_decimal(s: str) -> Felt fails { CodecError } {
         let (c, k) = decimal_limb(x.c, k)
         let (d, carry) = decimal_limb(x.d, k)
         x = Felt { a, b, c, d }
-        if carry != 0 || !canonical(x) { fail .OutOfRange }
+        if carry != 0 { fail .OutOfRange }
     }
     x
 }
@@ -199,4 +212,37 @@ pub fn decimal(value: Felt) -> str {
 priv fn valid_words(words: [Felt]) -> bool {
     for word in words { if !canonical(word) { return false } }
     true
+}
+
+priv fn pack_u256(x: Felt) -> U256 {
+    U256 { low: U128 { low: x.a, high: x.b }, high: U128 { low: x.c, high: x.d } }
+}
+
+priv fn limbs256(x: U256) -> Felt {
+    Felt { a: x.low.low, b: x.low.high, c: x.high.low, d: x.high.high }
+}
+
+pub fn U256.from_u64(x: u64) -> U256 { pack_u256(felt(x)) }
+
+pub fn U256.from_decimal(s: str) -> U256 fails { CodecError } { pack_u256(decimal_limbs(s)?) }
+
+pub fn U256.from_hex(s: str) -> U256 fails { CodecError } { pack_u256(hex_limbs(s)?) }
+
+pub fn U256.from_be(bytes: [u8; 32]) -> U256 {
+    U256 {
+        low: U128 { low: std.bytes.load_u64_be(bytes, 24), high: std.bytes.load_u64_be(bytes, 16) },
+        high: U128 { low: std.bytes.load_u64_be(bytes, 8), high: std.bytes.load_u64_be(bytes, 0) }
+    }
+}
+
+pub fn U256.bytes(x: U256) -> [u8; 32] { felt_bytes(limbs256(x)) }
+
+pub fn U256.hex(x: U256) -> str { hex(limbs256(x)) }
+
+pub fn U256.decimal(x: U256) -> str { decimal(limbs256(x)) }
+
+pub fn U256.to_felt(x: U256) -> Felt fails { CodecError } {
+    let value = limbs256(x)
+    if !canonical(value) { fail .OutOfRange }
+    value
 }

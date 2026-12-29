@@ -1,0 +1,81 @@
+// Message IDs are full-width legacy Keccak hashes. They are distinct from
+// the Starknet transaction hash and from the Ethereum transaction hash.
+namespace starknet
+
+priv fn exact_hex(s: str, mut out: [u8]) fails { CodecError } {
+    let start = 0u64
+    if s.len() == out.len() * 2 + 2 && s.byte(0) == 48 && s.byte(1) == 120 { start = 2 }
+    if s.len() - start != out.len() * 2 { fail .Length }
+    for i in 0u64..out.len() {
+        let hi = std.enc.HEX_VALUES[s.byte(start + i * 2).to_u64()]
+        let lo = std.enc.HEX_VALUES[s.byte(start + i * 2 + 1).to_u64()]
+        if hi > 15 || lo > 15 { fail .InvalidHex }
+        out[i] = (hi << 4) | lo
+    }
+}
+
+pub fn eth_address(text: str) -> [u8; 20] fails { CodecError } {
+    let result = [0u8; 20]
+    exact_hex(text, mut result)?
+    result
+}
+
+pub fn eth_address_from_felt(word: Felt) -> [u8; 20] fails { CodecError } {
+    if word.d != 0 || word.c >> 32 != 0 { fail .OutOfRange }
+    let result = [0u8; 20]
+    let bytes = felt_bytes(word)
+    for i in 0u64..20 { result[i] = bytes[i+12] }
+    result
+}
+
+pub fn hash256(text: str) -> [u8; 32] fails { CodecError } {
+    let result = [0u8; 32]
+    exact_hex(text, mut result)?
+    result
+}
+
+// Each message field is encoded as a 32-byte big-endian integer.
+// Feed four lanes per field, splitting across 17-lane rate boundaries.
+priv struct MessageHasher {
+    state: [u64; 25] = [0; 25]
+    at: u64 = 0
+}
+
+priv fn MessageHasher.push(mut h: MessageHasher, word: Felt) fails { CodecError } {
+    if !canonical(word) { fail .NonCanonical }
+    for lane in [word.d, word.c, word.b, word.a] {
+        h.state[h.at] ^= lane.swap_bytes()
+        h.at += 1
+        if h.at == 17 {
+            keccak_f(mut h.state)
+            h.at = 0
+        }
+    }
+}
+
+priv fn MessageHasher.finish(mut h: MessageHasher, payload: [Felt]) -> [u8; 32] fails { CodecError } {
+    h.push(felt(payload.len()))?
+    for word in payload { h.push(word)? }
+    h.state[h.at] ^= 1
+    h.state[16] ^= 1u64 << 63
+    keccak_f(mut h.state)
+    let out = [0u8; 32]
+    for i in 0u64..4 { std.bytes.store_u64_le_slice(mut out, 8*i, h.state[i]) }
+    out
+}
+
+pub fn MsgFromL1.hash(msg: MsgFromL1, nonce: u64) -> [u8; 32] fails { CodecError } {
+    let h = MessageHasher {}
+    h.push(felt_from_be(msg.from_address)?)?
+    h.push(msg.to_address)?
+    h.push(felt(nonce))?
+    h.push(msg.entry_point_selector)?
+    h.finish(msg.payload)?
+}
+
+pub fn MsgToL1.hash(msg: MsgToL1) -> [u8; 32] fails { CodecError } {
+    let h = MessageHasher {}
+    h.push(msg.from_address)?
+    h.push(msg.to_address)?
+    h.finish(msg.payload)?
+}
