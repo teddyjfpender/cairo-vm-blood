@@ -12,6 +12,7 @@ pub struct SignRequest {
     pub nonce: Felt
     pub chain_id: Felt
     pub query_only: bool
+    pub class_hash: Option<Felt> = .None
 }
 
 /// The signer supplies an arbitrary-length account signature. Its wire
@@ -32,13 +33,15 @@ pub fn DeployAccountV3.sign_request(t: DeployAccountV3, chain_id: Felt, query_on
     let sender_address = t.address()?
     SignRequest {
         kind: .DeployAccount, transaction_hash: deploy_hash(t, sender_address, chain_id, query_only)?, sender_address,
+        class_hash: .Some(t.class_hash),
         nonce: t.tx.nonce, chain_id, query_only,
     }
 }
 
 pub fn DeclareV3.sign_request(t: DeclareV3, chain_id: Felt, query_only: bool) -> SignRequest fails { AccountError } {
+    let (transaction_hash, class_hash) = declaration_hashes(t, chain_id, query_only)?
     SignRequest {
-        kind: .Declare, transaction_hash: t.hash(chain_id, query_only)?, sender_address: t.sender_address,
+        kind: .Declare, transaction_hash, sender_address: t.sender_address, class_hash: .Some(class_hash),
         nonce: t.tx.nonce, chain_id, query_only,
     }
 }

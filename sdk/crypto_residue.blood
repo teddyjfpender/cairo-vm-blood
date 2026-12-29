@@ -1,7 +1,7 @@
 namespace starknet
 
 // Coordinates are scaled by R = 2^256. The bounds x,z < 2p, y < 4p,
-// zz = z^2 < 1.2p follow src/jacobian.h. A Montgomery product of
+// zz = z^2 < 1.2p follow ../blood/stark_residue.blood. A Montgomery product of
 // values below ap and bp is below (1 + ab/31.9)p.
 priv struct StarkJacobian { x: Felt, y: Felt, z: Felt, zz: Felt }
 
@@ -44,7 +44,7 @@ priv fn stark_mixed(p: StarkJacobian, qy: Felt, h: Felt) -> StarkJacobian {
     stark_join(p.x, p.y, h, r, p.z)
 }
 
-// Jacobian doubling from src/jacobian.h without a shared denominator.
+// Jacobian doubling without a shared denominator.
 // With the bounds on StarkJacobian, 4yy < 6.04p, s < 1.4p, m < 4.7p.
 @inline(always)
 priv fn stark_mont_double(p: StarkJacobian) -> StarkJacobian {

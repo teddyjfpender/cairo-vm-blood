@@ -77,10 +77,13 @@ pub fn DeployAccountV3.prepare(class_hash: Felt, salt: Felt, move constructor_ca
     t
 }
 
-priv fn checked_submission(req: RpcRequest, expected: Felt) -> Submission
+priv fn checked_submission(req: RpcRequest, expected: SignRequest) -> Submission
     needs { AccountProvider } fails { AccountError, RpcError } {
     let result = AccountProvider.send(req)?.submission()?
-    if result.transaction_hash != expected { fail .HashMismatch }
+    if result.transaction_hash != expected.transaction_hash { fail .HashMismatch }
+    let address: Option<Felt> = if expected.kind == .DeployAccount { .Some(expected.sender_address) } else { .None }
+    let class_hash: Option<Felt> = if expected.kind == .Declare { expected.class_hash } else { .None }
+    if result.contract_address != address || result.class_hash != class_hash { fail .HashMismatch }
     result
 }
 
@@ -89,7 +92,7 @@ pub fn Account.submit_invoke(account: Account, t: InvokeV3, signer: SignRequest 
     if account.address != t.sender_address { fail .WrongAccount }
     let request = t.sign_request(account.chain_id, false)?
     let .Some(signature) = signer(request) else { fail .Rejected }
-    checked_submission(t.submission_request(signature)?, request.transaction_hash)?
+    checked_submission(t.submission_request(signature)?, request)?
 }
 
 pub fn Account.submit_declare(account: Account, t: DeclareV3, signer: SignRequest -> Option<Vec<Felt>>)
@@ -97,12 +100,12 @@ pub fn Account.submit_declare(account: Account, t: DeclareV3, signer: SignReques
     if account.address != t.sender_address { fail .WrongAccount }
     let request = t.sign_request(account.chain_id, false)?
     let .Some(signature) = signer(request) else { fail .Rejected }
-    checked_submission(t.submission_request(signature)?, request.transaction_hash)?
+    checked_submission(t.submission_request(signature)?, request)?
 }
 
 pub fn DeployAccountV3.submit(t: DeployAccountV3, chain_id: Felt, signer: SignRequest -> Option<Vec<Felt>>)
     -> Submission needs { AccountProvider } fails { AccountError, RpcError } {
     let request = t.sign_request(chain_id, false)?
     let .Some(signature) = signer(request) else { fail .Rejected }
-    checked_submission(t.submission_request(signature)?, request.transaction_hash)?
+    checked_submission(t.submission_request(signature)?, request)?
 }

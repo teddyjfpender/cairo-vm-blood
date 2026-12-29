@@ -3,7 +3,7 @@ namespace starknet
 @derive(Copy, Eq, Show)
 pub enum AccountError {
     NonAsciiName, InvalidFelt, InvalidAddress, InvalidClass, Rejected,
-    InvalidEstimate, FeeOverflow, FeeLimit, WrongAccount, ChainMismatch, HashMismatch, LengthMismatch
+    InvalidEstimate, FeeOverflow, FeeLimit, WrongAccount, ChainMismatch, HashMismatch, LengthMismatch, InvalidResourceBounds
 }
 
 pub struct Call {

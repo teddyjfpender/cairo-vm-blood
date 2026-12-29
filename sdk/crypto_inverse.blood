@@ -1,6 +1,6 @@
 namespace starknet
 
-// The portable divsteps path in src/felt.c, radix 2^30. Signed words
+// Portable divsteps from ../blood/stark_inverse.blood, radix 2^30. Signed words
 // use two's complement. Each accumulator is bounded by 2 * (2^30)^2.
 priv const STARK_MASK: u64 = 0x3fffffff
 priv const STARK_MID: u64 = 17 << 12
@@ -101,7 +101,7 @@ priv fn stark_inv(z: Felt) -> Felt {
                 b = d
                 d = 0 - old_b
             }
-            // Combine up to six additions as in divsteps in src/felt.c.
+            // Combine up to six additions per step.
             let bits = if n < 6 { n } else { 6 }
             if bits > 1 - delta { bits = 1 - delta }
             let k = (g * f * (f * f - 2)) & ((1u64 << bits) - 1)

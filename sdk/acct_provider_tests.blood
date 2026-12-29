@@ -107,3 +107,50 @@ test "UDC prediction and deployContract call agree on class, salt, uniqueness an
     assert d.address(felt(22))? == d.address(felt(23))?
     assert d.call()?.calldata[2] == felt(0)
 }
+
+priv layer AccountProvider.SubmissionFixture(method: str, hash: Felt, key: str, value: Felt): AccountProvider {
+    fn send(request: RpcRequest) -> RpcResult fails { RpcError } {
+        assert request.method() == method
+        let id = hex(hash)
+        let extra = hex(value)
+        request.decode(2, "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"transaction_hash\":\"$id\",\"$key\":\"$extra\"}}")?
+    }
+}
+
+test "checked submissions bind deployment address and Sierra class hash to the signed request" {
+    let account = Account { address: felt(123), chain_id: felt(55) }
+    let deploy = DeployAccountV3 {
+        tx: full_v3(), class_hash: felt(123), contract_address_salt: felt(42), constructor_calldata: [felt(12), felt(34)],
+    }
+    let expected = deploy.sign_request(account.chain_id, false)?
+    provide { AccountProvider.SubmissionFixture("starknet_addDeployAccountTransaction", expected.transaction_hash,
+                                                "contract_address", expected.sender_address) } {
+        let submitted = deploy.submit(account.chain_id) { req =>
+            assert req.class_hash == .Some(felt(123))
+            .Some([felt(1), felt(2)])
+        }?
+        assert submitted.contract_address == .Some(expected.sender_address)
+    }
+    let declare = DeclareV3 {
+        tx: full_v3(), sender_address: account.address, contract_class: trivial_class(), compiled_class_hash: felt(88),
+    }
+    let class_hash = declare.contract_class.class_hash()?
+    let tx_hash = declare.hash(account.chain_id, false)?
+    provide { AccountProvider.SubmissionFixture("starknet_addDeclareTransaction", tx_hash, "class_hash", class_hash) } {
+        let submitted = account.submit_declare(declare) { req =>
+            assert req.class_hash == .Some(class_hash)
+            .Some([felt(3)])
+        }?
+        assert submitted.class_hash == .Some(class_hash)
+    }
+    provide { AccountProvider.SubmissionFixture("starknet_addDeclareTransaction", tx_hash, "class_hash", felt(0)) } {
+        let mismatch = try {
+            let _ = account.submit_declare(declare, { _ => .Some([felt(3)]) })?
+            false
+        } catch {
+            AccountError.HashMismatch => true
+            _ => ?
+        }
+        assert mismatch
+    }
+}

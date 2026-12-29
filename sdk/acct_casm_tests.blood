@@ -31,3 +31,27 @@ test "CASM segments require exact coverage, canonical words and short ASCII buil
     assert (try CompiledClass.from_json(raw.replace("\"bytecode\":", "\"bytecode\":[],\"bytecode\":"))) is .Err(.InvalidClass)
     assert (try CompiledClass.from_json(raw.replace("[1,[1,1]]", "[-1]"))) is .Err(.InvalidClass)
 }
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn compiled_hash_no_alloc(c: CompiledClass, algorithm: ClassHashAlgorithm) -> Felt fails { AccountError } {
+    c.class_hash(algorithm)?
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn sierra_hash_no_alloc(c: FlattenedSierraClass) -> Felt fails { AccountError } {
+    c.class_hash()?
+}
+
+test "class hashing borrows bytecode, entry points and ABI without heap allocations" {
+    let c = CompiledClass {
+        bytecode: [felt(1), felt(2), felt(3)], bytecode_segment_lengths: .Some(.Branch([.Leaf(1), .Leaf(2)])),
+        entry_points_by_type: CompiledEntryPoints {
+            external: [CompiledEntryPoint { selector: felt(4), offset: 1, builtins: ["range_check"] }],
+        },
+    }
+    assert compiled_hash_no_alloc(c, .Poseidon)? == c.class_hash(.Poseidon)?
+    assert compiled_hash_no_alloc(c, .Blake2s)? == c.class_hash(.Blake2s)?
+    let s = trivial_class()
+    s.entry_points_by_type.external.push(SierraEntryPoint { selector: felt(4), function_idx: 1 })
+    assert sierra_hash_no_alloc(s)? == s.class_hash()?
+}

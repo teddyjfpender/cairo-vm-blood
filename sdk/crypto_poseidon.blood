@@ -1,5 +1,5 @@
-// Starknet Poseidon, the compressed schedule in src/poseidon.c. Keep
-// intermediate lanes scaled by R = 2^256, as in src/residue.h. Public
+// Starknet Poseidon, using the compressed schedule in ../blood/hash.blood.
+// Keep intermediate lanes scaled by R = 2^256. Public
 // field operations take canonical values, so convert only at the edges.
 namespace starknet
 

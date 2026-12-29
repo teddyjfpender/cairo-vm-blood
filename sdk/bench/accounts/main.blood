@@ -44,6 +44,10 @@ priv fn check_classes() needs { std.sys.Fs, std.sys.Stdio }
         let flattened = std.sys.Fs.read_text("$name.flat.json")?
         let casm = std.sys.Fs.read_text("$name.casm.json")?
         let class = starknet.FlattenedSierraClass.from_json(flattened)?
+        let artifact = std.sys.Fs.read_text("$name.sierra.json")?
+        let imported = starknet.FlattenedSierraClass.from_artifact(artifact)?
+        assert imported.abi == class.abi
+        assert imported.class_hash()? == class.class_hash()?
         let compiled = starknet.CompiledClass.from_json(casm)?
         output([class.class_hash()?, compiled.class_hash(.Poseidon)?, compiled.class_hash(.Blake2s)?])?
     }

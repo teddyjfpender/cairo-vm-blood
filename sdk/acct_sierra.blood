@@ -1,0 +1,140 @@
+// Canonicalize compiler ABI arrays in schema order. A flattened RPC ABI
+// has already been serialized and must never pass through this conversion.
+namespace starknet
+
+@derive(Copy)
+priv enum SierraAbiItem { Entry, Member, Output, EventField }
+
+priv fn abi_escape(mut out: str, value: u32) {
+    out.push("\\u")
+    std.text.push_hex_u64(mut out, value.to_u64(), 4)
+}
+
+priv fn abi_string(mut out: str, value: str) {
+    out.push("\"")
+    for c in value.chars() {
+        match c {
+            8 => out.push("\\b")
+            9 => out.push("\\t")
+            10 => out.push("\\n")
+            12 => out.push("\\f")
+            13 => out.push("\\r")
+            34 => out.push("\\\"")
+            92 => out.push("\\\\")
+            _ => {
+                if c >= 32 && c < 127 {
+                    std.text.push_scalar(mut out, c)
+                } else if c < 65536 {
+                    abi_escape(mut out, c)
+                } else {
+                    let pair = c - 65536
+                    abi_escape(mut out, 0xd800 + (pair >> 10))
+                    abi_escape(mut out, 0xdc00 + (pair & 1023))
+                }
+            },
+        }
+    }
+    out.push("\"")
+}
+
+priv fn abi_valid_keys(item: std.json.Cursor, names: [str]) fails { std.json.Bad, AccountError } {
+    if !class_keys(item, names)? { fail .InvalidClass }
+}
+
+priv fn abi_list(mut out: str, array: std.json.Cursor, mode: SierraAbiItem, depth: u64)
+    fails { std.json.Bad, AccountError } {
+    if depth > 128 { fail .InvalidClass }
+    let iter = array
+    let first = true
+    out.push("[")
+    while iter.next_elem()? is .Some(item) {
+        if !first { out.push(", ") }
+        first = false
+        let tag = item.field("type")?.as_str()?
+        match mode {
+            .Entry => abi_item(mut out, item, tag, depth + 1)?
+            .Output => {
+                abi_valid_keys(item, ["type"])?
+                out.push("{\"type\": ")
+                abi_string(mut out, tag)
+                out.push("}")
+            },
+            .Member | .EventField => {
+                out.push("{\"name\": ")
+                abi_string(mut out, item.field("name")?.as_str()?)
+                out.push(", \"type\": ")
+                abi_string(mut out, tag)
+                if mode is .EventField {
+                    abi_valid_keys(item, ["name", "type", "kind"])?
+                    let kind = item.field("kind")?.as_str()?
+                    if kind != "key" && kind != "data" && kind != "nested" && kind != "flat" { fail .InvalidClass }
+                    out.push(", \"kind\": ")
+                    abi_string(mut out, kind)
+                } else {
+                    abi_valid_keys(item, ["name", "type"])?
+                }
+                out.push("}")
+            },
+        }
+    }
+    out.push("]")
+}
+
+priv fn abi_item(mut out: str, item: std.json.Cursor, tag: str, depth: u64)
+    fails { std.json.Bad, AccountError } {
+    out.push("{\"type\": ")
+    abi_string(mut out, tag)
+    out.push(", \"name\": ")
+    abi_string(mut out, item.field("name")?.as_str()?)
+    if tag == "function" || tag == "l1_handler" {
+        abi_valid_keys(item, ["type", "name", "inputs", "outputs", "state_mutability"])?
+        out.push(", \"inputs\": ")
+        abi_list(mut out, item.field("inputs")?, .Member, depth)?
+        out.push(", \"outputs\": ")
+        abi_list(mut out, item.field("outputs")?, .Output, depth)?
+        let state = item.field("state_mutability")?.as_str()?
+        if state != "view" && state != "external" { fail .InvalidClass }
+        out.push(", \"state_mutability\": ")
+        abi_string(mut out, state)
+    } else if tag == "constructor" || (tag == "event" && item.get_field("kind")?.is_none()) {
+        abi_valid_keys(item, ["type", "name", "inputs"])?
+        out.push(", \"inputs\": ")
+        abi_list(mut out, item.field("inputs")?, .Member, depth)?
+    } else if tag == "impl" {
+        abi_valid_keys(item, ["type", "name", "interface_name"])?
+        out.push(", \"interface_name\": ")
+        abi_string(mut out, item.field("interface_name")?.as_str()?)
+    } else if tag == "interface" {
+        abi_valid_keys(item, ["type", "name", "items"])?
+        out.push(", \"items\": ")
+        abi_list(mut out, item.field("items")?, .Entry, depth)?
+    } else if tag == "event" || tag == "struct" || tag == "enum" {
+        let is_event = tag == "event"
+        let kind = if is_event { item.field("kind")?.as_str()? } else { tag.clone() }
+        if kind != "struct" && kind != "enum" { fail .InvalidClass }
+        let key = if kind == "struct" { "members" } else { "variants" }
+        if is_event {
+            abi_valid_keys(item, ["type", "name", "kind", key.clone()])?
+            out.push(", \"kind\": ")
+            abi_string(mut out, kind)
+        } else {
+            abi_valid_keys(item, ["type", "name", key.clone()])?
+        }
+        out.push(", \"")
+        out.push(key)
+        out.push("\": ")
+        let mode: SierraAbiItem = if is_event { .EventField } else { .Member }
+        abi_list(mut out, item.field(key)?, mode, depth)?
+    } else {
+        fail .InvalidClass
+    }
+    out.push("}")
+}
+
+/// Convert a Sierra compiler artifact to flattened RPC form. ABI field
+/// order in the source JSON does not affect the canonical output.
+pub fn FlattenedSierraClass.from_artifact(text: str) -> FlattenedSierraClass fails { AccountError } {
+    let parsed: Option<FlattenedSierraClass> = try parse_flattened(text, true)
+    let .Some(c) = parsed else { fail .InvalidClass }
+    move c
+}

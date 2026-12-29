@@ -1,6 +1,6 @@
 namespace starknet
 
-// Parameters from src/curve_constants.h. Affine points have Z = 1.
+// Parameters from ../blood/stark.blood. Affine points have Z = 1.
 // Otherwise (X,Y,Z) stands for (X/Z^2,Y/Z^3), with Z = 0 at infinity.
 priv struct StarkPoint { x: Felt, y: Felt, z: Felt = Felt { a: 1 } }
 

@@ -192,3 +192,74 @@ test "an invoke series fixes calldata and all other fields except nonce" {
     assert t.hash(chain, false)? != series.hash(t.tx.nonce)?
     assert (try series.hash(Felt { a: 1, d: PRIME_HI })) is .Err(.InvalidFelt)
 }
+
+test "Sierra compiler ABI is flattened in schema order, independently of input key order" {
+    let raw = r#"{"sierra_program":["0x1","0x5","0x0","0x2","0x6","0x2","0x1","0xff","0x0","0x4","0x0"],"entry_points_by_type":{"CONSTRUCTOR":[],"L1_HANDLER":[],"EXTERNAL":[]},"abi":[{"kind":"enum","name":"trivial::trivial::Trivial::Event","variants":[],"type":"event"}],"contract_class_version":"0.1.0"}"#
+    let c = FlattenedSierraClass.from_artifact(raw)?
+    assert c.abi == trivial_class().abi
+    assert c.class_hash()? == trivial_class().class_hash()?
+    assert (try FlattenedSierraClass.from_json(raw)) is .Err(.InvalidClass)
+    assert (try FlattenedSierraClass.from_artifact(raw.replace("enum", "future"))) is .Err(.InvalidClass)
+    assert (try FlattenedSierraClass.from_artifact(raw.replace("event", "unknown"))) is .Err(.InvalidClass)
+    let abi = ""
+    abi_string(mut abi, "café 😀\n")
+    assert abi == r#""caf\u00e9 \ud83d\ude00\n""#
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn append_invoke_no_alloc(t: InvokeV3, mut out: str) fails { AccountError } {
+    t.append_broadcast_json([felt(1), felt(2)], false, mut out)?
+}
+
+test "reused transaction buffer and bounded proof packing cover every padding length" {
+    let t = full_invoke()
+    let out = std.text.with_capacity(8192)
+    for size in [1u64, 2, 3, 191, 192, 193, 194, 195, 384, 385] {
+        let expected = std.bytes.Bytes.new()
+        t.proof.clear()
+        for i in 0u64..size {
+            let word = (0x01020304 + i).to_u32()
+            t.proof.push(word)
+            expected.push_u32_be(word)
+        }
+        out.clear()
+        append_invoke_no_alloc(t, mut out)?
+        let proof = std.json.Cursor.new(out).field("proof")?.as_str()?
+        assert proof == std.enc.base64_str(expected, .Standard)
+    }
+    out.clear()
+    out.push("prefix")
+    t.calldata.push(Felt { a: 1, d: PRIME_HI })
+    assert (try append_invoke_no_alloc(t, mut out)) is .Err(.InvalidFelt)
+    assert out == "prefix"
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn append_classes_no_alloc(d: DeclareV3, deploy: DeployAccountV3, mut out: str) fails { AccountError } {
+    d.append_broadcast_json([], true, mut out)?
+    out.push(",")
+    deploy.append_broadcast_json([], false, mut out)?
+}
+
+test "declaration and deployment append to one buffer and preserve the original ABI bytes" {
+    let d = DeclareV3 {
+        tx: full_v3(), sender_address: felt(10), compiled_class_hash: felt(11), contract_class: trivial_class(),
+    }
+    d.contract_class.abi.push("\n\"é😀\"")
+    let deploy = DeployAccountV3 {
+        tx: full_v3(), class_hash: felt(10), contract_address_salt: felt(12), constructor_calldata: [felt(123)],
+    }
+    let out = std.text.with_capacity(8192)
+    out.push("[")
+    append_classes_no_alloc(d, deploy, mut out)?
+    out.push("]")
+    let body = std.json.Cursor.new(out)
+    assert body.index(0)?.field("contract_class")?.field("abi")?.as_str()? == d.contract_class.abi
+    assert body.index(1)?.field("type")?.as_str()? == "DEPLOY_ACCOUNT"
+    d.contract_class.entry_points_by_type.external.push(SierraEntryPoint {
+        selector: Felt { a: 1, d: PRIME_HI }, function_idx: 0,
+    })
+    let before = out.len()
+    assert (try d.append_broadcast_json([], false, mut out)) is .Err(.InvalidFelt)
+    assert out.len() == before
+}

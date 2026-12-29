@@ -70,14 +70,23 @@ priv fn resource_word(name: u64, bounds: ResourceBounds) -> Felt {
     Felt { a: p.low, b: p.high, c: bounds.max_amount, d: name }
 }
 
-pub fn TxV3.fee_hash(tx: TxV3) -> Felt {
+priv fn fee_words(tx: TxV3) -> [Felt; 4] {
     let b = tx.resource_bounds
-    poseidon_hash_many([
+    [
         felt(tx.tip),
-        resource_word(0x4c315f474153, b.l1_gas),       // L1_GAS
-        resource_word(0x4c325f474153, b.l2_gas),       // L2_GAS
+        resource_word(0x4c315f474153, b.l1_gas),        // L1_GAS
+        resource_word(0x4c325f474153, b.l2_gas),        // L2_GAS
         resource_word(0x4c315f44415441, b.l1_data_gas), // L1_DATA
-    ])
+    ]
+}
+
+pub fn TxV3.fee_hash(tx: TxV3) -> Felt { poseidon_hash_many(fee_words(tx)) }
+
+priv fn v3_fee_hash(tx: TxV3, resources: V3Resources) -> Felt fails { AccountError } {
+    if resources == .All { return tx.fee_hash() }
+    if tx.resource_bounds.l1_data_gas != ResourceBounds.new(0, 0) { fail .InvalidResourceBounds }
+    let words = fee_words(tx)
+    poseidon_hash_many(words[..3])
 }
 
 priv fn da_modes(tx: TxV3) -> Felt {
@@ -107,12 +116,12 @@ priv fn check_declare(t: DeclareV3) fails { AccountError } {
 }
 
 priv fn transaction_prefix(tx: TxV3, prefix: Felt, sender: Felt, chain: Felt,
-                           query_only: bool) -> Sponge fails { AccountError } {
+                           query_only: bool, resources: V3Resources) -> Sponge fails { AccountError } {
     check_v3(tx)?
     if !canonical(chain) { fail .InvalidFelt }
     let start = Sponge { x: felt(0), y: felt(0), z: felt(0) }
     let first = absorb(start, prefix, version_v3(query_only))
-    let second = absorb(first, sender, tx.fee_hash())
+    let second = absorb(first, sender, v3_fee_hash(tx, resources)?)
     absorb(second, poseidon_hash_many(tx.paymaster_data), chain)
 }
 
@@ -126,8 +135,13 @@ pub struct InvokeTemplate {
 }
 
 pub fn InvokeV3.template(t: InvokeV3, chain_id: Felt, query_only: bool) -> InvokeTemplate fails { AccountError } {
+    invoke_template(t, chain_id, query_only, .All)?
+}
+
+priv fn invoke_template(t: InvokeV3, chain_id: Felt, query_only: bool,
+                        resources: V3Resources) -> InvokeTemplate fails { AccountError } {
     check_invoke(t)?
-    let prefix = transaction_prefix(t.tx, TX_INVOKE, t.sender_address, chain_id, query_only)?
+    let prefix = transaction_prefix(t.tx, TX_INVOKE, t.sender_address, chain_id, query_only, resources)?
     let facts: Option<Felt> = if t.proof_facts.is_empty() { .None } else { .Some(poseidon_hash_many(t.proof_facts)) }
     InvokeTemplate { prefix, modes: da_modes(t.tx), deployment: poseidon_hash_many(t.account_deployment_data), facts }
 }
@@ -154,7 +168,12 @@ pub fn DeployAccountV3.address(t: DeployAccountV3) -> Felt fails { AccountError 
 }
 
 priv fn deploy_hash(t: DeployAccountV3, sender: Felt, chain: Felt, query: bool) -> Felt fails { AccountError } {
-    let prefix = transaction_prefix(t.tx, TX_DEPLOY_ACCOUNT, sender, chain, query)?
+    deployment_hash(t, sender, chain, query, .All)?
+}
+
+priv fn deployment_hash(t: DeployAccountV3, sender: Felt, chain: Felt, query: bool,
+                        resources: V3Resources) -> Felt fails { AccountError } {
+    let prefix = transaction_prefix(t.tx, TX_DEPLOY_ACCOUNT, sender, chain, query, resources)?
     hash_suffix(prefix, [t.tx.nonce, da_modes(t.tx), poseidon_hash_many(t.constructor_calldata),
                          t.class_hash, t.contract_address_salt])
 }
@@ -170,11 +189,21 @@ pub fn DeployAccountV3.hash_with_table(t: DeployAccountV3, table: PedersenTable,
     deploy_hash(t, sender, chain_id, query_only)?
 }
 
-pub fn DeclareV3.hash(t: DeclareV3, chain_id: Felt, query_only: bool) -> Felt fails { AccountError } {
+priv fn declaration_hashes(t: DeclareV3, chain_id: Felt, query_only: bool) -> (Felt, Felt) fails { AccountError } {
     check_declare(t)?
-    let prefix = transaction_prefix(t.tx, TX_DECLARE, t.sender_address, chain_id, query_only)?
-    hash_suffix(prefix, [t.tx.nonce, da_modes(t.tx), poseidon_hash_many(t.account_deployment_data),
-                         t.contract_class.class_hash()?, t.compiled_class_hash])
+    let prefix = transaction_prefix(t.tx, TX_DECLARE, t.sender_address, chain_id, query_only, .All)?
+    let class_hash = t.contract_class.class_hash()?
+    let tx_hash = declaration_suffix(prefix, t.tx, t.account_deployment_data, class_hash, t.compiled_class_hash)
+    (tx_hash, class_hash)
+}
+
+priv fn declaration_suffix(prefix: Sponge, tx: TxV3, deployment: [Felt], class_hash: Felt, compiled: Felt) -> Felt {
+    hash_suffix(prefix, [tx.nonce, da_modes(tx), poseidon_hash_many(deployment), class_hash, compiled])
+}
+
+pub fn DeclareV3.hash(t: DeclareV3, chain_id: Felt, query_only: bool) -> Felt fails { AccountError } {
+    let (tx_hash, _) = declaration_hashes(t, chain_id, query_only)?
+    tx_hash
 }
 
 /// For a batch with the same calldata, only the nonce remains variable.

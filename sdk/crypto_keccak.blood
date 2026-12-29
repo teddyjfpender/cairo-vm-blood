@@ -1,4 +1,4 @@
-// Keccak-f[1600], using the lane schedule from src/keccak_schedule.h.
+// Keccak-f[1600], using the lane schedule from ../blood/hash_keccak.blood.
 namespace starknet
 
 priv const KECCAK_RC: [u64; 24] = [

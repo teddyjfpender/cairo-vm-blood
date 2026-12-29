@@ -9,7 +9,7 @@ priv fn smaller_root(y: Felt) -> Felt {
     if n.a < y.a { n } else { y }
 }
 
-// Tonelli-Shanks as in src/felt.c, keeping values in Montgomery form.
+// Tonelli-Shanks from ../blood/stark_hints.blood in Montgomery form.
 // Here p-1 = odd * 2^192 and (odd-1)/2 = 2^58 + 8. Retain every
 // sixteenth squaring of t to keep each search within one interval.
 priv fn stark_sqrt(x: Felt) -> Option<Felt> {

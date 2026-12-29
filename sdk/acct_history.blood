@@ -1,0 +1,143 @@
+namespace starknet
+
+/// The two-resource hash predates the addition of L1_DATA. For that
+/// layout, the otherwise unused l1_data_gas bound must be all zeroes.
+@derive(Copy, Eq, Show)
+pub enum V3Resources { L1AndL2, All }
+
+/// Read-only IDs for versioned Pedersen transactions and historical
+/// Poseidon envelopes. Layout selection never changes the submission API.
+pub enum HistoricalTransaction {
+    InvokeV0 { contract_address: Felt, entry_point_selector: Felt, calldata: Vec<Felt>, max_fee: U128 }
+    InvokeV1 { sender_address: Felt, nonce: Felt, calldata: Vec<Felt>, max_fee: U128 }
+    DeclareV0 { sender_address: Felt, class_hash: Felt, max_fee: U128 }
+    DeclareV1 { sender_address: Felt, nonce: Felt, class_hash: Felt, max_fee: U128 }
+    DeclareV2 { sender_address: Felt, nonce: Felt, class_hash: Felt, compiled_class_hash: Felt, max_fee: U128 }
+    DeployAccountV1 { class_hash: Felt, salt: Felt, constructor_calldata: Vec<Felt>, nonce: Felt, max_fee: U128 }
+    DeployV0 { class_hash: Felt, salt: Felt, constructor_calldata: Vec<Felt> }
+    L1HandlerV0 { contract_address: Felt, entry_point_selector: Felt, calldata: Vec<Felt>, nonce: Felt }
+    InvokeV3 { tx: InvokeV3, resources: V3Resources }
+    DeployAccountV3 { tx: DeployAccountV3, resources: V3Resources }
+    DeclareV3 {
+        tx: TxV3, resources: V3Resources, sender_address: Felt, class_hash: Felt,
+        compiled_class_hash: Felt, account_deployment_data: Vec<Felt>,
+    }
+}
+
+priv fn historical_deployment(class_hash: Felt, salt: Felt, calldata: [Felt], pair: (Felt, Felt) -> Felt)
+    -> Felt fails { AccountError } {
+    if !canonical(class_hash) || !canonical(salt) || !valid_words(calldata) { fail .InvalidFelt }
+    derive_address(salt, class_hash, calldata, felt(0), pair)
+}
+
+priv fn historical_hash(tx: HistoricalTransaction, chain: Felt, query: bool, pair: (Felt, Felt) -> Felt)
+    -> Felt fails { AccountError } {
+    // Common fields in wire order. The last two slots hold variant data.
+    let fields = [felt(0); 9]
+    fields[6] = chain
+    let n = match tx {
+        .InvokeV3 { tx: t, resources } => {
+            let template = invoke_template(t, chain, query, resources)?
+            return invoke_suffix(template, t.tx.nonce, poseidon_hash_many(t.calldata))
+        },
+        .DeployAccountV3 { tx: t, resources } => {
+            let address = historical_deployment(t.class_hash, t.contract_address_salt, t.constructor_calldata, pair)?
+            return deployment_hash(t, address, chain, query, resources)?
+        },
+        .DeclareV3 { tx: t, resources, sender_address, class_hash, compiled_class_hash, account_deployment_data: data } => {
+            if !valid_address(sender_address) { fail .InvalidAddress }
+            if !canonical(class_hash) || !canonical(compiled_class_hash) || !valid_words(data) { fail .InvalidFelt }
+            let prefix = transaction_prefix(t, TX_DECLARE, sender_address, chain, query, resources)?
+            return declaration_suffix(prefix, t, data, class_hash, compiled_class_hash)
+        },
+        .InvokeV0 { contract_address: address, entry_point_selector: entry, calldata: data, max_fee: fee } => {
+            if !valid_words(data) { fail .InvalidFelt }
+            fields[0] = TX_INVOKE
+            fields[2] = address
+            fields[3] = entry
+            fields[4] = pedersen_many(data, pair)
+            fields[5] = fee.to_felt()
+            7u64
+        },
+        .InvokeV1 { sender_address: address, nonce, calldata: data, max_fee: fee } => {
+            if !valid_words(data) { fail .InvalidFelt }
+            fields[0] = TX_INVOKE
+            fields[1] = felt(1)
+            fields[2] = address
+            fields[4] = pedersen_many(data, pair)
+            fields[5] = fee.to_felt()
+            fields[7] = nonce
+            8u64
+        },
+        .DeclareV0 { sender_address: address, class_hash, max_fee: fee } => {
+            fields[0] = TX_DECLARE
+            fields[2] = address
+            fields[4] = pedersen_many([], pair)
+            fields[5] = fee.to_felt()
+            fields[7] = class_hash
+            8u64
+        },
+        .DeclareV1 { sender_address: address, nonce, class_hash, max_fee: fee } => {
+            if !canonical(class_hash) { fail .InvalidFelt }
+            fields[0] = TX_DECLARE
+            fields[1] = felt(1)
+            fields[2] = address
+            fields[4] = pedersen_many([class_hash], pair)
+            fields[5] = fee.to_felt()
+            fields[7] = nonce
+            8u64
+        },
+        .DeclareV2 { sender_address: address, nonce, class_hash, compiled_class_hash: compiled, max_fee: fee } => {
+            if !canonical(class_hash) { fail .InvalidFelt }
+            fields[0] = TX_DECLARE
+            fields[1] = felt(2)
+            fields[2] = address
+            fields[4] = pedersen_many([class_hash], pair)
+            fields[5] = fee.to_felt()
+            fields[7] = nonce
+            fields[8] = compiled
+            9u64
+        },
+        .DeployAccountV1 { class_hash, salt, constructor_calldata: args, nonce, max_fee: fee } => {
+            fields[0] = TX_DEPLOY_ACCOUNT
+            fields[1] = felt(1)
+            fields[2] = historical_deployment(class_hash, salt, args, pair)?
+            let data = pair(pair(felt(0), class_hash), salt)
+            for word in args { data = pair(data, word) }
+            fields[4] = pair(data, felt(args.len() + 2))
+            fields[5] = fee.to_felt()
+            fields[7] = nonce
+            8u64
+        },
+        .DeployV0 { class_hash, salt, constructor_calldata: args } => {
+            fields[0] = felt(0x6465706c6f79) // deploy
+            fields[2] = historical_deployment(class_hash, salt, args, pair)?
+            fields[3] = selector("constructor")?
+            fields[4] = pedersen_many(args, pair)
+            7u64
+        },
+        .L1HandlerV0 { contract_address: address, entry_point_selector: entry, calldata: data, nonce } => {
+            if !valid_words(data) { fail .InvalidFelt }
+            fields[0] = Felt { a: 0x5f68616e646c6572, b: 0x6c31 } // l1_handler
+            fields[2] = address
+            fields[3] = entry
+            fields[4] = pedersen_many(data, pair)
+            fields[7] = nonce
+            8u64
+        },
+    }
+    if query { fields[1].c = 1 }
+    if !valid_address(fields[2]) { fail .InvalidAddress }
+    if !valid_words(fields[..n]) { fail .InvalidFelt }
+    pedersen_many(fields[..n], pair)
+}
+
+pub fn HistoricalTransaction.hash(tx: HistoricalTransaction, chain_id: Felt, query_only: bool)
+    -> Felt fails { AccountError } {
+    historical_hash(tx, chain_id, query_only) { a, b => pedersen(a, b) }?
+}
+
+pub fn HistoricalTransaction.hash_with_table(tx: HistoricalTransaction, table: PedersenTable, chain_id: Felt,
+                                             query_only: bool) -> Felt fails { AccountError } {
+    historical_hash(tx, chain_id, query_only) { a, b => table.hash(a, b) }?
+}

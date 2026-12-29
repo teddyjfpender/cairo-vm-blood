@@ -25,10 +25,9 @@ priv fn wire_bound(mut out: str, b: ResourceBounds) {
     out.push("}")
 }
 
-priv fn wire_v3(tx: TxV3, kind: str, signature: [Felt], query: bool) -> str fails { AccountError } {
+priv fn wire_v3(mut out: str, tx: TxV3, kind: str, signature: [Felt], query: bool) fails { AccountError } {
     check_v3(tx)?
     if !valid_words(signature) { fail .InvalidFelt }
-    let out = std.text.with_capacity(512)
     out.push("{\"type\":\"")
     out.push(kind)
     out.push("\",\"version\":")
@@ -51,7 +50,6 @@ priv fn wire_v3(tx: TxV3, kind: str, signature: [Felt], query: bool) -> str fail
     out.push(if tx.nonce_data_availability_mode == .L1 { "\"L1\"" } else { "\"L2\"" })
     out.push(",\"fee_data_availability_mode\":")
     out.push(if tx.fee_data_availability_mode == .L1 { "\"L1\"" } else { "\"L2\"" })
-    out
 }
 
 priv fn wire_sender(mut out: str, sender: Felt, deployment: [Felt]) {
@@ -61,9 +59,36 @@ priv fn wire_sender(mut out: str, sender: Felt, deployment: [Felt]) {
     wire_array(mut out, deployment)
 }
 
+// A full chunk has a multiple of three bytes, so only the final
+// base64 quantum needs padding. Scratch space is independent of proof size.
+priv fn wire_proof(mut out: str, proof: [u32]) {
+    let bytes = [0u8; 768]
+    let n = 0u64
+    for word in proof {
+        bytes[n] = (word >> 24).to_u8()
+        bytes[n + 1] = (word >> 16).to_u8()
+        bytes[n + 2] = (word >> 8).to_u8()
+        bytes[n + 3] = word.to_u8()
+        n += 4
+        if n == bytes.len() {
+            std.enc.push_base64(mut out, bytes, n, .Standard)
+            n = 0
+        }
+    }
+    if n > 0 { std.enc.push_base64(mut out, bytes, n, .Standard) }
+}
+
 pub fn InvokeV3.broadcast_json(t: InvokeV3, signature: [Felt], query_only: bool) -> str fails { AccountError } {
+    let out = std.text.with_capacity(512)
+    t.append_broadcast_json(signature, query_only, mut out)?
+    out
+}
+
+/// Append to a reusable JSON buffer. Errors leave the buffer unchanged.
+pub fn InvokeV3.append_broadcast_json(t: InvokeV3, signature: [Felt], query_only: bool,
+                                    mut out: str) fails { AccountError } {
     check_invoke(t)?
-    let out = wire_v3(t.tx, "INVOKE", signature, query_only)?
+    wire_v3(mut out, t.tx, "INVOKE", signature, query_only)?
     wire_sender(mut out, t.sender_address, t.account_deployment_data)
     out.push(",\"calldata\":")
     wire_array(mut out, t.calldata)
@@ -72,19 +97,24 @@ pub fn InvokeV3.broadcast_json(t: InvokeV3, signature: [Felt], query_only: bool)
         wire_array(mut out, t.proof_facts)
     }
     if !t.proof.is_empty() {
-        let bytes = std.bytes.Bytes.with_capacity(4 * t.proof.len())
-        for word in t.proof { bytes.push_u32_be(word) }
         out.push(",\"proof\":\"")
-        std.enc.push_base64(mut out, bytes, bytes.len(), .Standard)
+        wire_proof(mut out, t.proof)
         out.push("\"")
     }
     out.push("}")
-    out
 }
 
 pub fn DeployAccountV3.broadcast_json(t: DeployAccountV3, signature: [Felt], query_only: bool) -> str fails { AccountError } {
+    let out = std.text.with_capacity(512)
+    t.append_broadcast_json(signature, query_only, mut out)?
+    out
+}
+
+/// Append to a reusable JSON buffer. Errors leave the buffer unchanged.
+pub fn DeployAccountV3.append_broadcast_json(t: DeployAccountV3, signature: [Felt], query_only: bool,
+                                    mut out: str) fails { AccountError } {
     check_deploy(t)?
-    let out = wire_v3(t.tx, "DEPLOY_ACCOUNT", signature, query_only)?
+    wire_v3(mut out, t.tx, "DEPLOY_ACCOUNT", signature, query_only)?
     out.push(",\"class_hash\":")
     wire_felt(mut out, t.class_hash)
     out.push(",\"contract_address_salt\":")
@@ -92,13 +122,11 @@ pub fn DeployAccountV3.broadcast_json(t: DeployAccountV3, signature: [Felt], que
     out.push(",\"constructor_calldata\":")
     wire_array(mut out, t.constructor_calldata)
     out.push("}")
-    out
 }
 
-priv fn wire_entries(mut out: str, entries: [SierraEntryPoint]) fails { AccountError } {
+priv fn wire_entries(mut out: str, entries: [SierraEntryPoint]) {
     out.push("[")
     for i in 0u64..entries.len() {
-        if !canonical(entries[i].selector) { fail .InvalidFelt }
         if i != 0 { out.push(",") }
         out.push("{\"selector\":")
         wire_felt(mut out, entries[i].selector)
@@ -109,35 +137,50 @@ priv fn wire_entries(mut out: str, entries: [SierraEntryPoint]) fails { AccountE
     out.push("]")
 }
 
-priv fn wire_class(mut out: str, c: FlattenedSierraClass) fails { AccountError } {
+priv fn check_class_values(c: FlattenedSierraClass) fails { AccountError } {
     if !valid_words(c.sierra_program) { fail .InvalidFelt }
+    for entry in c.entry_points_by_type.external { if !canonical(entry.selector) { fail .InvalidFelt } }
+    for entry in c.entry_points_by_type.l1_handler { if !canonical(entry.selector) { fail .InvalidFelt } }
+    for entry in c.entry_points_by_type.constructor { if !canonical(entry.selector) { fail .InvalidFelt } }
+}
+
+priv fn wire_class(mut out: str, c: FlattenedSierraClass) {
     out.push("{\"contract_class_version\":\"0.1.0\",\"sierra_program\":")
     wire_array(mut out, c.sierra_program)
     out.push(",\"entry_points_by_type\":{\"EXTERNAL\":")
-    wire_entries(mut out, c.entry_points_by_type.external)?
+    wire_entries(mut out, c.entry_points_by_type.external)
     out.push(",\"L1_HANDLER\":")
-    wire_entries(mut out, c.entry_points_by_type.l1_handler)?
+    wire_entries(mut out, c.entry_points_by_type.l1_handler)
     out.push(",\"CONSTRUCTOR\":")
-    wire_entries(mut out, c.entry_points_by_type.constructor)?
+    wire_entries(mut out, c.entry_points_by_type.constructor)
     out.push("},\"abi\":")
-    out.push(std.json.encode(c.abi))
+    abi_string(mut out, c.abi)
     out.push("}")
 }
 
 pub fn FlattenedSierraClass.to_json(c: FlattenedSierraClass) -> str fails { AccountError } {
     let out = std.text.with_capacity(160)
-    wire_class(mut out, c)?
+    check_class_values(c)?
+    wire_class(mut out, c)
     out
 }
 
 pub fn DeclareV3.broadcast_json(t: DeclareV3, signature: [Felt], query_only: bool) -> str fails { AccountError } {
+    let out = std.text.with_capacity(512)
+    t.append_broadcast_json(signature, query_only, mut out)?
+    out
+}
+
+/// Append to a reusable JSON buffer. Errors leave the buffer unchanged.
+pub fn DeclareV3.append_broadcast_json(t: DeclareV3, signature: [Felt], query_only: bool,
+                                    mut out: str) fails { AccountError } {
     check_declare(t)?
-    let out = wire_v3(t.tx, "DECLARE", signature, query_only)?
+    check_class_values(t.contract_class)?
+    wire_v3(mut out, t.tx, "DECLARE", signature, query_only)?
     wire_sender(mut out, t.sender_address, t.account_deployment_data)
     out.push(",\"compiled_class_hash\":")
     wire_felt(mut out, t.compiled_class_hash)
     out.push(",\"contract_class\":")
-    wire_class(mut out, t.contract_class)?
+    wire_class(mut out, t.contract_class)
     out.push("}")
-    out
 }
