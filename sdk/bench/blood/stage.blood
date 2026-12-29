@@ -1,0 +1,41 @@
+namespace sdkbench
+
+// Isolate journal group construction from storage barriers, hashing and
+// the admission policy. Validate every key, nonce and payload on readback.
+priv fn stage(run: Run, rows: u64, words: u64)
+    needs { std.sys.Stdio }
+    fails { BenchError, starknet.JournalError, starknet.StoreError, std.sys.IoError } {
+    if rows == 0 || rows > 65536 || words > 1048574 || rows * (words + 16) > 1600000 {
+        fail BenchError.Arguments
+    }
+    let input = Vec.with_capacity<starknet.StoredTransaction>(rows)
+    for i in 0u64..rows {
+        let row = store_input(words, 251)?
+        row.hash.a = i + 1
+        input.push(move row)
+    }
+    let batch = starknet.JournalBatch.new()
+    let sum = 0u64
+    let start = std.perf.now_ns()
+    for _ in 0u64..run.count {
+        batch.clear()
+        for i in 0u64..input.len().black_box() {
+            batch.put(input[i], starknet.felt(i))?
+        }
+        sum += batch.bytes().black_box()
+    }
+    let elapsed = std.perf.now_ns() - start
+    if batch.len() != input.len() { fail BenchError.Mismatch }
+    let it = batch.reader()
+    for i in 0u64..rows {
+        let .Some(.Put(nonce, row)) = it.next()? else { fail BenchError.Mismatch }
+        let expected = input[i].encode()?
+        let actual = row.encode()?
+        if nonce != starknet.felt(i) || expected.key != actual.key || expected.value != actual.value {
+            fail BenchError.Mismatch
+        }
+        if run.verify { output_row(actual)? }
+    }
+    if it.next()? is .Some(_) { fail BenchError.Mismatch }
+    if !run.verify { std.sys.Stdio.write_out("$elapsed $sum\n")? }
+}

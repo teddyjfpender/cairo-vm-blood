@@ -109,6 +109,7 @@ priv fn dispatch(args: [str]) needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, st
     match args[if verify { 1u64 } else { 0u64 }] {
         "relay" => relay(run, a, b, true)?
         "relay-items" => relay(run, a, b, false)?
+        "stage" => stage(run, a, b)?
         "persist" => persist(run, a, b)?
         "restore" => restore(run, a, b)?
         "admission" => admission(run, a, b, false)?
