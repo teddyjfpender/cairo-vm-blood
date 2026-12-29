@@ -1,9 +1,9 @@
 BLOOD ?= blood
 PYTHON ?= python3
 ORACLE ?= ../../cairo-vm-lean/tools/oracle
-.PHONY: check demo test lint bindings package-check bench-build sanitize mainnet-check
+.PHONY: check demo test lint bindings package-check bench-build sanitize mainnet-check proposal-build proposal-check
 
-check: lint test demo bindings bench-build
+check: lint test demo bindings bench-build proposal-check
 	$(PYTHON) -B bench/report.py --check
 	$(PYTHON) -B bench/perseverance/check.py ../build/sdkbench
 
@@ -41,3 +41,11 @@ mainnet-check:
 	mkdir -p ../build
 	$(BLOOD) build archivecheck.main --release --opt 3 -o ../build/archivecheck
 	$(PYTHON) -B bench/mainnet/check.py ../build/archivecheck "$(ORACLE)"
+
+
+proposal-build:
+	mkdir -p ../build
+	$(BLOOD) build proposalbench.main --release --opt 3 -o ../build/proposalbench
+
+proposal-check: proposal-build
+	$(PYTHON) -B bench/proposal/reference/check.py ../build/proposalbench

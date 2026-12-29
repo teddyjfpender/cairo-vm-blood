@@ -111,15 +111,17 @@ def check(case: Case, binaries: dict[str, Path]) -> tuple[str, int]:
     return digest(expected), counter
 
 
-def measure(case: Case, name: str, binary: Path, repetitions: int, counter: int) -> dict:
+def measure(case: Case, name: str, binary: Path, repetitions: int, counter: int,
+            source: Path | None = None) -> dict:
     # wait4 gives this child's high water mark. RUSAGE_CHILDREN would retain
     # the largest earlier process and bias smaller/later samples.
     argv = [str(binary), *case.command(name, repetitions)]
     with tempfile.TemporaryFile() as output:
+        actions = [(os.POSIX_SPAWN_DUP2, output.fileno(), 1)]
+        if source is not None:
+            actions.append((os.POSIX_SPAWN_OPEN, 0, str(source), os.O_RDONLY, 0))
         start = monotonic_ns()
-        pid = os.posix_spawn(argv[0], argv, os.environ, file_actions=[
-            (os.POSIX_SPAWN_DUP2, output.fileno(), 1),
-        ])
+        pid = os.posix_spawn(argv[0], argv, os.environ, file_actions=actions)
         _, status, usage = os.wait4(pid, 0)
         wall = monotonic_ns() - start
         output.seek(0)

@@ -1,0 +1,51 @@
+# Block proposal measurements
+
+This directory compares [Blood's builder](../../consensus/builder) with [Perseverance at baafacf8](https://github.com/starknet-innovation/perseverance/tree/baafacf8c9a62832d825d9c4b7d08b05399e36e4). The two executables run separately. The [Rust adapter](reference) builds the actual mempool, candidate selection, serialization, identity and packing code. The [Blood client](blood) uses the public SDK. Both run on prevalidated offers with **scripted execution outcomes**.
+
+## What one operation does
+
+| Mode | Inside the timed interval |
+| --- | --- |
+| `propose` | Open a candidate, reserve ready transactions in round-robin priority order, obtain each offer, run the fill decision, include all, encode the payload, validate and identify the frame, pack v2 batches, release the owner |
+| `replay` | Use recorded order and precomputed mainnet IDs, apply the fill decision, encode all transactions, validate the ID and pack batches. No reordering or reservations |
+| `reserve` | Open, borrow, observe every selected transaction and release. The reference returns shared transaction pointers. Blood reads the prevalidated rows by slot |
+| `reserve-copy` | Additionally materialize a vector of owned transactions on both sides |
+| `fill` | Run the per-offer size, deadline, hash and duplicate checks with included outcomes and encode the final frame |
+| `fill-mixed` | Use smaller entries, nonce and transaction rejections and the block capacity stop. Check the byte limit before consulting the outcome |
+| `shape` | Get the encoded sizes of prevalidated transactions using `entry_size` and Rust's `entry_len` |
+| `size` | Blood's stricter `entry_len` validates field limbs, including every calldata word. The same Rust call uses its typed field invariant |
+| `encode`, `decode` | Encode a typed payload into an owned frame, or decode a frame into owned transactions |
+| `id` | Validate a frame and return its 48-byte payload ID. The Rust call also materializes a decoded payload. Blood scans the received bytes |
+| `split`, `assemble` | Check and greedily pack borrowed ranges, or assemble the ordered parts into an owned frame |
+| `build` | Encode, hash already-validated output and split |
+| `bind` | Encode, validate the locally encoded bytes as in the producer, hash and split |
+
+Each direction verifies the same externally observable result. The [reference contract](reference/README.md) lists source files, counters, limits, prepared transaction types, thresholds and the exact rejection schedule. Both sides retain the prepared input until timing ends. The reference owns Blockifier forms and clones included executable transactions. Blood holds borrowed rows, numeric positions and hashes. Rust's `Arc` clones can share underlying arrays. These differences affect **whole-process** memory and reflect the two interfaces. The process peaks include setup, the retained fixtures, scratch space and allocator behavior. They cannot be interpreted as incremental memory used only by the builder.
+
+The integrated case uses synthetic Invoke V3 transactions, ready IDs and signatures. The replay uses signed Invoke V3 and DeployAccount V3 data from the [pinned mainnet window](../../BENCHMARKS.md#mainnet-archive). It compares every recomputed ID to a receipt before timing. The three original block heights cover one transaction, the median nonempty count including a deployment and the busiest block. The aggregate concatenates 1,000 blocks to stress larger lists. Transactions that reverted on chain are still included. **Neither path executes the VM.** The measurements omit authorization, proof and signature verification, state roots, persistence, networking, consensus votes and finality.
+
+## Reproduce
+
+Use the [pinned peer setup](reference/README.md#reproduce), Python 3.11 or later, Blood 0.0.25 and the [cairo-vm-lean archive](../../BENCHMARKS.md#mainnet-archive). Set `ref` to the clean Perseverance checkout and `ORACLE` to the oracle directory. Run the following from the repository root.
+
+```sh
+make -C sdk proposal-check
+peer=$(python3 sdk/bench/proposal/reference/build.py "$ref")
+for binary in build/proposalbench "$peer"
+do
+    python3 -B sdk/bench/proposal/reference/check.py "$binary" --checkout "$ref" --random-fill 56
+done
+python3 -B sdk/bench/proposal/check_payload.py "$peer"
+python3 -B sdk/bench/proposal/check_stream.py "$peer"
+python3 -B sdk/bench/proposal/replay.py "$ORACLE" "$peer" build/proposalbench
+python3 -B sdk/bench/proposal/run.py --peer "$peer" --archive "$ORACLE" \
+    --out build/proposals.json --pairs 10 --first-pairs 40 --target-ms 100
+```
+
+The checker constructs expected transaction bytes, ordering, batch boundaries and payload identities independently in Python. For the timing runner, omit `--archive` to skip recorded blocks. Filter with `--modes propose,fill,bind`. For fair comparisons, freeze both executables, run sequentially on one host and keep unrelated work off the machine. Compiler settings are in the [SDK Makefile](../../Makefile) and the [peer build script](reference/build.py).
+
+The [runner](run.py) compares complete outputs before timing each case. It checks the exit status and the expected work counter for every sample. It alternates which process runs first and varies the initial order across shapes. It discards calibration and a warmup per implementation. No measured samples are removed. Every fresh process has its own monotonic timer and `wait4` memory reading. Input setup, loading, transaction ID preparation, output verification and process launch are outside those timers. Each process's outer wall time is recorded separately.
+
+- **Repeated calls** use equal loop counts on both sides. Calibration targets 100 ms on the faster side with a cap targeting 300 ms on the slower side. For extreme differences, one side can be much shorter. Results are medians and median absolute deviations across per-process averages.
+- **First call** measures a single proposal in a fresh process with a populated pool. The 95th percentile uses the nearest rank across those individual calls. A fresh process incurs first-use costs even after warming other processes.
+- **Sustained reuse** is an independent paced check. Run `build/proposalbench sustain 5400 25` to exercise two simultaneously live owners, incremental publication, retries and receiving for 90 minutes. Each set of four rounds includes 1, 2,048, 4,095 and 4,096 transactions in turn, then pauses for 25 ms. The third round stops at the last offer. Its CSV records cumulative work, elapsed and active time, and RSS. The writer verifies exact reassembly, transaction counts, identities and release of both owners on every round.
