@@ -1,0 +1,150 @@
+#!/usr/bin/env python3
+"""Check fixture bytes and counters independently of the two benchmark adapters."""
+
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import subprocess
+
+
+PART = 1 << 20
+HEADER = b"SNCV/PAYLOAD\0\0\1"
+
+
+def be(value, size=4):
+    return value.to_bytes(size, "big")
+
+
+def blob(data):
+    return be(len(data)) + data
+
+
+def invoke(i, words):
+    bound = be(100, 8) + be(1000, 16)
+    body = b"".join((
+        be(i % 1024 + 1, 32),
+        be(words), b"".join(be(i * 65537 + j + 1, 32) for j in range(words)),
+        be(2), be(i + 11, 32), be(i + 17, 32),
+        be(i // 1024, 32),
+        bound, bound, b"\1", bound,
+        be(i % 97, 8),
+        bytes(11),  # two empty lists, two L1 modes, and no proof facts
+    ))
+    return b"\1" + blob(body)
+
+
+def split(entries):
+    # Fit a whole entry first. Start a fresh batch if it doesn't fit, using
+    # consecutive full chunks for the prefix of a single oversized entry.
+    parts = []
+    for entry in entries:
+        if parts and len(parts[-1]) + len(entry) <= PART:
+            parts[-1].extend(entry)
+        else:
+            for i in range(0, len(entry), PART):
+                parts.append(bytearray(entry[i:i + PART]))
+    return b"".join(map(blob, parts)), len(parts)
+
+
+def check(peer, args, expected, data=b""):
+    result = subprocess.run([peer, *map(str, args)], input=data, capture_output=True, check=True)
+    if result.stdout != expected:
+        offset = next((i for i, (a, b) in enumerate(zip(expected, result.stdout)) if a != b),
+                      min(len(expected), len(result.stdout)))
+        raise ValueError(f"{args} differs at byte {offset}, lengths {len(result.stdout)}/{len(expected)}")
+
+
+def reject(peer, args, data=b""):
+    result = subprocess.run([peer, *map(str, args)], input=data, capture_output=True)
+    if result.returncode != 1 or result.stdout:
+        raise ValueError(f"{args} expected a clean refusal, got exit {result.returncode}")
+
+
+def case(peer, mode, args, expected, counter):
+    check(peer, ("verify", mode, *args), expected)
+    # A short multi-cycle call checks the accumulated count. Discard time.
+    result = subprocess.check_output([peer, mode, "2", *map(str, args)])
+    _, total = map(int, result.split())
+    if total != 2 * counter:
+        raise ValueError(f"{mode} {args} returned {total}, expected {2 * counter}")
+
+
+def payload(peer, count, words):
+    entries = [invoke(i, words) for i in range(count)]
+    frame = HEADER + be(count) + b"".join(entries)
+    lengths = b"".join(be(len(e)) for e in entries)
+    identifier = hashlib.sha3_384(b"L1PQ/v1/payload\0" + frame).digest()
+    stream, n = split(entries)
+    for mode, expected, counter in (
+        ("size", lengths, len(frame) - 19),
+        ("encode", frame, len(frame)),
+        ("decode", frame, count),
+        ("id", identifier, identifier[0]),
+        ("split", stream, n),
+        ("assemble", frame, len(frame)),
+        ("build", identifier + stream, len(frame) + identifier[0] + n),
+        ("bind", identifier + stream, len(frame) + identifier[0] + n),
+    ):
+        case(peer, mode, (count, words), expected, counter)
+    check(peer, ("wire", "decode"), frame, frame)
+    check(peer, ("wire", "id"), identifier, frame)
+    check(peer, ("wire", "split"), stream, frame)
+    check(peer, ("wire", "assemble"), frame, be(len(frame)) + be(count) + stream)
+
+
+def reservations(peer, accounts, depth, *budget):
+    order = sorted(range(accounts), key=lambda i: ((73 * i + 19) % 251, i), reverse=True)
+    rows = [j * accounts + i + 1 for j in range(depth) for i in order]
+    if budget:
+        rows = rows[:budget[0]]
+    expected = b"".join(value.to_bytes(8, "little") for value in rows)
+    for mode in ("reserve", "reserve-copy"):
+        case(peer, mode, (accounts, depth, *budget), expected, sum(rows))
+
+
+def golden(peer, checkout):
+    path = checkout / "protocol/commitments/candidate-value/tests/fixtures/candidate-value-v1.json"
+    count = 0
+    for item in json.loads(path.read_text())["positive"]:
+        if item["label"] == "payload":
+            frame = bytes.fromhex(item["hex"])
+            check(peer, ("wire", "decode"), frame, frame)
+            check(peer, ("wire", "id"), bytes.fromhex(item["id"]), frame)
+            count += 1
+    if count != 6:
+        raise ValueError(f"expected six pinned payload vectors, found {count}")
+    print(f"Checked {count} upstream payload and identity vectors.")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("peer", type=Path)
+    parser.add_argument("--checkout", type=Path, help="also check upstream vectors")
+    args = parser.parse_args()
+    peer = args.peer.resolve()
+    shapes = [(0, 0), (1, 0), (1, 8), (128, 8), (4096, 8), (11793, 8),
+              (2, 32760), (5, 32768), (1, 180216)]
+    for shape in shapes:
+        payload(peer, *shape)
+    pools = [(1, 1), (1, 257), (3, 9), (3, 9, 0), (3, 9, 28),
+             (1024, 8), (1024, 8, 63), (1024, 8, 1027), (256, 1, 251)]
+    for pool in pools:
+        reservations(peer, *pool)
+
+    reject(peer, ("verify", "encode", 11794, 8))
+    reject(peer, ("verify", "size", 1, 180217))
+    reject(peer, ("verify", "reserve", 0, 2))
+    entry = invoke(0, 4)
+    frame = HEADER + be(1) + entry
+    reject(peer, ("wire", "decode"), frame[:-1])
+    reject(peer, ("wire", "id"), frame + b"\0")
+    reject(peer, ("wire", "split"), HEADER + be(2) + entry)
+    reject(peer, ("wire", "assemble"), be(len(frame)) + be(1) + blob(entry[:9]) + blob(entry[9:]))
+    print(f"Checked {len(shapes)} payload shapes, {len(pools)} pool shapes and seven refusals.")
+    if args.checkout:
+        golden(peer, args.checkout)
+
+
+if __name__ == "__main__":
+    main()
