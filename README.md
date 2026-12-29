@@ -8,7 +8,7 @@ ordered state changes and rollback run in Blood.
 
 For Starknet applications, [starknet.blood](sdk/README.md) is a separate
 pure-Blood SDK. It includes typed contract bindings, account and RPC APIs,
-a persistent admission queue and transaction relay tools. Run
+a persistent admission queue, transaction relay and [block proposal packages](sdk/consensus). Run
 `make -C sdk demo` to try it locally without a node.
 
 **0.2.0-alpha.3 is experimental.** The CPU implements the strict v4 base

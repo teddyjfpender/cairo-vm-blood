@@ -20,6 +20,45 @@ PACKAGES = {
 }
 
 ROUND_TRIP = """
+priv layer Included: CandidateExecutor {
+    fn execute(ticket: block_builder.Ticket, row: starknet.StoredTransaction) -> block_builder.Outcome {
+        assert ticket.hash == row.hash
+        .Included
+    }
+}
+
+test "reserve a committed row, execute through the application service, publish and retain" {
+    provide { std.sim.SimDisk, std.sys.SimFs, Included } {
+        let chain = starknet.SEPOLIA
+        let net = starknet.RelayNetwork { genesis: [1u8; 48], chain: starknet.felt_bytes(chain) }
+        let limits = starknet.PoolLimits { pool_id: 48, max_transactions: 8, max_bytes: 1048576 }
+        let q = starknet.DurablePool.open("/app", net, limits, .Strict)?
+        defer q.discard()
+        let sender = starknet.felt(20)
+        let tx = starknet.InvokeV3 {
+            sender_address: sender, calldata: [starknet.felt(42)],
+            tx: starknet.TxV3.draft(starknet.felt(0), 7)?
+        }
+        let hash = tx.hash(chain, false)?
+        let row = starknet.StoredTransaction {
+            contract_address: sender, hash, arrived_at: 2, payload: .Invoke(move tx)
+        }
+        let _ = q.stage(move row, starknet.felt(0), 2)?
+        let _ = q.commit()?
+        let codec = proposal.Limits.v1(8, 1048576, 1024)
+        let b = block_builder.Builder.new(1, codec, std.u64.MAX)?
+        assert build_invokes(mut q, mut b, chain, 1, 8)? == .Exhausted
+        assert q.len()? == 1 && b.count() == 1 && b.position(hash) == .Some(0)
+        let rx = proposal_stream.Receiver.new(proposal_stream.Limits {})?
+        send_tail(mut b, mut rx)?
+        let record = block_builder.Builder.into_recording(move b)?
+        assert std.bytes.eq(record.bytes(), rx.payload()?)
+        assert record.batch(0) is .Some(batch) && std.bytes.eq(batch.bytes, rx.payload()?[19..])
+        let txs = proposal.decode(rx.payload()?, codec)?
+        assert txs.len() == 1 && txs[0].hash(chain)? == hash
+    }
+}
+
 test "build and stream a Starknet proposal with shared SDK types" {
     let limits = proposal.Limits.v1(65536, 5767168, 2097152)
     let transactions: Vec<proposal.Transaction> = [
@@ -63,6 +102,9 @@ def install(app: Path, url: str, revision: str):
         for block in blocks:
             examples.append(re.sub(r"\Anamespace \w+\n", "", block))
 
+    overview = ROOT / "sdk/consensus/README.md"
+    for block in re.findall(r"^```blood\n(.*?)^```$", overview.read_text(), re.MULTILINE | re.DOTALL):
+        examples.append(block.removeprefix("namespace app\n"))
     (app / "workspace.blood").write_text('Workspace { members: ["."], toolchain: "0.0.25" }\n')
     (app / "package.blood").write_text(
         'Package {\n    name: "app"\n    caps: [.Clock, .Fs, .Net, .Random, .Scheduler]\n'

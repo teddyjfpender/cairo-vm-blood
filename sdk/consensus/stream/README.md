@@ -4,15 +4,17 @@
 
 ## Install with the SDK
 
-Use the [SDK Git dependency](../../README.md#install) for each package you import. Keep the URL, full revision and capability grant identical so Blood resolves a single copy of `starknet`. Revision `49f479392b4c00b535f0da74caeda7bd2006e36b` supports all three packages.
+Use the [SDK Git dependency](../../README.md#install) for each package you import. Keep the URL and full revision identical so Blood resolves a single copy of `starknet`. Revision `87a6974959d31501a4b9071425e9282310df455c` supports all five packages. Use the SDK’s four capability grants for all packages. Only `proposal_prepare` also needs `.Scheduler` in its dependency grant and in the app.
 
 | Package name | Git path |
 | --- | --- |
 | `starknet` | `sdk` |
 | [`proposal`](../proposal) | `sdk/consensus/proposal` |
 | `proposal_stream` | `sdk/consensus/stream` |
+| [`block_builder`](../builder) | `sdk/consensus/builder` |
+| [`proposal_prepare`](../prepare) | `sdk/consensus/prepare` |
 
-Run `blood pkg lock` and `blood check --frozen` in your application. In this checkout, `python3 sdk/bench/check_consensus.py` builds the guide examples in a separate app and verifies the reassembled proposal’s ID.
+Run `blood pkg lock` and `blood check --frozen` in your application. In this checkout, `python3 sdk/bench/check_consensus.py` builds the guide examples in a separate app and verifies the reassembled proposal’s ID. See the [integration guide](../) for a journal-backed proposal and replay.
 
 ## Split a candidate and reassemble it
 

@@ -4,7 +4,7 @@ A Starknet SDK written in Blood. Read contracts, sign transactions and typed dat
 
 **0.1.0 · preview · Blood 0.0.25**
 
-[Install](#install) · [Source guide](#source-guide) · [Accounts](guides/accounts.md) · [RPC](guides/providers.md) · [Contracts](guides/bindings.md) · [Admission and relay](guides/admission.md) · [Benchmarks](BENCHMARKS.md)
+[Install](#install) · [Source guide](#source-guide) · [Accounts](guides/accounts.md) · [RPC](guides/providers.md) · [Contracts](guides/bindings.md) · [Admission and relay](guides/admission.md) · [Build a proposal](consensus) · [Benchmarks](BENCHMARKS.md)
 
 ## Try it without a node
 
@@ -36,7 +36,7 @@ Package {
             name: "starknet"
             source: .Git {
                 url: "https://github.com/teddyjfpender/cairo-vm-blood.git"
-                rev: "49f479392b4c00b535f0da74caeda7bd2006e36b"
+                rev: "87a6974959d31501a4b9071425e9282310df455c"
                 path: "sdk"
             }
             caps: [.Clock, .Fs, .Net, .Random]
@@ -96,7 +96,7 @@ The [workspace](workspace.blood) keeps one application import, `starknet`, acros
 | Signing and hashing | [Signing](src/crypto/signing) · [Hash functions](src/crypto/hash) |
 | Requests and subscriptions | [RPC](src/providers/rpc) · [HTTP](src/providers/http) · [WebSocket](src/providers/websocket) |
 | Transaction processing | [Admission and reservations](src/node/admission) · [Storage and recovery](src/node/storage) · [Relay](src/node/relay) |
-| Consensus proposals | [Candidate values](consensus/proposal) · [Builder](consensus/builder) · [Streaming](consensus/stream) |
+| Consensus proposals | [Candidate values](consensus/proposal) · [Parallel preparation](consensus/prepare) · [Builder](consensus/builder) · [Streaming](consensus/stream) |
 | Running and measuring code | [Examples](examples) · [Benchmarks](bench) · [Published results](results) |
 
 Run focused tests from `sdk/` with `blood test src/node/admission --release --guard` or `blood test consensus/stream --release --guard`.
@@ -114,6 +114,7 @@ The compatibility reference is [starknet-rust at 941f286b](https://github.com/so
 | Classes | `FlattenedSierraClass`, `CompiledClass`, `bindgen` | Sierra and segmented CASM hashes, generated calls and event decoders. No compiler or Cairo 0 declaration builder |
 | RPC | `Starknet`, `Rpc`, `RpcBatch`, `EventPager`, `HttpProvider`, `HttpConnection` | Typed projections, raw result access and Patricia proof checks using a trusted V0 state commitment |
 | Transport | HTTP/1.1, `WebSocketSession`, subscriptions | Numeric-address cleartext HTTP. Applications supply TLS, DNS, credentials, WebSocket transport and reconnect policy |
+| Block proposals | [Build from the journal](consensus), [publish early](consensus/builder#stream-without-a-second-frame) and [replay](consensus/builder#rebuild-or-replay-a-live-proposal) | The optional packages share SDK types. The host supplies execution, state commitments and consensus authentication |
 | Node integration | `AdmissionPool`, `DurablePool`, `Journal`, `RelayNetwork`, `RelayLink`, `ValidationQueue` | Validated transactions, single-writer state, bounded codecs and scheduling. The host owns consensus, execution, networking and reorg policy |
 
 This preview does not cover every Rust API. In particular it omits the legacy sequencer gateway, encrypted keystores, hardware wallet drivers and a managed async subscription runtime.
