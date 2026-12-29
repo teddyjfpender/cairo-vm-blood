@@ -1,0 +1,253 @@
+// Parse the ABI before writing any source. Nothing from a contract can introduce
+// a literal, comment or identifier in the output without validation.
+namespace bindgen
+
+@derive(Show)
+pub enum Error {
+    InvalidJson, InvalidAbi(str), InvalidIdentifier(str), Duplicate(str),
+    UnsupportedType(str), RecursiveType(str), Limit(str), NoEntrypoints
+}
+
+priv const MAX_INPUT: u64 = 16777216
+priv const MAX_SOURCE: u64 = 8388608
+priv const MAX_TYPES: u64 = 512
+priv const MAX_FUNCTIONS: u64 = 512
+priv const MAX_FIELDS: u64 = 64
+
+priv struct RawField { name: str, target: str }
+priv struct Definition { variants: bool, fields: Vec<RawField> }
+priv struct Function {
+    name: str
+    constructor: bool
+    view: bool
+    inputs: Vec<RawField>
+    outputs: Vec<RawField>
+}
+priv struct Schema {
+    events_only: bool
+    entries: u64 = 0
+    defs: Vec<Definition> = []
+    ids: std.BTreeMap<str, u64>
+    methods: Vec<Function> = []
+    events: Vec<EventDef> = []
+    event_ids: std.BTreeMap<str, u64>
+}
+
+priv fn ident(name: str) fails { Error } {
+    if name.is_empty() || name.len() > 96 || name == "_" { fail .InvalidIdentifier("expected 1..96 ASCII identifier bytes") }
+    if std.text.is_ascii_digit(name.byte(0)) { fail .InvalidIdentifier(std.json.encode(name)) }
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if b != 95 && !std.text.is_ascii_alnum(b) { fail .InvalidIdentifier(std.json.encode(name)) }
+    }
+}
+
+priv fn reserved(name: str) -> bool {
+    match name {
+        "as" | "assert" | "async" | "await" | "break" | "case" | "catch" | "comptime" |
+        "const" | "continue" | "defer" | "do" | "else" | "ensures" | "enum" | "error" |
+        "extern" | "fail" | "fails" | "false" | "fn" | "for" | "from" | "if" | "impl" |
+        "import" | "in" | "invariant" | "is" | "layer" | "let" | "loop" | "match" |
+        "mod" | "move" | "mut" | "namespace" | "needs" | "newtype" | "of" | "or" |
+        "priv" | "provide" | "pub" | "recur" | "ref" | "region" | "requires" |
+        "return" | "self" | "service" | "static" | "struct" | "test" | "then" | "trait" |
+        "true" | "try" | "type" | "unsafe" | "use" | "var" | "where" | "while" | "with" |
+        "yield" | "std" | "starknet" => true
+        _ => false
+    }
+}
+
+priv fn check_names(ns: str, owner: str) fails { Error } {
+    ident(owner)?
+    if ns.is_empty() || ns.len() > 128 || ns.starts_with(".") || ns.ends_with(".") || ns.contains("..") {
+        fail .InvalidIdentifier("expected a lowercase package or namespace")
+    }
+    for part in ns.split(".") {
+        ident(part)?
+        if !std.text.is_ascii_lower(part.byte(0)) || part != std.text.ascii_lower_str(part) ||
+            reserved(part) || part == "bindgen" {
+            fail .InvalidIdentifier(part.clone())
+        }
+    }
+    if !std.text.is_ascii_upper(owner.byte(0)) || owner.contains("_") ||
+        owner == "Vec" || owner == "Option" || owner == "Result" || owner == "Self" ||
+        owner == "Copy" || owner == "Map" || owner == "Set" || owner == "Box" {
+        fail .InvalidIdentifier(owner.clone())
+    }
+}
+
+priv fn snake(name: str) -> str {
+    let out = ""
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if std.text.is_ascii_upper(b) && i != 0 && name.byte(i - 1) != 95 &&
+            (!std.text.is_ascii_upper(name.byte(i - 1)) || (i+1 < name.len() && std.text.is_ascii_lower(name.byte(i+1)))) {
+            out.push("_")
+        }
+        std.text.push_scalar(mut out, std.text.ascii_lower(b).to_u32())
+    }
+    if reserved(out) { out.push("_") }
+    move out
+}
+
+priv fn pascal(name: str) -> str fails { Error } {
+    ident(name)?
+    let out = ""
+    let start = true
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if b == 95 { start = true }
+        else {
+            let c = if start { std.text.ascii_upper(b) } else { b }
+            std.text.push_scalar(mut out, c.to_u32())
+            start = false
+        }
+    }
+    if out.is_empty() || !std.text.is_ascii_upper(out.byte(0)) || out == "Self" {
+        fail .InvalidIdentifier(name.clone())
+    }
+    move out
+}
+
+priv fn unique(mut used: std.BTreeMap<str, u64>, name: str) fails { Error } {
+    if used.contains(name) { fail .Duplicate(std.json.encode(name)) }
+    used.insert(name.clone(), 0)
+}
+
+priv fn required(item: std.json.Cursor, key: str) -> std.json.Cursor fails { Error, std.json.Bad } {
+    let .Some(field) = item.get_field(key)? else { fail Error.InvalidAbi("missing $key") }
+    field
+}
+
+priv fn required_text(item: std.json.Cursor, key: str) -> str fails { Error, std.json.Bad } {
+    let field = required(item, key)?
+    if field.kind()? != .Str { fail Error.InvalidAbi("expected string $key") }
+    field.as_str()?
+}
+
+priv fn check_object(item: std.json.Cursor) fails { Error, std.json.Bad } {
+    if item.kind()? != .Object { fail Error.InvalidAbi("expected an object") }
+    let obj = item
+    let keys = std.BTreeMap.new<str, u64>()
+    let count = 0u64
+    while obj.next_field()? is .Some(field) {
+        let key = field.key_str()?
+        count += 1
+        if count > 64 || key.len() > 128 { fail Error.Limit("ABI object keys") }
+        unique(mut keys, key)?
+    }
+}
+
+priv fn check_type(name: str) fails { Error } {
+    if name.is_empty() || name.len() > 512 { fail .Limit("expected 1..512 bytes in a type") }
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if !std.text.is_ascii_alnum(b) && b != 95 && b != 58 && b != 60 && b != 62 &&
+           b != 40 && b != 41 && b != 32 && b != 44 && b != 64 && b != 91 && b != 93 && b != 59 {
+            fail .UnsupportedType(std.json.encode(name))
+        }
+    }
+}
+
+priv fn fields(raw: std.json.Cursor, outputs: bool, variants: bool)
+    -> Vec<RawField> fails { Error, std.json.Bad } {
+    if raw.kind()? != .Array { fail Error.InvalidAbi("expected an ABI field list") }
+    let values = raw
+    let out: Vec<RawField> = []
+    let used = std.BTreeMap.new<str, u64>()
+    while values.next_elem()? is .Some(item) {
+        if out.len() >= MAX_FIELDS { fail Error.Limit("64 fields per list") }
+        check_object(item)?
+        let target = required_text(item, "type")?
+        check_type(target)?
+        let label = if outputs { item.str_or("name", "")? } else { required_text(item, "name")? }
+        let name = ""
+        if outputs && label.is_empty() { name = "item_${out.len()}" }
+        else {
+            ident(label)?
+            name = if variants { pascal(label)? } else { snake(label) }
+        }
+        unique(mut used, name)?
+        out.push(RawField { name: move name, target: move target })
+    }
+    move out
+}
+
+priv fn parse_function(item: std.json.Cursor, ctor: bool) -> Function fails { Error, std.json.Bad } {
+    let name = required_text(item, "name")?
+    ident(name)?
+    let constructor = ctor || name == "constructor"
+    let mode = if ctor { "external" } else { required_text(item, "state_mutability")? }
+    if (mode != "external" && mode != "view") || (constructor && mode == "view") {
+        fail Error.InvalidAbi("invalid state_mutability for $name")
+    }
+    let inputs = fields(required(item, "inputs")?, false, false)?
+    let outputs: Vec<RawField> = []
+    if item.get_field("outputs")? is .Some(list) { outputs = fields(list, true, false)? }
+    else if !constructor { fail Error.InvalidAbi("missing outputs for $name") }
+    if constructor && !outputs.is_empty() { fail Error.InvalidAbi("constructor must have no outputs") }
+    Function { name: move name, constructor, view: mode == "view", inputs: move inputs, outputs: move outputs }
+}
+
+priv fn parse_entries(mut schema: Schema, raw: std.json.Cursor, nested: bool) fails { Error, std.json.Bad } {
+    if raw.kind()? != .Array { fail Error.InvalidAbi("expected a JSON array of ABI entries") }
+    let list = raw
+    while list.next_elem()? is .Some(item) {
+        schema.entries += 1
+        if schema.entries > 4096 { fail Error.Limit("4096 ABI entries") }
+        check_object(item)?
+        let kind = required_text(item, "type")?
+        match kind {
+            "interface" => {
+                if nested { fail Error.InvalidAbi("nested interface") }
+                parse_entries(mut schema, required(item, "items")?, true)?
+            }
+            "function" | "constructor" => {
+                if schema.events_only { continue }
+                if schema.methods.len() >= MAX_FUNCTIONS { fail Error.Limit("512 entrypoints") }
+                schema.methods.push(parse_function(item, kind == "constructor")?)
+            }
+            "struct" | "enum" => {
+                if schema.defs.len() >= MAX_TYPES { fail Error.Limit("512 type declarations") }
+                let name = required_text(item, "name")?
+                check_type(name)?
+                if schema.ids.contains(name) { fail Error.Duplicate(std.json.encode(name)) }
+                let variants = kind == "enum"
+                let key = if variants { "variants" } else { "members" }
+                let members = fields(required(item, key)?, false, variants)?
+                if variants && members.is_empty() { fail Error.InvalidAbi("empty enum $name") }
+                schema.ids.insert(move name, schema.defs.len())
+                schema.defs.push(Definition { variants, fields: move members })
+            }
+            "event" => parse_event(mut schema, item)?
+            "impl" | "l1_handler" => {}
+            _ => { fail Error.InvalidAbi("expected function, interface, struct, enum, constructor, event, impl or l1_handler") }
+        }
+    }
+}
+
+priv fn document(text: str) -> std.json.Cursor fails { Error, std.json.Bad } {
+    let input = std.json.Cursor.new(text)
+    let .Some(_) = input.next_doc()? else { fail Error.InvalidJson }
+    if !input.at_end() { fail Error.InvalidJson }
+    std.json.Cursor.new(text)
+}
+
+priv fn parse_abi(text: str, events_only: bool) -> Schema fails { Error, std.json.Bad } {
+    if text.len() > MAX_INPUT { fail Error.Limit("16 MiB input") }
+    let root = document(text)?
+    let schema = Schema { events_only, ids: std.BTreeMap.new<str, u64>(), event_ids: std.BTreeMap.new<str, u64>() }
+    let abi = root
+    if root.kind()? == .Object {
+        check_object(root)?
+        let .Some(array) = root.get_field("abi")? else { fail Error.InvalidAbi("expected abi field") }
+        abi = array
+    }
+    if abi.kind()? == .Str {
+        let flat = abi.as_str()?
+        parse_entries(mut schema, document(flat)?, false)?
+    } else {
+        parse_entries(mut schema, abi, false)?
+    }
+    move schema
+}

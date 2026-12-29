@@ -1,0 +1,126 @@
+namespace starknet
+
+@derive(Copy, Eq, Show)
+pub struct SierraEntryPoint { pub selector: Felt, pub function_idx: u64 }
+
+pub struct EntryPointsByType {
+    pub external: Vec<SierraEntryPoint> = []
+    pub l1_handler: Vec<SierraEntryPoint> = []
+    pub constructor: Vec<SierraEntryPoint> = []
+}
+
+/// A Sierra 0.1.0 class as broadcast. The ABI string is hashed byte-for-byte.
+pub struct FlattenedSierraClass {
+    pub sierra_program: Vec<Felt>
+    pub entry_points_by_type: EntryPointsByType
+    pub abi: str
+}
+
+priv fn sierra_entry_hash(entries: [SierraEntryPoint]) -> Felt fails { AccountError } {
+    let h = PoseidonHasher.new()
+    for entry in entries {
+        if !canonical(entry.selector) { fail .InvalidFelt }
+        h.update(entry.selector)
+        h.update(felt(entry.function_idx))
+    }
+    h.finish()
+}
+
+// Big-endian ASCII "CONTRACT_CLASS_V0.1.0".
+priv const CLASS_PREFIX: Felt = Felt {
+    a: 0x535f56302e312e30, b: 0x4143545f434c4153, c: 0x434f4e5452,
+}
+
+pub fn FlattenedSierraClass.class_hash(c: FlattenedSierraClass) -> Felt fails { AccountError } {
+    let ep = c.entry_points_by_type
+    sierra_class_hash(c.sierra_program, ep.external, ep.l1_handler, ep.constructor, c.abi)?
+}
+
+/// Sierra 0.1.0 hash over the original entry lists and exact ABI text.
+pub fn sierra_class_hash(program: [Felt], external: [SierraEntryPoint], handler: [SierraEntryPoint],
+                         constructor: [SierraEntryPoint], abi: str) -> Felt fails { AccountError } {
+    if !valid_words(program) { fail .InvalidFelt }
+    normalize_address(poseidon_hash_many([
+        CLASS_PREFIX, sierra_entry_hash(external)?, sierra_entry_hash(handler)?,
+        sierra_entry_hash(constructor)?, starknet_keccak(abi), poseidon_hash_many(program),
+    ]))
+}
+
+// Check exact member names at every layer. An escaped duplicate must
+// never select a different selector/program for display and signing.
+priv fn class_keys(obj: std.json.Cursor, keys: [str]) -> bool fails { std.json.Bad } {
+    let iter = obj
+    let seen = 0u64
+    while iter.next_field()? is .Some(field) {
+        let key = field.key_str()?
+        let bit = 0u64
+        for i in 0u64..keys.len() {
+            if key == keys[i] { bit = 1u64 << i }
+        }
+        if bit == 0 || (seen & bit) != 0 { return false }
+        seen |= bit
+    }
+    seen == (1u64 << keys.len()) - 1
+}
+
+priv fn parse_sierra_entries(array: std.json.Cursor) -> Vec<SierraEntryPoint>
+    fails { AccountError, CodecError, std.json.Bad } {
+    let iter = array
+    let entries: Vec<SierraEntryPoint> = []
+    while iter.next_elem()? is .Some(item) {
+        if !class_keys(item, ["selector", "function_idx"])? { fail .InvalidClass }
+        let id = parse_felt(item.field("selector")?.as_str()?)?
+        let index = item.field("function_idx")?.as_u64()?
+        entries.push(SierraEntryPoint { selector: id, function_idx: index })
+    }
+    entries
+}
+
+@derive(Copy, Eq)
+priv enum SierraSource { Flat, Artifact, Port }
+
+priv fn parse_flattened(text: str, source: SierraSource) -> FlattenedSierraClass fails { AccountError, CodecError, std.json.Bad } {
+    let input = std.json.Cursor.new(text)
+    let .Some(root) = input.next_doc()? else { fail .InvalidClass }
+    if !input.at_end() { fail .InvalidClass }
+    sierra_from_cursor(root, source)?
+}
+
+// The consensus port defaults an absent or null ABI to the empty string.
+// Keep this behavior separate from the strict flattened and artifact APIs.
+priv fn sierra_from_cursor(root: std.json.Cursor, source: SierraSource) -> FlattenedSierraClass
+    fails { AccountError, CodecError, std.json.Bad } {
+    let abi = root.get_field("abi")?
+    if source == .Port && abi.is_none() {
+        abi_valid_keys(root, ["contract_class_version", "sierra_program", "entry_points_by_type"])?
+    } else if source == .Artifact && root.get_field("sierra_program_debug_info")?.is_some() {
+        abi_valid_keys(root, ["contract_class_version", "sierra_program", "entry_points_by_type", "abi", "sierra_program_debug_info"])?
+    } else {
+        abi_valid_keys(root, ["contract_class_version", "sierra_program", "entry_points_by_type", "abi"])?
+    }
+    if root.field("contract_class_version")?.as_str()? != "0.1.0" { fail .InvalidClass }
+    let ep = root.field("entry_points_by_type")?
+    if !class_keys(ep, ["EXTERNAL", "L1_HANDLER", "CONSTRUCTOR"])? { fail .InvalidClass }
+    let entries = EntryPointsByType {
+        external: parse_sierra_entries(ep.field("EXTERNAL")?)?,
+        l1_handler: parse_sierra_entries(ep.field("L1_HANDLER")?)?,
+        constructor: parse_sierra_entries(ep.field("CONSTRUCTOR")?)?,
+    }
+    let words: Vec<Felt> = []
+    let program = root.field("sierra_program")?
+    while program.next_elem()? is .Some(word) { words.push(parse_felt(word.as_str()?)?) }
+    let abi_text = ""
+    if abi is .Some(value) {
+        if source == .Artifact { abi_list(mut abi_text, value, .Entry, 0)? }
+        else if source != .Port || value.kind()? != .Null { abi_text = value.as_str()? }
+    }
+    FlattenedSierraClass { sierra_program: move words, entry_points_by_type: move entries, abi: move abi_text }
+}
+
+/// Accept exactly one flattened JSON class. Compiler artifacts with an
+/// ABI array use from_artifact instead.
+pub fn FlattenedSierraClass.from_json(text: str) -> FlattenedSierraClass fails { AccountError } {
+    let parsed: Option<FlattenedSierraClass> = try parse_flattened(text, .Flat)
+    let .Some(c) = parsed else { fail .InvalidClass }
+    move c
+}

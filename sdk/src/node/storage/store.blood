@@ -1,0 +1,166 @@
+// Interchange with Perseverance's validated mempool rows. These functions
+// neither open RocksDB nor infer that a structurally valid tx was admitted.
+namespace starknet
+
+/// A declare row contains hashes and the node's converted class, not Sierra
+/// source JSON. The converted class bytes belong to the node's class codec.
+pub struct StoredDeclare {
+    pub tx: TxV3
+    pub sender_address: Felt
+    pub compiled_class_hash: Felt
+    pub class_hash: Felt
+    pub account_deployment_data: Vec<Felt> = []
+    pub converted_class: Vec<u8> = []
+}
+
+pub struct StoredHandler {
+    pub version: Felt
+    pub nonce: u64
+    pub contract_address: Felt
+    pub entry_point_selector: Felt
+    pub calldata: Vec<Felt>
+    pub paid_fee_on_l1: U128
+}
+
+pub enum StoredPayload {
+    Invoke(InvokeV3), DeployAccount(DeployAccountV3), Declare(StoredDeclare), L1Handler(StoredHandler)
+}
+
+pub struct StoredTransaction {
+    pub hash: Felt
+    pub contract_address: Felt
+    pub arrived_at: u64
+    pub charge_fee: bool = true
+    pub signature: Vec<Felt> = []
+    pub payload: StoredPayload
+}
+
+pub struct StoreRow { pub key: Vec<u8>, pub value: Vec<u8> }
+
+pub fn StoreRow.new() -> StoreRow { StoreRow { key: [], value: [] } }
+
+pub fn store_key(hash: Felt) -> Vec<u8> fails { StoreError } {
+    let key = Vec.with_capacity_u8(33)
+    row_word(mut key, hash)?
+    move key
+}
+
+priv fn stored_word_count(row: StoredTransaction) -> u64 fails { StoreError } {
+    let extra = match row.payload {
+        .Invoke(v) => {
+            // mp-transactions does not store the raw proof. Never drop one.
+            if !v.proof.is_empty() { fail .Unsupported }
+            if !eqf(v.sender_address, row.contract_address) { fail .WrongSender }
+            v.calldata.len() + v.account_deployment_data.len() + v.proof_facts.len() + v.tx.paymaster_data.len()
+        }
+        .DeployAccount(v) => v.constructor_calldata.len() + v.tx.paymaster_data.len()
+        .Declare(v) => {
+            if !eqf(v.sender_address, row.contract_address) { fail .WrongSender }
+            if v.converted_class.len() > RELAY_MAX_ITEM { fail .Limit }
+            v.account_deployment_data.len() + v.tx.paymaster_data.len()
+        }
+        .L1Handler(v) => {
+            if !row.signature.is_empty() { fail .Unsupported }
+            if !eqf(v.contract_address, row.contract_address) { fail .WrongSender }
+            v.calldata.len()
+        }
+    }
+    let n = extra + row.signature.len()
+    if n > STORE_MAX_WORDS { fail .Limit }
+    n
+}
+
+priv fn StoredTransaction.write(row: StoredTransaction, mut value: Vec<u8>) fails { StoreError } {
+    match row.payload {
+        .Invoke(v) => {
+            value.push_u16_le(0)
+            row_word(mut value, v.sender_address)?
+            row_words(mut value, v.calldata)?
+            row_words(mut value, row.signature)?
+            row_word(mut value, v.tx.nonce)?
+            row_resources(mut value, v.tx)?
+            row_words(mut value, v.account_deployment_data)?
+            row_modes(mut value, v.tx)
+            if v.proof_facts.is_empty() {
+                value.push_byte(0)
+            } else {
+                value.push_byte(1)
+                row_words(mut value, v.proof_facts)?
+            }
+            value.push_byte(0)
+        }
+        .DeployAccount(v) => {
+            value.push_u16_le(3)
+            row_words(mut value, row.signature)?
+            row_word(mut value, v.tx.nonce)?
+            row_word(mut value, v.contract_address_salt)?
+            row_words(mut value, v.constructor_calldata)?
+            row_word(mut value, v.class_hash)?
+            row_resources(mut value, v.tx)?
+            row_modes(mut value, v.tx)
+            value.push_byte(0)
+        }
+        .Declare(v) => {
+            value.push_u16_le(2)
+            row_word(mut value, v.sender_address)?
+            row_word(mut value, v.compiled_class_hash)?
+            row_words(mut value, row.signature)?
+            row_word(mut value, v.tx.nonce)?
+            row_word(mut value, v.class_hash)?
+            row_resources(mut value, v.tx)?
+            row_words(mut value, v.account_deployment_data)?
+            row_modes(mut value, v.tx)
+            value.push_byte(0)
+        }
+        .L1Handler(v) => {
+            value.push_byte(1)
+            row_word(mut value, v.version)?
+            row_varint(mut value, v.nonce)
+            row_word(mut value, v.contract_address)?
+            row_word(mut value, v.entry_point_selector)?
+            row_words(mut value, v.calldata)?
+            value.push_byte(1)
+            row_fee(mut value, v.paid_fee_on_l1)
+        }
+    }
+    row_word(mut value, row.contract_address)?
+    row_varint(mut value, row.arrived_at)
+    if row.payload is .Declare(v) && !v.converted_class.is_empty() {
+        value.push_byte(1)
+        value.push_bytes(v.converted_class)
+    } else {
+        value.push_byte(0)
+    }
+    row_word(mut value, row.hash)?
+    value.push_byte(if row.charge_fee { 1 } else { 0 })
+}
+
+// Serialize into the frame itself. Bytes and Vec share the same storage
+// on ownership transfer. The caller restores the original length on error.
+priv fn append_row(mut data: Vec<u8>, row: StoredTransaction) -> u64 fails { StoreError } {
+    row_word(mut data, row.hash)?
+    let start = data.len()
+    row.write(mut data)?
+    data.len() - start
+}
+
+/// Reuse key/value storage across transactions. Errors clear both buffers.
+pub fn StoredTransaction.encode_into(row: StoredTransaction, mut out: StoreRow) fails { StoreError } {
+    out.key.clear()
+    out.value.clear()
+    let n = stored_word_count(row)?
+    out.key.reserve_u8(33)
+    row_word(mut out.key, row.hash)?
+    out.value.reserve_u8(256 + 20 * n)
+    if (try row.write(mut out.value)) is .Err(reason) {
+        out.key.clear()
+        out.value.clear()
+        fail reason
+    }
+}
+
+pub fn StoredTransaction.encode(row: StoredTransaction) -> StoreRow fails { StoreError } {
+    let out = StoreRow.new()
+    row.encode_into(mut out)?
+    move out
+}

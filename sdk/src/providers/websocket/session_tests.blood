@@ -1,0 +1,415 @@
+namespace starknet
+
+priv fn ws_session_fixture(limits: SessionLimits) -> WebSocketSession fails { SessionError } {
+    let nonce: [u8; 16] = [116, 104, 101, 32, 115, 97, 109, 112, 108, 101, 32, 110, 111, 110, 99, 101]
+    WebSocketSession.new("server.example.com", "/ws", nonce, limits, 0)?
+}
+
+priv fn ws_flush_one(mut s: WebSocketSession, now: u64) fails { SessionError } {
+    let size = s.output().len()
+    s.written(size, now)?
+}
+
+priv fn ws_open_session(limits: SessionLimits)
+    -> WebSocketSession needs { std.sys.Random } fails { SessionError } {
+    let s = ws_session_fixture(limits)?
+    ws_flush_one(mut s, 0)?
+    let at = 0u64
+    assert s.receive(RPC_WS_SWITCH, mut at, 0)? is .Open
+    assert at == RPC_WS_SWITCH.len() && s.output().is_empty()
+    s
+}
+
+priv fn ws_push_server_frame(mut out: std.bytes.Bytes, opcode: u8, data: [u8]) {
+    out.push_byte(opcode)
+    if data.len() <= 125 {
+        out.push_byte(data.len().to_u8())
+    } else if data.len() <= 65535 {
+        out.push_byte(126)
+        out.push_u16_be(data.len().to_u16())
+    } else {
+        out.push_byte(127)
+        out.push_u64_be(data.len())
+    }
+    out.push_bytes(data)
+}
+
+priv fn ws_json(mut s: WebSocketSession, text: str, now: u64)
+    -> SessionEvent needs { std.sys.Random } fails { SessionError } {
+    let wire = std.bytes.Bytes.new()
+    ws_push_server_frame(mut wire, 0x81, text)
+    let at = 0u64
+    let event = s.receive(wire, mut at, now)?
+    assert at == wire.len()
+    event
+}
+
+// Independently inspect the outbound client mask and length.
+priv fn ws_unmask(data: [u8], opcode: u8) -> std.bytes.Bytes {
+    assert data.len() >= 6 && data[0] == opcode && data[1] & 128 == 128
+    let n = (data[1] & 127).to_u64()
+    let start = 2u64
+    if n == 126 {
+        n = std.bytes.load_u16_be(data, 2).to_u64()
+        start = 4
+    } else if n == 127 {
+        n = std.bytes.load_u64_be(data, 2)
+        start = 10
+    }
+    assert data.len() == start + 4 + n
+    let out = std.bytes.Bytes.with_capacity(n)
+    for i in 0..n { out.push_byte(data[start + 4 + i] ^ data[start + (i & 3)]) }
+    out
+}
+
+priv const WS_HEAD_NOTICE: str = r#"{"jsonrpc":"2.0","method":"starknet_subscriptionNewHeads","params":{"subscription_id":"head","result":{"block_hash":"0x17","block_number":77}}}"#
+priv const WS_TX_NOTICE: str = r#"{"jsonrpc":"2.0","method":"starknet_subscriptionTransactionStatus","params":{"subscription_id":"tx","result":{"transaction_hash":"0x9","status":{"finality_status":"RECEIVED"}}}}"#
+priv const WS_REORG_NOTICE: str = r#"{"jsonrpc":"2.0","method":"starknet_subscriptionReorg","params":{"subscription_id":"head","result":{"starting_block_hash":"0x17","starting_block_number":77,"ending_block_hash":"0x18","ending_block_number":78}}}"#
+priv const WS_HEAD_REPLY: str = r#"{"jsonrpc":"2.0","id":1,"result":"head"}"#
+
+priv fn ws_head_session(limits: SessionLimits) -> (WebSocketSession, SubscriptionHandle)
+    needs { std.sys.Random } fails { SessionError, RpcError } {
+    let s = ws_open_session(limits)?
+    let h = s.subscribe(Rpc.subscribe_new_heads(.None)?, 0)?
+    ws_flush_one(mut s, 0)?
+    assert ws_json(mut s, WS_HEAD_REPLY, 0)? is .Subscribed(stream) && stream == h
+    (move s, h)
+}
+
+test "session scopes handles and separates request IDs from opaque stream tokens" {
+    provide { std.sys.Random.Fixed } {
+        let s = ws_open_session(SessionLimits { subscriptions: 2, first_id: 41 })?
+        let heads = Rpc.subscribe_new_heads(.None)?
+        let h = s.subscribe(heads, 1)?
+        assert h.request_id() == 41 && s.status(h) == .Some(.Pending)
+        assert s.remote_id(h).is_none()
+        assert ws_unmask(s.output(), 0x81).to_str()? == heads.encode(41)?
+        assert (try s.subscribe(heads, 1)) is .Err(.Busy)
+        ws_flush_one(mut s, 2)?
+        let t = s.subscribe(Rpc.subscribe_transaction_status(felt(9))?, 2)?
+        assert t.request_id() == 42
+        ws_flush_one(mut s, 2)?
+        assert (try s.subscribe(heads, 3)) is .Err(.SubscriptionLimit)
+        let tx = ws_json(mut s, r#"{"id":42,"result":"tx","jsonrpc":"2.0"}"#, 4)?
+        assert tx is .Subscribed(stream) && stream == t
+        assert s.remote_id(t) is .Some(token) && token == "tx"
+        assert s.status(t) == .Some(.Active) && s.status(h) == .Some(.Pending)
+        let ack = ws_json(mut s, r#"{"jsonrpc":"2.0","id":41,"result":"h\u0065ad"}"#, 4)?
+        assert ack is .Subscribed(stream) && stream == h
+        assert s.remote_id(h) is .Some(token) && token == "head"
+        let evt = ws_json(mut s, WS_TX_NOTICE, 5)?
+        assert evt is .Notification(stream, n) && stream == t && n.status()?.0 == felt(9)
+        let head = ws_json(mut s, WS_HEAD_NOTICE, 6)?
+        assert head is .Notification(stream, n) && stream == h && n.head()?.block_number == 77
+        let reorg = ws_json(mut s, WS_REORG_NOTICE, 7)?
+        assert reorg is .Notification(stream, n) && stream == h && n.reorg()?.ending.block_number == 78
+        let other = WebSocketSession.fresh("node", "/", SessionLimits { first_id: 41 }, 0)?
+        let response = RPC_WS_SWITCH.replace("s3pPLMBiTxaQ9kYGzzhZRbK+xOo=", other.socket.accept)
+        ws_flush_one(mut other, 1)?
+        let at = 0u64
+        assert other.receive(response, mut at, 1)? is .Open
+        let second = other.subscribe(heads, 2)?
+        assert second.request_id() == h.request_id() && second != h
+        assert other.status(h).is_none() && other.remote_id(h).is_none()
+        assert (try other.cancel(h, 2)) is .Err(.UnknownHandle)
+        assert other.status(second) == .Some(.Pending)
+    }
+}
+
+test "session cancellation retracts unsent work and completes partially sent requests in order" {
+    provide { std.sys.Random.Fixed } {
+        let s = ws_open_session(SessionLimits { subscriptions: 1 })?
+        let req = Rpc.subscribe_new_heads(.None)?
+        let removed = s.subscribe(req, 0)?
+        assert s.cancel(removed, 0)? == .Complete
+        assert s.output().is_empty() && s.len() == 0 && s.status(removed).is_none()
+        let h = s.subscribe(req, 1)?
+        assert h.request_id() == 2
+        let size = s.output().len()
+        s.written(1, 2)?
+        assert s.cancel(h, 2)? == .Waiting && s.cancel(h, 2)? == .Waiting
+        assert s.status(h) == .Some(.Cancelling)
+        assert s.output().len() == size - 1
+        ws_flush_one(mut s, 2)?
+        assert ws_json(mut s, r#"{"jsonrpc":"2.0","id":2,"result":"head"}"#, 3)? is .Output
+        assert ws_unmask(s.output(), 0x81).to_str()? == r#"{"jsonrpc":"2.0","id":3,"method":"starknet_unsubscribe","params":{"subscription_id":"head"}}"#
+        assert s.status(h) == .Some(.Cancelling) && s.cancel(h, 3)? == .Waiting
+        ws_flush_one(mut s, 4)?
+        let notice = ws_json(mut s, WS_HEAD_NOTICE, 5)?
+        assert notice is .Notification(stream, _) && stream == h
+        let ack = ws_json(mut s, r#"{"jsonrpc":"2.0","id":3,"result":true}"#, 6)?
+        assert ack is .Cancelled(stream) && stream == h
+        assert s.len() == 0 && s.status(h).is_none() && s.remote_id(h).is_none()
+        let next = s.subscribe(req, 7)?
+        assert next.request_id() == 4
+        ws_flush_one(mut s, 7)?
+        let again = ws_json(mut s, r#"{"jsonrpc":"2.0","id":4,"result":"head"}"#, 8)?
+        assert again is .Subscribed(stream) && stream == next
+    }
+}
+
+test "session keeps other subscriptions alive on remote errors and allows cancelled request retries" {
+    provide { std.sys.Random.Fixed } {
+        let (s, h) = ws_head_session(SessionLimits { subscriptions: 2 })?
+        let req = Rpc.subscribe_new_heads(.None)?
+        let bad = s.subscribe(req, 1)?
+        ws_flush_one(mut s, 1)?
+        let failed = ws_json(mut s, r#"{"id":2,"jsonrpc":"2.0","error":{"code":-32602,"message":"bad","data":{"a":1}}}"#, 1)?
+        assert failed is .Rejected(stream, fault) && stream == bad && fault.code == -32602 && fault.data == .Some("{\"a\":1}")
+        assert s.len() == 1 && s.status(bad).is_none()
+        assert s.cancel(h, 2)? == .Waiting
+        ws_flush_one(mut s, 2)?
+        let rejected = ws_json(mut s, r#"{"jsonrpc":"2.0","id":3,"result":false}"#, 3)?
+        assert rejected is .CancelRejected(stream, .None) && stream == h
+        assert s.status(h) == .Some(.Active)
+        assert s.cancel(h, 4)? == .Waiting
+        ws_flush_one(mut s, 4)?
+        let denied = ws_json(mut s, r#"{"jsonrpc":"2.0","id":4,"error":{"code":66,"message":"no"}}"#, 4)?
+        assert denied is .CancelRejected(stream, .Some(fault)) && stream == h && fault.id == 4 && fault.code == 66
+        assert s.status(h) == .Some(.Active)
+        assert ws_json(mut s, WS_HEAD_NOTICE, 5)? is .Notification(_, _)
+        assert s.cancel(h, 6)? == .Waiting
+        ws_flush_one(mut s, 7)?
+        assert ws_json(mut s, r#"{"jsonrpc":"2.0","id":5,"result":true}"#, 7)? is .Cancelled(_)
+        assert s.state() == .Open && s.len() == 0
+    }
+}
+
+
+test "session rejects malformed replies, duplicate IDs, duplicate tokens and replies before write completion" {
+    provide { std.sys.Random.Fixed } {
+        let req = Rpc.subscribe_new_heads(.None)?
+        let malformed: Vec<str> = [
+            r#"{"jsonrpc":"2.0","id":1,"result":"a","i\u0064":1}"#,
+            r#"{"jsonrpc":"2.0","id":1,"result":"a","error":null}"#,
+            r#"{"jsonrpc":"2.0","id":1,"result":7}"#,
+            r#"{"jsonrpc":"2.0","id":1,"result":""}"#,
+            r#"{"jsonrpc":"2.0","id":1,"error":{"code":-1}}"#,
+            r#"{"jsonrpc":"2.0","id":"1","result":"a"}"#,
+            r#"{"jsonrpc":"2.0","id":-1,"result":"a"}"#,
+            r#"{"jsonrpc":"2.0","id":1,"method":"x","result":"a"}"#,
+            r#"{"jsonrpc":"2.0","id":1,"result":"a"}{}"#,
+            "[]", "{}", "null"
+        ]
+        for bad in malformed {
+            let s = ws_open_session(SessionLimits {})?
+            let h = s.subscribe(req, 1)?
+            ws_flush_one(mut s, 1)?
+            assert (try ws_json(mut s, bad, 1)) is .Err(.Rpc(_))
+            assert s.state() == .Failed && s.status(h).is_none() && s.output().is_empty()
+        }
+        let early = ws_open_session(SessionLimits {})?
+        let _ = early.subscribe(req, 1)?
+        early.written(1, 1)?
+        assert (try ws_json(mut early, WS_HEAD_REPLY, 2)) is .Err(.Rpc(.UnexpectedId(1)))
+        assert early.state() == .Failed && early.output().is_empty()
+        let (repeat, _) = ws_head_session(SessionLimits {})?
+        assert (try ws_json(mut repeat, WS_HEAD_REPLY, 2)) is .Err(.Rpc(.UnexpectedId(1)))
+        let (duplicate, _) = ws_head_session(SessionLimits {})?
+        let _ = duplicate.subscribe(req, 1)?
+        ws_flush_one(mut duplicate, 1)?
+        let same = r#"{"jsonrpc":"2.0","id":2,"result":"he\u0061d"}"#
+        assert (try ws_json(mut duplicate, same, 2)) is .Err(.DuplicateSubscription)
+        let (invalid, handle) = ws_head_session(SessionLimits {})?
+        let _ = invalid.cancel(handle, 1)?
+        ws_flush_one(mut invalid, 1)?
+        let bad = r#"{"jsonrpc":"2.0","id":2,"result":"true"}"#
+        assert (try ws_json(mut invalid, bad, 2)) is .Err(.Rpc(.InvalidResult))
+        assert invalid.state() == .Failed
+    }
+}
+
+test "session refuses unknown subscriptions and cross-stream transaction status or kind mismatches" {
+    provide { std.sys.Random.Fixed } {
+        let (unknown, _) = ws_head_session(SessionLimits {})?
+        assert (try ws_json(mut unknown, WS_TX_NOTICE, 2)) is .Err(.UnknownSubscription)
+        let (wrong, _) = ws_head_session(SessionLimits {})?
+        let mismatch = WS_TX_NOTICE.replace("\"tx\"", "\"head\"")
+        assert (try ws_json(mut wrong, mismatch, 2)) is .Err(.MismatchedNotification)
+        let s = ws_open_session(SessionLimits {})?
+        let req = Rpc.subscribe_transaction_status(felt(8))?
+        let _ = s.subscribe(req, 1)?
+        ws_flush_one(mut s, 2)?
+        let ack = r#"{"jsonrpc":"2.0","id":1,"result":"tx"}"#
+        let stream = req.decode(1, ack)?
+        assert !stream.matches(RpcNotification.decode(WS_TX_NOTICE)?)
+        assert (try stream.receive(WS_TX_NOTICE)) is .Err(.InvalidEnvelope)
+        assert ws_json(mut s, ack, 3)? is .Subscribed(_)
+        assert (try ws_json(mut s, WS_TX_NOTICE, 4)) is .Err(.MismatchedNotification)
+        let (after, h) = ws_head_session(SessionLimits {})?
+        let _ = after.cancel(h, 0)?
+        ws_flush_one(mut after, 0)?
+        assert ws_json(mut after, r#"{"jsonrpc":"2.0","id":2,"result":true}"#, 0)? is .Cancelled(_)
+        assert (try ws_json(mut after, WS_HEAD_NOTICE, 0)) is .Err(.UnknownSubscription)
+    }
+}
+
+test "session limits frames, subscription slots and unsigned request IDs without wraparound" {
+    provide { std.sys.Random.Fixed } {
+        assert (try ws_session_fixture(SessionLimits { subscriptions: 0 })) is .Err(.InvalidLimits)
+        assert (try ws_session_fixture(SessionLimits { subscriptions: 4097 })) is .Err(.InvalidLimits)
+        assert (try ws_session_fixture(SessionLimits { timeout_ms: 0 })) is .Err(.InvalidLimits)
+        assert (try ws_session_fixture(SessionLimits { heartbeat_ms: 86400001 })) is .Err(.InvalidLimits)
+        let req = Rpc.subscribe_new_heads(.None)?
+        let small = ws_open_session(SessionLimits { socket: WebSocketLimits { message_bytes: 4 } })?
+        assert (try small.subscribe(req, 0)) is .Err(.Wire(.Limit))
+        assert small.output().is_empty() && small.len() == 0 && small.state() == .Open
+        let at = 0u64
+        assert (try small.receive([0x81, 5], mut at, 0)) is .Err(.Wire(.Limit))
+        assert small.state() == .Failed
+        let binary = ws_open_session(SessionLimits {})?
+        at = 0
+        assert (try binary.receive([0x82, 0], mut at, 0)) is .Err(.Binary)
+        assert binary.state() == .Failed
+        let final = ws_open_session(SessionLimits { first_id: std.u64.MAX })?
+        let h = final.subscribe(req, 0)?
+        assert h.request_id() == std.u64.MAX
+        ws_flush_one(mut final, 1)?
+        let ack = r#"{"jsonrpc":"2.0","id":18446744073709551615,"result":"head"}"#
+        assert ws_json(mut final, ack, 2)? is .Subscribed(_)
+        assert (try final.subscribe(req, 2)) is .Err(.IdExhausted)
+        assert (try final.cancel(h, 2)) is .Err(.IdExhausted)
+        assert final.status(h) == .Some(.Active) && final.output().is_empty()
+        final.close(WebSocketClose {}, 3)?
+        assert final.len() == 0
+        let near_max = ws_open_session(SessionLimits { heartbeat_ms: 0 })?
+        let _ = near_max.subscribe(req, std.u64.MAX - 1)?
+        assert near_max.deadline() == .Some(std.u64.MAX)
+        assert (try near_max.tick(std.u64.MAX)) is .Err(.Timeout(.Write))
+    }
+}
+
+
+// Routing takes ownership of the existing message. Receiving a whole
+// unfragmented frame adds one message buffer.
+@budget(max_heap_allocs: 0)
+priv fn ws_route_ready(mut s: WebSocketSession, move text: str)
+    -> SessionEvent needs { std.sys.Random } fails { SessionError } {
+    ws_dispatch(mut s, move text)?
+}
+
+@budget(max_heap_allocs: 1)
+priv fn ws_receive_ready(mut s: WebSocketSession, input: [u8], mut at: u64)
+    -> SessionEvent needs { std.sys.Random } fails { SessionError } {
+    s.receive(input, mut at, 0)?
+}
+
+test "session routes a warmed owned short-token notification without copying its payload" {
+    provide { std.sys.Random.Fixed } {
+        let (s, h) = ws_head_session(SessionLimits {})?
+        let text = WS_HEAD_NOTICE.clone()
+        let step = ws_route_ready(mut s, move text)?
+        assert step is .Notification(stream, n) && stream == h && n.head()?.block_number == 77
+    }
+}
+
+test "session collects one complete message in the frame buffer" {
+    provide { std.sys.Random.Fixed } {
+        let (s, h) = ws_head_session(SessionLimits {})?
+        let wire = std.bytes.Bytes.new()
+        ws_push_server_frame(mut wire, 0x81, WS_HEAD_NOTICE)
+        let at = 0u64
+        let received = ws_receive_ready(mut s, wire, mut at)?
+        assert at == wire.len()
+        assert received is .Notification(stream, n) && stream == h && n.head()?.block_number == 77
+        let large = ""
+        for _ in 0..4096 { large.push("0123456789abcdef0123456789abcdef") }
+        let text2 = WS_HEAD_NOTICE.replace("{\"block_hash\":", "{\"data\":\"$large\",\"block_hash\":")
+        let packet = std.bytes.Bytes.new()
+        ws_push_server_frame(mut packet, 0x81, text2)
+        at = 0
+        let big = ws_receive_ready(mut s, packet, mut at)?
+        let direct = ws_route_ready(mut s, move text2)?
+        assert direct is .Notification(_, n) && n.json().len() > 131072
+        assert at == packet.len()
+        assert big is .Notification(_, n) && n.json().len() > 131072 && n.head()?.block_number == 77
+    }
+}
+
+
+test "deferred cancellations reserve an ID until the subscription succeeds or fails" {
+    provide { std.sys.Random.Fixed } {
+        let req = Rpc.subscribe_new_heads(.None)?
+        let limits = SessionLimits { first_id: std.u64.MAX - 1 }
+        let ack = r#"{"jsonrpc":"2.0","id":18446744073709551614,"result":"head"}"#
+        let s = ws_open_session(limits)?
+        let h = s.subscribe(req, 0)?
+        ws_flush_one(mut s, 0)?
+        assert s.cancel(h, 0)? == .Waiting
+        assert (try s.subscribe(req, 0)) is .Err(.IdExhausted)
+        assert ws_json(mut s, ack, 0)? is .Output
+        ws_flush_one(mut s, 0)?
+        let confirmed = r#"{"jsonrpc":"2.0","id":18446744073709551615,"result":true}"#
+        assert ws_json(mut s, confirmed, 0)? is .Cancelled(_)
+        assert s.len() == 0
+        let rejected = ws_open_session(limits)?
+        let x = rejected.subscribe(req, 0)?
+        ws_flush_one(mut rejected, 0)?
+        let _ = rejected.cancel(x, 0)?
+        let fault = r#"{"jsonrpc":"2.0","id":18446744073709551614,"error":{"code":-1,"message":"no"}}"#
+        assert ws_json(mut rejected, fault, 0)? is .Rejected(_, _)
+        let last = rejected.subscribe(req, 0)?
+        ws_flush_one(mut rejected, 0)?
+        assert last.request_id() == std.u64.MAX
+        assert (try rejected.cancel(last, 0)) is .Err(.IdExhausted)
+        assert rejected.status(last) == .Some(.Pending)
+    }
+}
+
+test "session recycles a full set of streams with reordered acknowledgements and notifications" {
+    provide { std.sys.Random.Fixed } {
+        let n = 257u64
+        let req = Rpc.subscribe_new_heads(.None)?
+        let s = ws_open_session(SessionLimits { subscriptions: n, first_id: 0 })?
+        for round in 0u64..3 {
+            let base = round * n * 2
+            let handles: Vec<SubscriptionHandle> = []
+            for i in 0..n {
+                let h = s.subscribe(req, round)?
+                assert h.request_id() == base + i
+                handles.push(h)
+                ws_flush_one(mut s, round)?
+            }
+            assert s.len() == n
+            assert (try s.subscribe(req, round)) is .Err(.SubscriptionLimit)
+            for i in 0..n {
+                let slot = (i * 97 + 3) % n
+                let id = base + slot
+                let msg = "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":\"stream-$slot\"}"
+                let event = ws_json(mut s, msg, round)?
+                assert event is .Subscribed(h) && h == handles[slot]
+            }
+            for i in 0..n {
+                let slot = n - 1 - i
+                let message = WS_HEAD_NOTICE.replace("\"head\"", "\"stream-$slot\"")
+                let event = ws_json(mut s, message, round)?
+                assert event is .Notification(h, notice) && h == handles[slot] && notice.kind == .NewHeads
+                assert s.cancel(handles[i], round)? == .Waiting
+                ws_flush_one(mut s, round)?
+            }
+            for i in 0..n {
+                let slot = (i * 29 + 11) % n
+                let id = base + n + slot
+                let msg = "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":true}"
+                let event = ws_json(mut s, msg, round)?
+                assert event is .Cancelled(h) && h == handles[slot]
+            }
+            assert s.len() == 0 && s.pending.is_empty() && s.routes.is_empty()
+        }
+    }
+}
+
+
+test "session routes a new transaction receipt to its typed reader" {
+    provide { std.sys.Random.Fixed } {
+        let s = ws_open_session(SessionLimits {})?
+        let request = Rpc.subscribe_new_transaction_receipts(TransactionSubscription {})?
+        let h = s.subscribe(request, 0)?
+        ws_flush_one(mut s, 0)?
+        assert ws_json(mut s, r#"{"jsonrpc":"2.0","id":1,"result":"r"}"#, 1)? is .Subscribed(_)
+        let receipt = r#"{"type":"INVOKE","transaction_hash":"0x7","actual_fee":{"amount":"0x4","unit":"FRI"},"finality_status":"ACCEPTED_ON_L2","execution_status":"SUCCEEDED","execution_resources":{"l1_gas":1,"l1_data_gas":2,"l2_gas":3},"block_number":12,"block_hash":"0xa","events":[],"messages_sent":[]}"#
+        let message = "{\"jsonrpc\":\"2.0\",\"method\":\"starknet_subscriptionNewTransactionReceipts\",\"params\":{\"subscription_id\":\"r\",\"result\":$receipt}}"
+        let event = ws_json(mut s, message, 2)?
+        assert event is .Notification(stream, n) && stream == h && n.receipt()?.transaction_hash == felt(7)
+    }
+}

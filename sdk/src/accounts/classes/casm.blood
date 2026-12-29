@@ -1,0 +1,178 @@
+namespace starknet
+
+/// Select the algorithm for the network and protocol revision explicitly.
+@derive(Copy, Eq, Show)
+pub enum ClassHashAlgorithm { Poseidon, Blake2s }
+
+pub struct CompiledEntryPoint {
+    pub selector: Felt
+    pub offset: u64
+    pub builtins: Vec<str> = []
+}
+
+pub struct CompiledEntryPoints {
+    pub external: Vec<CompiledEntryPoint> = []
+    pub l1_handler: Vec<CompiledEntryPoint> = []
+    pub constructor: Vec<CompiledEntryPoint> = []
+}
+
+pub enum BytecodeSegment { Leaf(u64), Branch(Vec<BytecodeSegment>) }
+
+/// Hash-relevant fields of a CASM compiler artifact. Hints and compiler
+/// metadata are intentionally excluded from the compiled class hash.
+pub struct CompiledClass {
+    pub bytecode: Vec<Felt>
+    pub bytecode_segment_lengths: Option<BytecodeSegment> = .None
+    pub entry_points_by_type: CompiledEntryPoints
+}
+
+// Big-endian ASCII "COMPILED_CLASS_V1".
+priv const CASM_PREFIX: Felt = Felt { a: 0x434c4153535f5631, b: 0x4f4d50494c45445f, c: 0x43 }
+
+priv struct ClassDigest {
+    algorithm: ClassHashAlgorithm
+    poseidon: PoseidonHasher
+    blake: Blake2Hasher
+}
+
+priv fn ClassDigest.new(algorithm: ClassHashAlgorithm) -> ClassDigest {
+    ClassDigest { algorithm, poseidon: PoseidonHasher.new(), blake: Blake2Hasher.new() }
+}
+
+priv fn ClassDigest.update(mut d: ClassDigest, x: Felt) {
+    if d.algorithm == .Poseidon { d.poseidon.update(x) } else { d.blake.update(x) }
+}
+
+priv fn ClassDigest.finish(d: ClassDigest) -> Felt {
+    if d.algorithm == .Poseidon { d.poseidon.finish() } else { d.blake.finish() }
+}
+
+priv fn ClassHashAlgorithm.words(a: ClassHashAlgorithm, data: [Felt]) -> Felt {
+    if a == .Poseidon { poseidon_hash_many(data) } else { blake2s_hash_many(data) }
+}
+
+priv fn casm_entry_hash(a: ClassHashAlgorithm, entries: [CompiledEntryPoint]) -> Felt fails { AccountError } {
+    let hash = ClassDigest.new(a)
+    for entry in entries {
+        if !canonical(entry.selector) { fail .InvalidFelt }
+        hash.update(entry.selector)
+        hash.update(felt(entry.offset))
+        let names = ClassDigest.new(a)
+        for name in entry.builtins {
+            let .Ok(word) = try short_string(name) else { fail .InvalidClass }
+            names.update(word)
+        }
+        hash.update(names.finish())
+    }
+    hash.finish()
+}
+
+// Consume consecutive ranges from a single immutable bytecode slice.
+// Each internal node commits to (child length, child hash) pairs, plus 1.
+priv fn segment_hash(a: ClassHashAlgorithm, segment: BytecodeSegment,
+                     code: [Felt], depth: u64) -> (Felt, u64) fails { AccountError } {
+    if depth > 128 { fail .InvalidClass }
+    match segment {
+        .Leaf(length) => {
+            if length > code.len() { fail .InvalidClass }
+            (a.words(code[..length]), length)
+        },
+        .Branch(children) => {
+            let hash = ClassDigest.new(a)
+            let used = 0u64
+            for child in children {
+                let (child_hash, length) = segment_hash(a, child, code[used..], depth + 1)?
+                hash.update(felt(length))
+                hash.update(child_hash)
+                used += length
+            }
+            (addf(hash.finish(), felt(1)), used)
+        },
+    }
+}
+
+pub fn CompiledClass.class_hash(c: CompiledClass, algorithm: ClassHashAlgorithm) -> Felt fails { AccountError } {
+    if !valid_words(c.bytecode) { fail .InvalidFelt }
+    let bytecode_hash = if c.bytecode_segment_lengths is .Some(segment) {
+        let (digest, length) = segment_hash(algorithm, segment, c.bytecode, 0)?
+        if length != c.bytecode.len() { fail .InvalidClass }
+        digest
+    } else {
+        algorithm.words(c.bytecode)
+    }
+    algorithm.words([
+        CASM_PREFIX,
+        casm_entry_hash(algorithm, c.entry_points_by_type.external)?,
+        casm_entry_hash(algorithm, c.entry_points_by_type.l1_handler)?,
+        casm_entry_hash(algorithm, c.entry_points_by_type.constructor)?,
+        bytecode_hash,
+    ])
+}
+
+priv fn read_segments(item: std.json.Cursor, depth: u64) -> BytecodeSegment fails { AccountError, std.json.Bad } {
+    if depth > 128 { fail .InvalidClass }
+    if item.kind()? == .Number { return .Leaf(item.as_u64()?) }
+    let iter = item
+    let children: Vec<BytecodeSegment> = []
+    while iter.next_elem()? is .Some(child) { children.push(read_segments(child, depth + 1)?) }
+    .Branch(move children)
+}
+
+priv fn read_compiled_entries(array: std.json.Cursor) -> Vec<CompiledEntryPoint>
+    fails { AccountError, CodecError, std.json.Bad } {
+    let iter = array
+    let entries: Vec<CompiledEntryPoint> = []
+    while iter.next_elem()? is .Some(item) {
+        if !class_keys(item, ["selector", "offset", "builtins"])? { fail .InvalidClass }
+        let id = parse_felt(item.field("selector")?.as_str()?)?
+        let offset = item.field("offset")?.as_u64()?
+        let list = item.field("builtins")?
+        let names: Vec<str> = []
+        while list.next_elem()? is .Some(name) { names.push(name.as_str()?) }
+        entries.push(CompiledEntryPoint { selector: id, offset, builtins: move names })
+    }
+    entries
+}
+
+priv fn read_compiled(text: str) -> CompiledClass fails { AccountError, CodecError, std.json.Bad } {
+    let input = std.json.Cursor.new(text)
+    let .Some(root) = input.next_doc()? else { fail .InvalidClass }
+    if !input.at_end() { fail .InvalidClass }
+    let fields = root
+    let seen = 0u64
+    let code: Vec<Felt> = []
+    let segments: Option<BytecodeSegment> = .None
+    let entries = CompiledEntryPoints {}
+    while fields.next_field()? is .Some(field) {
+        let key = field.key_str()?
+        if key == "bytecode" {
+            if (seen & 1) != 0 { fail .InvalidClass }
+            seen |= 1
+            let words = field.value
+            while words.next_elem()? is .Some(word) { code.push(parse_felt(word.as_str()?)?) }
+        } else if key == "bytecode_segment_lengths" {
+            if (seen & 2) != 0 { fail .InvalidClass }
+            seen |= 2
+            if field.value.kind()? != .Null { segments = .Some(read_segments(field.value, 0)?) }
+        } else if key == "entry_points_by_type" {
+            if (seen & 4) != 0 { fail .InvalidClass }
+            seen |= 4
+            let ep = field.value
+            if !class_keys(ep, ["EXTERNAL", "L1_HANDLER", "CONSTRUCTOR"])? { fail .InvalidClass }
+            entries.external = read_compiled_entries(ep.field("EXTERNAL")?)?
+            entries.l1_handler = read_compiled_entries(ep.field("L1_HANDLER")?)?
+            entries.constructor = read_compiled_entries(ep.field("CONSTRUCTOR")?)?
+        }
+    }
+    if (seen & 5) != 5 { fail .InvalidClass }
+    CompiledClass {
+        bytecode: move code, bytecode_segment_lengths: move segments,
+        entry_points_by_type: move entries,
+    }
+}
+
+pub fn CompiledClass.from_json(text: str) -> CompiledClass fails { AccountError } {
+    let parsed: Option<CompiledClass> = try read_compiled(text)
+    let .Some(c) = parsed else { fail .InvalidClass }
+    move c
+}

@@ -1,0 +1,131 @@
+// Run with blood bench -k acctinterop. The one-shot and prefix-reuse
+// workloads vary the same nonce on every iteration and return the same
+// checksum for the same number of iterations.
+namespace acctinterop
+
+priv fn transfer() -> starknet.InvokeV3 {
+    let id = starknet.selector("transfer") ?? starknet.felt(0)
+    assert !starknet.iszero(id)
+    let t = common()
+    t.paymaster_data.clear()
+    t.nonce_data_availability_mode = .L1
+    starknet.InvokeV3 {
+        tx: move t, sender_address: starknet.felt(0x1234),
+        calldata: [
+            starknet.felt(1), starknet.felt(0x400), id, starknet.felt(3),
+            starknet.felt(0x200), starknet.felt(7), starknet.felt(0),
+        ],
+    }
+}
+
+pub fn bench_invoke(mut b: std.perf.Bencher) -> u64 {
+    let t = transfer()
+    let chain = starknet.felt(0x534e5f4d41494e)
+    let sum = 0u64
+    let nonce = 0u64
+    while b.step() {
+        t.tx.nonce = starknet.felt(nonce.black_box())
+        let .Ok(hash) = try t.hash(chain, false) else { return 0 }
+        sum = sum.wrapping_add(hash.a)
+        nonce += 1
+    }
+    sum
+}
+
+pub fn bench_invoke_template(mut b: std.perf.Bencher) -> u64 {
+    let t = transfer()
+    let chain = starknet.felt(0x534e5f4d41494e)
+    let .Ok(template) = try t.template(chain, false) else { return 0 }
+    let sum = 0u64
+    let nonce = 0u64
+    while b.step() {
+        let .Ok(hash) = try template.hash(starknet.felt(nonce.black_box()), t.calldata) else { return 0 }
+        sum = sum.wrapping_add(hash.a)
+        nonce += 1
+    }
+    sum
+}
+
+pub fn bench_pedersen(mut b: std.perf.Bencher) -> u64 {
+    let x = starknet.starknet_keccak("ERC20_balances")
+    let y = starknet.starknet_keccak("address")
+    let sum = 0u64
+    while b.step() {
+        y = starknet.pedersen(x, y)
+        sum = sum.wrapping_add(y.a)
+    }
+    sum
+}
+
+pub fn bench_pedersen_table(mut b: std.perf.Bencher) -> u64 {
+    let table = starknet.PedersenTable.new()
+    let x = starknet.starknet_keccak("ERC20_balances")
+    let y = starknet.starknet_keccak("address")
+    let sum = 0u64
+    while b.step() {
+        y = table.hash(x, y)
+        sum = sum.wrapping_add(y.a)
+    }
+    sum
+}
+
+pub fn bench_stark_verify(mut b: std.perf.Bencher) -> u64 {
+    let .Ok(public_key) = try starknet.parse_felt("0x01ef15c18599971b7beced415a40f0c7deacfd9b0d1819e03d723d8bc943cfca") else { return 0 }
+    let .Ok(key) = try starknet.StarkVerifyingKey.from_x(public_key) else { return 0 }
+    let .Ok(r) = try starknet.parse_felt("0x0411494b501a98abd8262b0da1351e17899a0c4ef23dd2f96fec5ba847310b20") else { return 0 }
+    let .Ok(s) = try starknet.parse_felt("0x0405c3191ab3883ef2b763af35bc5f5d15b3b4e99461d70e84c654a351a7c81b") else { return 0 }
+    let sig = starknet.StarkSignature { r, s }
+    let count = 0u64
+    while b.step() {
+        let .Ok(valid) = try key.verify(starknet.felt(2u64.black_box()), sig) else { return 0 }
+        assert valid
+        count += 1
+    }
+    count
+}
+
+pub fn bench_invoke_series(mut b: std.perf.Bencher) -> u64 {
+    let t = transfer()
+    let chain = starknet.felt(0x534e5f4d41494e)
+    let .Ok(series) = try t.series(chain, false) else { return 0 }
+    let sum = 0u64
+    let nonce = 0u64
+    while b.step() {
+        let .Ok(hash) = try series.hash(starknet.felt(nonce.black_box())) else { return 0 }
+        sum = sum.wrapping_add(hash.a)
+        nonce += 1
+    }
+    sum
+}
+
+priv fn storage_inputs() -> [starknet.Felt; 64] {
+    let keys = [starknet.felt(0); 64]
+    for i in 0u64..64 { keys[i] = starknet.negf(starknet.felt(i + 1)) }
+    keys
+}
+
+pub fn bench_storage_64(mut b: std.perf.Bencher) -> u64 {
+    let table = starknet.PedersenTable.new()
+    let inputs = storage_inputs()
+    let sum = 0u64
+    while b.step() {
+        for x in inputs {
+            let .Ok(slot) = try table.storage_address("balanceOf", [x]) else { return 0 }
+            sum = sum.wrapping_add(slot.a)
+        }
+    }
+    sum
+}
+
+pub fn bench_storage_64_batch(mut b: std.perf.Bencher) -> u64 {
+    let table = starknet.PedersenTable.new()
+    let inputs = storage_inputs()
+    let out = [starknet.felt(0); 64]
+    let sum = 0u64
+    while b.step() {
+        let result = try table.storage_addresses_into("balanceOf", inputs, mut out)
+        assert result.is_ok()
+        for slot in out { sum = sum.wrapping_add(slot.a) }
+    }
+    sum
+}

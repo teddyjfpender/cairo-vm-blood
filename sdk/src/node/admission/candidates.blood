@@ -1,0 +1,231 @@
+// A slot keeps its original size. The high bit tags an exclusive consumer
+// token. Otherwise one low bit per concurrent proposal protects the payload.
+// The other high bit defers a TTL removal until the last proposal releases it.
+namespace starknet
+
+pub const MAX_CANDIDATES: u64 = 62
+priv const EXCLUSIVE: u64 = 0x8000000000000000
+priv const EXPIRED: u64 = 0x4000000000000000
+
+priv fn held(slot: PoolSlot) -> bool {
+    slot.reservation != 0 && slot.reservation != EXPIRED
+}
+
+priv fn next_token(mut pool: AdmissionPool) -> u64 fails { AdmissionError } {
+    if pool.sequence >= EXCLUSIVE - 1 { fail .Reserved }
+    pool.sequence += 1
+    pool.sequence
+}
+
+priv struct CandidateOwner {
+    token: u64 = 0
+    height: u64 = 0
+    slots: Vec<u64> = []
+}
+
+priv struct CandidateIndex {
+    owners: Vec<CandidateOwner> = []
+    through: Option<u64> = .None
+    frontier: std.BinaryHeap<HeadCandidate> = std.BinaryHeap.new<HeadCandidate>()
+    runs: Vec<u64> = []
+}
+
+/// A handle to one ordered offer list. Return it to the originating writer
+/// even when confirmation invalidates the offers during speculative execution.
+pub linear struct CandidateLease {
+    priv pool_id: u64
+    priv token: u64
+    priv lane: u64
+    priv height: u64
+    priv size: u64
+}
+
+pub fn CandidateLease.pool_id(lease: CandidateLease) -> u64 { lease.pool_id }
+
+/// Candidate height when the lease was opened.
+pub fn CandidateLease.height(lease: CandidateLease) -> u64 { lease.height }
+
+/// Number of offer positions at selection time, including any since invalidated.
+pub fn CandidateLease.len(lease: CandidateLease) -> u64 { lease.size }
+
+priv fn active(pool: AdmissionPool, lease: CandidateLease) -> bool {
+    if pool.limits.pool_id != lease.pool_id || lease.lane >= pool.candidates.owners.len() { return false }
+    let owner = pool.candidates.owners[lease.lane]
+    owner.token == lease.token && owner.height == lease.height && owner.slots.len() == lease.size
+}
+
+// The frontier visits only the needed heads. A subsequent round fits in the
+// preceding round's scratch space. The relative order never changes, even
+// when the transaction at a later nonce has a higher tip.
+priv fn choose(mut pool: AdmissionPool, lane: u64, budget: u64, per_account: u64) {
+    let limit = std.num.min(pool.len(), budget)
+    if limit == 0 || pool.ready.entries.is_empty() { return }
+    let mask = 1u64 << lane
+    let owner = std.mem.replace(mut pool.candidates.owners[lane], CandidateOwner {})
+    let frontier = std.mem.replace(mut pool.candidates.frontier, std.BinaryHeap.new<HeadCandidate>())
+    let runs: Vec<u64> = std.mem.replace(mut pool.candidates.runs, [])
+    let heads = std.num.min(limit, pool.ready.entries.len())
+    owner.slots.reserve(heads)
+    let deeper = heads < limit && per_account > 1
+    if deeper { runs.reserve(heads) }
+    let index = 0u64
+    loop {
+        let account = pool.ready.entries[index].id
+        let slot = pool.accounts[account].head
+        owner.slots.push(slot)
+        pool.slots[slot].reservation |= mask
+        if deeper && !pool.accounts[account].pending.is_empty() { runs.push(slot) }
+        if owner.slots.len() == heads { break }
+        enqueue_children(pool, index, mut frontier)
+        let .Some(best) = frontier.pop() else { break }
+        index = best.index
+    }
+    frontier.clear()
+    let round = 1u64
+    while !runs.is_empty() && round < per_account && owner.slots.len() < limit {
+        let keep = 0u64
+        for i in 0u64..runs.len() {
+            let prev = runs[i]
+            let account = pool.slots[prev].owner
+            let nonce = addf(pool.slots[prev].tx.nonce, felt(1))
+            if iszero(nonce) { continue }
+            let .Some(slot) = pool.accounts[account].pending.get_cloned(nonce_key(nonce)) else { continue }
+            if pool.slots[slot].reservation >= EXPIRED { continue }
+            owner.slots.push(slot)
+            pool.slots[slot].reservation |= mask
+            if owner.slots.len() == limit { break }
+            runs[keep] = slot
+            keep += 1
+        }
+        runs.truncate(keep)
+        round += 1
+    }
+    runs.clear()
+    pool.candidates.owners[lane] = move owner
+    pool.candidates.frontier = move frontier
+    pool.candidates.runs = move runs
+}
+
+/// Open a candidate and borrow up to budget transactions in round-robin
+/// priority order. A per-account cap of zero means one. Separate candidates
+/// may borrow the same transaction. The caller owns the payloads throughout.
+pub fn AdmissionPool.reserve_candidate(mut pool: AdmissionPool, height: u64, budget: u64, per_account: u64)
+    -> CandidateLease fails { AdmissionError } {
+    if pool.candidates.through is .Some(h) && height <= h { fail .Stale }
+    let lane = 0u64
+    while lane < pool.candidates.owners.len() && pool.candidates.owners[lane].token != 0 { lane += 1 }
+    if lane >= MAX_CANDIDATES { fail .Full }
+    let token = next_token(mut pool)?
+    if lane == pool.candidates.owners.len() { pool.candidates.owners.push(CandidateOwner {}) }
+    pool.candidates.owners[lane].token = token
+    pool.candidates.owners[lane].height = height
+    choose(mut pool, lane, budget, per_account)
+    CandidateLease { pool_id: pool.limits.pool_id, token, lane, height, size: pool.candidates.owners[lane].slots.len() }
+}
+
+priv fn offered_slot(pool: AdmissionPool, lease: CandidateLease, i: u64) -> u64 {
+    if !active(pool, lease) || i >= lease.size { return NO_SLOT }
+    let slot = pool.candidates.owners[lease.lane].slots[i]
+    if slot == NO_SLOT { return NO_SLOT }
+    let flags = pool.slots[slot].reservation
+    if flags >= EXCLUSIVE || (flags & (1u64 << lease.lane)) == 0 { return NO_SLOT }
+    slot
+}
+
+/// Returns None if the position has been released, the row was settled or
+/// the lease has since been closed. The same slot may now hold another row.
+pub fn AdmissionPool.offer(pool: AdmissionPool, lease: CandidateLease, i: u64) -> Option<view Admission> {
+    let slot = offered_slot(pool, lease, i)
+    if slot == NO_SLOT { return .None }
+    .Some(pool.slots[slot].tx)
+}
+
+priv fn defer_expiry(mut pool: AdmissionPool, slot: u64) -> bool {
+    if !held(pool.slots[slot]) { return false }
+    heap_drop(mut pool.expiry, slot, .Expiry(pool.slots))
+    pool.slots[slot].reservation |= EXPIRED
+    let account = pool.slots[slot].owner
+    if pool.accounts[account].head == slot { refresh_ready(mut pool, account) }
+    true
+}
+
+priv fn unhold(mut pool: AdmissionPool, slot: u64, mask: u64) {
+    if slot == NO_SLOT { return }
+    let flags = pool.slots[slot].reservation
+    if flags >= EXCLUSIVE || flags & mask == 0 { return }
+    pool.slots[slot].reservation = flags ^ mask
+    if pool.slots[slot].reservation == EXPIRED {
+        let rank = std.u64.MAX - pool.slots[slot].tx.arrived_at
+        heap_put(mut pool.expiry, slot, rank, .Expiry(pool.slots))
+    }
+}
+
+/// Release a skipped offer early without shifting later positions.
+pub fn AdmissionPool.release_offer(mut pool: AdmissionPool, lease: CandidateLease, i: u64) -> bool {
+    let slot = offered_slot(pool, lease, i)
+    if slot == NO_SLOT { return false }
+    pool.candidates.owners[lease.lane].slots[i] = NO_SLOT
+    unhold(mut pool, slot, 1u64 << lease.lane)
+    true
+}
+
+priv fn close_lane(mut pool: AdmissionPool, lane: u64) {
+    let mask = 1u64 << lane
+    for i in 0u64..pool.candidates.owners[lane].slots.len() {
+        let slot = pool.candidates.owners[lane].slots[i]
+        unhold(mut pool, slot, mask)
+    }
+    pool.candidates.owners[lane].slots.clear()
+    pool.candidates.owners[lane].token = 0
+}
+
+/// Close this candidate only. The pool keeps scratch capacity for reuse.
+pub fn AdmissionPool.close_candidate(mut pool: AdmissionPool, move lease: CandidateLease) {
+    let live = active(pool, lease)
+    let CandidateLease { lane, .. } = lease
+    if live { close_lane(mut pool, lane) }
+}
+
+/// Retire all proposals at or below a confirmed height. The host applies
+/// confirmed removals and observed nonces separately in the same writer.
+pub fn AdmissionPool.confirm_height(mut pool: AdmissionPool, height: u64) -> u64 {
+    if pool.candidates.through is .Some(h) && height <= h { return 0 }
+    pool.candidates.through = .Some(height)
+    let closed = 0u64
+    for lane in 0u64..pool.candidates.owners.len() {
+        if pool.candidates.owners[lane].token != 0 && pool.candidates.owners[lane].height <= height {
+            close_lane(mut pool, lane)
+            closed += 1
+        }
+    }
+    closed
+}
+
+pub fn DurablePool.reserve_candidate(mut q: DurablePool, height: u64, budget: u64, per_account: u64)
+    -> CandidateLease fails { JournalError, AdmissionError } {
+    visible(q)?
+    q.state.pool.reserve_candidate(height, budget, per_account)?
+}
+
+pub fn DurablePool.offer(q: DurablePool, lease: CandidateLease, i: u64) -> Option<view StoredTransaction>
+    fails { JournalError } {
+    visible(q)?
+    let .Some(tx) = q.state.pool.offer(lease, i) else { return .None }
+    let .Some(row) = q.state.rows[tx.payload_id] else { fail .InvalidRow }
+    .Some(row)
+}
+
+pub fn DurablePool.release_offer(mut q: DurablePool, lease: CandidateLease, i: u64) -> bool {
+    q.state.pool.release_offer(lease, i)
+}
+
+pub fn DurablePool.close_candidate(mut q: DurablePool, move lease: CandidateLease) {
+    q.state.pool.close_candidate(move lease)
+}
+
+/// Reservations and the local height fence are ephemeral. Restore the
+/// observed height from canonical chain state on startup.
+pub fn DurablePool.confirm_height(mut q: DurablePool, height: u64) -> u64 fails { JournalError } {
+    visible(q)?
+    q.state.pool.confirm_height(height)
+}

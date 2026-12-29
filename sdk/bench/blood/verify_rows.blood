@@ -1,0 +1,97 @@
+// Independent construction of each supported mc-db mempool payload.
+// The class codec belongs to mc-db. Preserve its serialized bytes unchanged.
+namespace sdkbench
+
+priv fn row_fixture(kind: str, seed: u64, opaque: [u8]) -> starknet.StoredTransaction
+    fails { BenchError } {
+    let wide = starknet.Felt {
+        a: 0x191a1b1c1d1e1f20, b: 0x1112131415161718,
+        c: 0x090a0b0c0d0e0f10, d: 0x0102030405060708
+    }
+    let address = starknet.felt(0x1234)
+    let nonce = starknet.felt(seed)
+    let class_hash = starknet.felt(0x3456)
+    let signature: Vec<starknet.Felt> = []
+    if kind != "handler" && seed % 3 != 0 {
+        signature.push(wide)
+        signature.push(starknet.felt(seed ^ 0xab))
+    }
+    let n: u64 = match seed % 4 { 0 => 0, 1 => 3, 2 => 250, _ => 251 }
+    let words = Vec.with_capacity<starknet.Felt>(n)
+    for i in 0u64..n { words.push(if i % 7 == 0 { wide } else { starknet.felt(i) }) }
+    let price = if (seed & 1) == 0 { 0u64 } else { std.u64.MAX }
+    let tx = starknet.TxV3 {
+        nonce, tip: seed,
+        resource_bounds: starknet.ResourceBoundsMapping {
+            l1_gas: starknet.ResourceBounds {
+                max_amount: seed, max_price_per_unit: starknet.U128 { low: price, high: price }
+            },
+            l2_gas: starknet.ResourceBounds.new(256, 251),
+            l1_data_gas: starknet.ResourceBounds {
+                max_amount: std.u64.MAX, max_price_per_unit: starknet.U128 { low: 17, high: seed }
+            }
+        }
+    }
+    if (seed & 1) != 0 { tx.nonce_data_availability_mode = .L2 }
+    if (seed & 2) != 0 {
+        tx.fee_data_availability_mode = .L2
+        tx.paymaster_data = [starknet.felt(0), wide]
+    }
+    let account: Vec<starknet.Felt> = []
+    if (seed & 4) != 0 { account = [starknet.felt(43), nonce] }
+    let payload: starknet.StoredPayload = match kind {
+        "invoke" => {
+            let facts: Vec<starknet.Felt> = []
+            if (seed & 1) != 0 { facts = [starknet.felt(5), nonce] }
+            .Invoke(starknet.InvokeV3 {
+                sender_address: address, tx: move tx, calldata: move words,
+                account_deployment_data: move account, proof_facts: move facts
+            })
+        }
+        "deploy" => .DeployAccount(starknet.DeployAccountV3 {
+            tx: move tx, class_hash, contract_address_salt: starknet.felt(0x4567),
+            constructor_calldata: move words
+        })
+        "declare" | "declare-class" => {
+            let has_class = !opaque.is_empty()
+            if has_class != (kind == "declare-class") { fail BenchError.Mismatch }
+            let bytes: Vec<u8> = []
+            bytes.push_bytes(opaque)
+            .Declare(starknet.StoredDeclare {
+                sender_address: address, tx: move tx, compiled_class_hash: wide, class_hash,
+                account_deployment_data: move account, converted_class: move bytes
+            })
+        }
+        "handler" => .L1Handler(starknet.StoredHandler {
+            version: starknet.felt(0), nonce: seed, contract_address: address,
+            entry_point_selector: starknet.felt(0x6789), calldata: move words,
+            paid_fee_on_l1: starknet.U128 { low: seed, high: if (seed & 1) == 0 { 0 } else { seed } }
+        })
+        _ => { fail BenchError.Arguments }
+    }
+    starknet.StoredTransaction {
+        hash: if (seed & 1) == 0 { nonce } else { wide },
+        contract_address: address, arrived_at: seed ^ 1, charge_fee: (seed & 4) != 0,
+        signature: move signature, payload: move payload
+    }
+}
+
+priv fn verify_row(kind: str, seed: u64) needs { std.sys.Stdio }
+    fails { BenchError, starknet.StoreError, std.sys.IoError } {
+    let input = std.sys.Stdio.read_all_bytes(65536)?
+    let bytes = input.view_of()
+    if bytes.is_empty() { fail BenchError.Arguments }
+    let split = bytes[0].to_u64() + 1
+    if split >= bytes.len() { fail BenchError.Arguments }
+    let row = starknet.decode_store_row(bytes[..split], bytes[split..])?
+    if kind == "recode" {
+        output_row(row.encode()?)?
+        return
+    }
+    let opaque: Vec<u8> = []
+    if row.payload is .Declare(decl) { opaque.push_bytes(decl.converted_class) }
+    let expected = row_fixture(kind, seed, opaque)?.encode()?
+    let encoded = row.encode()?
+    if expected.key != encoded.key || expected.value != encoded.value { fail BenchError.Mismatch }
+    output_row(encoded)?
+}

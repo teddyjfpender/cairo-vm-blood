@@ -1,0 +1,76 @@
+// Publish a bounded stream of live rows by atomically replacing the journal.
+// Both file locks stay held through the rename and the directory barrier.
+namespace starknet
+
+pub fn DurablePool.journal_bytes(q: DurablePool) -> u64 { q.log.size() }
+
+priv fn snapshot_rows(state: PoolRows, mut next: Journal, budget: u64)
+    needs { std.sys.Fs } fails { JournalError, std.sys.IoError } {
+    let batch = JournalBatch.new()
+    let count = 0u64
+    for entry in state.rows {
+        let .Some(row) = entry else { continue }
+        let .Some(id) = state.pool.by_hash.get_cloned(row.hash) else { fail JournalError.InvalidRow }
+        let owner = state.pool.slots[id].owner
+        let nonce = state.pool.accounts[owner].nonce
+        if batch.len() > 0 && (batch.bytes() >= budget || batch.len() == JOURNAL_MAX_CHANGES) {
+            let _ = next.append(mut batch, .Buffered)?
+            batch.clear()
+        }
+        match try batch.put(row, nonce) {
+            .Ok(_) => {}
+            .Err(.Limit) => {
+                if batch.len() == 0 { fail JournalError.Limit }
+                let _ = next.append(mut batch, .Buffered)?
+                batch.clear()
+                batch.put(row, nonce)?
+            }
+            .Err(e) => { fail e }
+        }
+        count += 1
+    }
+    if batch.len() != 0 { let _ = next.append(mut batch, .Buffered)? }
+    if count != state.pool.len() { fail JournalError.InvalidRow }
+}
+
+priv fn make_checkpoint(q: DurablePool, tmp: str, budget: u64) -> Journal
+    needs { std.sys.Fs } fails { JournalError, std.sys.IoError } {
+    let file = std.path.OsPath.from_str(tmp)
+    let fd = std.sys.Fs.open_mode_os(file, .ReadWriteCreateNew, 0o600)?
+    errdefer { let _ = try std.sys.Fs.remove(tmp) }
+    let next = Journal { fd: move fd, size: FILE_HEADER, sequence: q.log.sequence() }
+    errdefer next.close_quiet()
+    std.sys.Fs.lock(next.fd, .ExclusiveNonBlocking)?
+    snapshot_rows(q.state, mut next, budget)?
+    next.snapshot_end = next.size()
+    let header = journal_header(q.network, q.log.sequence(), next.snapshot_end)
+    if std.sys.Fs.write_at(next.fd, 0, header)? != FILE_HEADER { fail JournalError.WriteFailed }
+    next.flush(.Stable)?
+    move next
+}
+
+priv fn publish_checkpoint(mut q: DurablePool, budget: u64)
+    needs { std.sys.Fs } fails { JournalError, std.sys.IoError } {
+    visible(q)?
+    let (pid, seed) = std.sys.Fs.temp_seed(q.path)
+    let tmp = "$(q.path).$pid.$seed.tmp"
+    let next = make_checkpoint(q, tmp, budget)?
+    defer next.close_quiet()
+    {
+        errdefer { let _ = try std.sys.Fs.remove(tmp) }
+        let _ = journal_identity(q.log.fd, q.path)?
+        q.failed = true
+        std.sys.Fs.rename(tmp, q.path)?
+    }
+    std.mem.swap(mut q.log, mut next)
+    sync_journal_dir(q.path)?
+    q.failed = false
+}
+
+/// Replace committed history with a checkpoint of the live transactions.
+/// Call between commits in a private directory with space for both files.
+/// Frame numbers continue from the old high water mark. An ambiguous
+/// rename or directory sync error requires reopening before further use.
+pub fn DurablePool.compact(mut q: DurablePool) needs { std.sys.Fs } fails { JournalError, std.sys.IoError } {
+    publish_checkpoint(mut q, 1048576)?
+}

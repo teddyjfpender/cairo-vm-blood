@@ -1,0 +1,247 @@
+// Cairo events use two independent word streams. Struct fields consume keys
+// and data in declaration order. A flat variant delegates its first selector
+// to its child enum. A nested variant consumes its own selector first.
+namespace bindgen
+
+@derive(Copy, Eq)
+priv enum EventKind { Key, Data, Nested, Flat }
+
+priv struct EventField {
+    wire: str
+    name: str
+    target: str
+    kind: EventKind
+}
+
+priv struct EventDef {
+    name: str
+    variants: bool
+    fields: Vec<EventField> = []
+}
+
+priv fn event_field_kind(tag: str) -> EventKind fails { Error } {
+    match tag {
+        "key" => .Key
+        "data" => .Data
+        "nested" => .Nested
+        "flat" => .Flat
+        _ => { fail .InvalidAbi("event field kind must be key, data, nested or flat") }
+    }
+}
+
+priv fn parse_event(mut schema: Schema, item: std.json.Cursor) fails { Error, std.json.Bad } {
+    // Legacy ABIs with an inputs array have no event layout metadata.
+    if item.get_field("kind")?.is_none() && item.get_field("inputs")?.is_some() { return }
+    if schema.events.len() >= MAX_TYPES { fail Error.Limit("512 event declarations") }
+    let name = required_text(item, "name")?
+    check_type(name)?
+    for part in name.split("::") { ident(part)? }
+    if schema.event_ids.contains(name) { fail Error.Duplicate(std.json.encode(name)) }
+    let kind = required_text(item, "kind")?
+    if kind != "enum" && kind != "struct" { fail Error.InvalidAbi("event $name must be an enum or struct") }
+    let variants = kind == "enum"
+    let key = if variants { "variants" } else { "members" }
+    let fields = required(item, key)?
+    if fields.kind()? != .Array { fail Error.InvalidAbi("expected event $key array") }
+    let def = EventDef { name: name.clone(), variants }
+    let used = std.BTreeMap.new<str, u64>()
+    while fields.next_elem()? is .Some(member) {
+        if def.fields.len() >= MAX_FIELDS { fail Error.Limit("64 event fields per list") }
+        check_object(member)?
+        let wire = required_text(member, "name")?
+        ident(wire)?
+        let target = required_text(member, "type")?
+        check_type(target)?
+        let label = if variants { pascal(wire)? } else { snake(wire) }
+        unique(mut used, label)?
+        let field_kind = event_field_kind(required_text(member, "kind")?)?
+        def.fields.push(EventField {
+            wire: move wire, name: move label, target: move target, kind: field_kind
+        })
+    }
+    schema.event_ids.insert(move name, schema.events.len())
+    schema.events.push(move def)
+}
+
+// One event graph, with each reachable declaration lowered exactly once.
+// Standard key/data fields use normal Cairo readers. Event payloads instead
+// point to another node whose type is already present in the shared table.
+@derive(Copy)
+priv struct EventMember { kind: EventKind, child: u64 }
+@derive(Copy)
+priv struct EventCase { selector: u64, member: u64 }
+priv struct EventNode {
+    type_id: u64 = 0
+    fields: Vec<EventMember> = []
+    cases: Vec<EventCase> = []
+}
+priv struct EventKey { wire: str, label: str }
+@derive(Copy)
+priv enum EventState { New, Active, Empty, Done(u64) }
+priv struct Events {
+    root: Option<u64> = .None
+    names: std.BTreeMap<str, u64>
+    keys: Vec<EventKey> = []
+    nodes: Vec<EventNode> = []
+    states: Vec<EventState>
+    cases: u64 = 0
+}
+
+priv fn event_key(mut plan: Events, wire: str) -> u64 fails { Error } {
+    let label = std.text.ascii_upper_str(snake(wire))
+    if plan.names.get_cloned(label) is .Some(id) {
+        if plan.keys[id].wire != wire { fail .Duplicate("event key $label") }
+        return id
+    }
+    let id = plan.keys.len()
+    if id >= 512 { fail .Limit("512 event selectors") }
+    plan.names.insert(label.clone(), id)
+    plan.keys.push(EventKey { wire: wire.clone(), label: move label })
+    id
+}
+
+priv fn event_case(mut plan: Events, mut node: EventNode, selector: u64) fails { Error } {
+    if plan.cases >= 4096 { fail .Limit("4096 event dispatch cases") }
+    for existing in node.cases {
+        if existing.selector == selector {
+            fail .Duplicate("event selector ${plan.keys[selector].wire} in the same enum")
+        }
+    }
+    plan.cases += 1
+    node.cases.push(EventCase { selector, member: node.fields.len() })
+}
+
+priv fn event_target(schema: Schema, field: EventField) -> u64 fails { Error } {
+    let .Some(id) = schema.event_ids.get_cloned(field.target) else {
+        fail .InvalidAbi("event ${field.wire} references missing event ${field.target}")
+    }
+    if field.kind == .Flat && !schema.events[id].variants {
+        fail .InvalidAbi("flat event ${field.wire} must reference an event enum")
+    }
+    id
+}
+
+// Prefer the nominal Cairo payload name over a long chain of enum variant
+// names. A component's Event enum takes its module name. Keep the qualified
+// variant path as a fallback for two components declaring the same leaf.
+priv fn payload_name(table: Table, name: str, move fallback: str) -> str fails { Error } {
+    let module = ""
+    let leaf = ""
+    for part in name.split("::") {
+        module = move leaf
+        leaf = part.clone()
+    }
+    if leaf == "Event" && !module.is_empty() { leaf = move module }
+    let suffix = pascal(leaf)?
+    if suffix != table.owner && suffix.starts_with(table.owner) {
+        suffix = suffix.strip_prefix(table.owner) ?? ""
+    }
+    if suffix != "Event" && suffix.ends_with("Event") { suffix = suffix.strip_suffix("Event") ?? "" }
+    let ty = "${table.owner}Event$suffix"
+    if table.symbols.contains(ty) { move fallback } else { move ty }
+}
+
+priv fn event_node(schema: Schema, mut table: Table, mut plan: Events, index: u64,
+                   depth: u64, move ty: str) -> Option<u64> fails { Error } {
+    if depth > 16 { fail .Limit("event depth 16") }
+    let def = schema.events[index]
+    match plan.states[index] {
+        .New => {}
+        .Active => { fail .RecursiveType(def.name.clone()) }
+        .Empty => { return .None }
+        .Done(id) => { return .Some(id) }
+    }
+    plan.states[index] = .Active
+    if def.variants && def.fields.is_empty() {
+        plan.states[index] = .Empty
+        return .None
+    }
+    if depth > 1 { ty = payload_name(table, def.name, move ty)? }
+    if ty.len() > 256 { fail .Limit("generated event type name over 256 bytes") }
+    unique(mut table.symbols, ty)?
+    let record = Type {
+        kind: if def.variants { Kind.Choice } else { Kind.Record },
+        ty: move ty, words: if def.variants { 1 } else { 0 },
+    }
+    let node = EventNode {}
+    for field in def.fields {
+        let hint = "${record.ty}${pascal(field.wire)?}"
+        let child = 0u64
+        let type_id = 0u64
+        if field.kind == .Key || field.kind == .Data {
+            type_id = resolve(schema, mut table, field.target, depth + 1, hint)?
+            table.types[type_id].read = true
+        } else {
+            let target = event_target(schema, field)?
+            let result = event_node(schema, mut table, mut plan, target, depth + 1, move hint)?
+            let .Some(id) = result else {
+                // Neither nested nor flat variants can carry a value of
+                // an empty component enum. It contributes no decodable keys.
+                if def.variants { continue }
+                fail .InvalidAbi("empty event payload ${field.target}")
+            }
+            child = id
+            type_id = plan.nodes[child].type_id
+        }
+        if def.variants {
+            if field.kind == .Flat {
+                for i in 0u64..plan.nodes[child].cases.len() {
+                    let selector = plan.nodes[child].cases[i].selector
+                    event_case(mut plan, mut node, selector)?
+                }
+            } else {
+                let selector = event_key(mut plan, field.wire)?
+                event_case(mut plan, mut node, selector)?
+            }
+        }
+        append_member(table, mut record, field.name, type_id)
+        node.fields.push(EventMember { kind: field.kind, child })
+    }
+    if def.variants && node.fields.is_empty() {
+        plan.states[index] = .Empty
+        return .None
+    }
+    node.type_id = push_type(mut table, move record)?
+    let id = plan.nodes.len()
+    plan.nodes.push(move node)
+    plan.states[index] = .Done(id)
+    .Some(id)
+}
+
+priv fn event_plan(schema: Schema, mut table: Table, endpoints: [Method]) -> Events fails { Error } {
+    let n = schema.events.len()
+    let plan = Events { names: std.BTreeMap.new<str, u64>(), states: Vec.filled<EventState>(n, .New) }
+    if n != 0 {
+        let referenced = Vec.filled<bool>(n, false)
+        for def in schema.events {
+            for field in def.fields {
+                if field.kind == .Nested || field.kind == .Flat {
+                    referenced[event_target(schema, field)?] = true
+                }
+            }
+        }
+        let root: Option<u64> = .None
+        for i in 0u64..n {
+            if !referenced[i] {
+                if root.is_some() { fail .InvalidAbi("expected one root event declaration") }
+                root = .Some(i)
+            }
+        }
+        let .Some(index) = root else { fail .RecursiveType("event graph has no root") }
+        let ty = "${table.owner}Event"
+        let id = event_node(schema, mut table, mut plan, index, 1, move ty)?
+        plan.root = id
+        for state in plan.states {
+            if state is .New { fail .RecursiveType("unreachable event cycle") }
+        }
+    }
+    if plan.root.is_some() {
+        for method in endpoints {
+            match method.name {
+                "decode_event" | "match_event" | "event_filter" | "event" => { fail .Duplicate(method.name.clone()) }
+                _ => {}
+            }
+        }
+    } else if endpoints.is_empty() { fail .NoEntrypoints }
+    move plan
+}

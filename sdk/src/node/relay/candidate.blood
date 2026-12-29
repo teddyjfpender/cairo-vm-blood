@@ -1,0 +1,146 @@
+// Strict, non-query V3 ingress. The relay carries a concrete submission
+// argument, so the outer tag supplies the transaction type if JSON omits it.
+// Hashing never constitutes signature, proof, state or class validation.
+namespace starknet
+
+pub struct RelayCandidate {
+    priv row: StoredTransaction
+    priv sierra: Option<FlattenedSierraClass>
+}
+
+pub fn RelayCandidate.row(candidate: RelayCandidate) -> view StoredTransaction { candidate.row }
+
+pub fn RelayCandidate.sierra(candidate: RelayCandidate) -> Option<view FlattenedSierraClass> {
+    if candidate.sierra is .Some(value) { return .Some(value) }
+    .None
+}
+
+/// Consume a locally checked candidate. For Declare the host supplies
+/// its serialized ConvertedClass after compilation and validation.
+pub fn RelayCandidate.into_row(move candidate: RelayCandidate, move converted: Vec<u8>)
+    -> StoredTransaction fails { StoreError } {
+    let RelayCandidate { row, .. } = candidate
+    if converted.len() > RELAY_MAX_ITEM { fail .Limit }
+    let StoredTransaction { hash, contract_address, arrived_at, charge_fee, signature, payload } = row
+    let stored: StoredPayload = match move payload {
+        .Declare(v) => {
+            if converted.is_empty() { fail .Unsupported }
+            v.converted_class = move converted
+            .Declare(move v)
+        }
+        other => {
+            if !converted.is_empty() { fail .Unsupported }
+            move other
+        }
+    }
+    StoredTransaction { hash, contract_address, arrived_at, charge_fee, signature: move signature, payload: move stored }
+}
+
+priv fn relay_fields(c: std.json.Cursor, kind: RelayTxKind) fails { std.json.Bad, RpcError } {
+    let it = c
+    while it.next_field()? is .Some(field) {
+        let key = field.key_str()?
+        let valid = match key {
+            "type" => {
+                let value = field.value.as_str()?
+                match kind {
+                    .Invoke => value == "INVOKE"
+                    .Declare => value == "DECLARE"
+                    .DeployAccount => value == "DEPLOY_ACCOUNT"
+                }
+            }
+            "version" => field.value.as_str()? == "0x3"
+            "signature" | "nonce" | "tip" | "paymaster_data" |
+            "nonce_data_availability_mode" | "fee_data_availability_mode" => true
+            "proof" | "proof_facts" => {
+                let list = field.value
+                kind == .Invoke && (list.kind()? == .Null ||
+                    (list.kind()? == .Array && list.next_elem()?.is_none()))
+            }
+            "resource_bounds" => {
+                let bounds = field.value
+                if !class_keys(bounds, ["l1_gas", "l2_gas", "l1_data_gas"])? { fail RpcError.InvalidResult }
+                for name in ["l1_gas", "l2_gas", "l1_data_gas"] {
+                    if !class_keys(bounds.field(name)?, ["max_amount", "max_price_per_unit"])? {
+                        fail RpcError.InvalidResult
+                    }
+                }
+                true
+            }
+            "sender_address" | "account_deployment_data" => kind != .DeployAccount
+            "calldata" => kind == .Invoke
+            "class_hash" | "contract_address_salt" | "constructor_calldata" => kind == .DeployAccount
+            "compiled_class_hash" | "contract_class" => kind == .Declare
+            _ => false
+        }
+        if !valid { fail RpcError.InvalidArgument(move key) }
+    }
+    let _ = c.field("version")?
+}
+
+/// Compute the network-specific ID once. Nonempty proof and proof_facts
+/// submissions are refused on this path. Do node validation before staging any result.
+pub fn RpcDecoder.candidate(mut decoder: RpcDecoder, item: RelayItemView, chain: Felt, arrived_at: u64)
+    -> RelayCandidate fails { AccountError, RpcError } {
+    rpc_validate_json(mut decoder.keys, item.payload, RELAY_MAX_ITEM)?
+    let c = std.json.Cursor.new(item.payload)
+    relay_fields(c, item.kind) catch { std.json.Bad { .. } => fail RpcError.InvalidResult, _ => ? }
+    let budget = RPC_MAX_ITEMS
+    let (tx, resources) = rpc_tx_common(c, mut budget)?
+    if resources != .All { fail RpcError.InvalidResult }
+    let signature = rpc_felts(rpc_get(c, "signature")?, mut budget)?
+    let sierra: Option<FlattenedSierraClass> = .None
+    let address = felt(0)
+    let hash = felt(0)
+    let payload: StoredPayload = match item.kind {
+        .Invoke => {
+            address = rpc_tx_address(c, "sender_address")?
+            let v = InvokeV3 {
+                tx: move tx, sender_address: address,
+                account_deployment_data: rpc_felts(rpc_get(c, "account_deployment_data")?, mut budget)?,
+                calldata: rpc_felts(rpc_get(c, "calldata")?, mut budget)?
+            }
+            hash = v.hash(chain, false)?
+            .Invoke(move v)
+        }
+        .DeployAccount => {
+            let v = DeployAccountV3 {
+                tx: move tx, class_hash: rpc_tx_felt(c, "class_hash")?,
+                contract_address_salt: rpc_tx_felt(c, "contract_address_salt")?,
+                constructor_calldata: rpc_felts(rpc_get(c, "constructor_calldata")?, mut budget)?
+            }
+            address = v.address()?
+            hash = deploy_hash(v, address, chain, false)?
+            .DeployAccount(move v)
+        }
+        .Declare => {
+            address = rpc_tx_address(c, "sender_address")?
+            let raw = rpc_get(c, "contract_class")?
+            let parsed: Option<FlattenedSierraClass> = try sierra_from_cursor(raw, .Port)
+            let .Some(contract_class) = parsed else { fail AccountError.InvalidClass }
+            let v = DeclareV3 {
+                tx: move tx, sender_address: address,
+                account_deployment_data: rpc_felts(rpc_get(c, "account_deployment_data")?, mut budget)?,
+                compiled_class_hash: rpc_tx_felt(c, "compiled_class_hash")?,
+                contract_class: move contract_class
+            }
+            let (id, class_hash) = declaration_hashes(v, chain, false)?
+            hash = id
+            let DeclareV3 { tx, sender_address, contract_class, compiled_class_hash, account_deployment_data } = v
+            sierra = .Some(move contract_class)
+            .Declare(StoredDeclare {
+                tx: move tx, sender_address, class_hash, compiled_class_hash,
+                account_deployment_data: move account_deployment_data
+            })
+        }
+    }
+    let row = StoredTransaction {
+        hash, contract_address: address, arrived_at, signature: move signature, payload: move payload
+    }
+    RelayCandidate { row: move row, sierra: move sierra }
+}
+
+pub fn ValidationJob.candidate(job: ValidationJob, mut decoder: RpcDecoder, chain: Felt, arrived_at: u64)
+    -> RelayCandidate fails { AccountError, RpcError } {
+    decoder.candidate(RelayItemView { kind: job.item.kind, payload: job.item.payload }, chain, arrived_at)?
+}

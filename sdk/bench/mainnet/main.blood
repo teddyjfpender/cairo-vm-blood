@@ -1,0 +1,157 @@
+// Offline consistency check for the pinned 0.14.4 mainnet capture.
+// No execution or admission. Only the temporary journal is written.
+namespace archivecheck
+
+@derive(Copy, Show)
+priv enum Mismatch { Input, Header, Pair, Status, Hash, Events, Relay, Storage }
+
+priv struct Run {
+    network: starknet.RelayNetwork
+    decoder: starknet.RpcDecoder = starknet.RpcDecoder.new()
+    frame: Vec<u8> = []
+    json: str = ""
+    pending: starknet.JournalBatch = starknet.JournalBatch.new()
+    expected: Vec<starknet.StoreRow> = []
+}
+
+priv fn relay_and_store(mut run: Run, tx: starknet.Transaction, at: u64)
+    fails { Mismatch, starknet.StoreError, starknet.AccountError, starknet.RpcError,
+        starknet.JournalError, starknet.RelayError } {
+    std.text.clear(mut run.json)
+    let kind: starknet.RelayTxKind = match tx.content {
+        .InvokeV3 { tx: v, resources: .All } => {
+            v.append_broadcast_json(tx.signature, false, mut run.json)?
+            .Invoke
+        }
+        .DeployAccountV3 { tx: v, resources: .All } => {
+            v.append_broadcast_json(tx.signature, false, mut run.json)?
+            .DeployAccount
+        }
+        _ => { fail Mismatch.Pair }
+    }
+    let body = starknet.RelayItemView { kind, payload: run.json }
+    run.network.encode_items(.Response, [body], mut run.frame)?
+    let iter = run.network.inspect(.Response, run.frame)?.items()?
+    let .Some(item) = iter.next() else { fail Mismatch.Relay }
+    let candidate = run.decoder.candidate(item, starknet.MAINNET, at)?
+    let row = candidate.into_row([])?
+    if row.hash != tx.transaction_hash || row.signature != tx.signature || iter.next().is_some() {
+        fail Mismatch.Relay
+    }
+    run.pending.put(row, row.admission(0).nonce)?
+    run.expected.push(row.encode()?)
+}
+
+priv fn words(mut line: str, values: [starknet.Felt]) {
+    line.push(" ${values.len()}")
+    for v in values {
+        line.push(" ")
+        starknet.push_hex(mut line, v)
+    }
+}
+
+priv fn block(mut run: Run, all: starknet.RpcResult, ids: starknet.RpcResult,
+              traces: starknet.RpcResult, state: starknet.RpcResult)
+    needs { std.sys.Stdio }
+    fails { Mismatch, std.json.Bad, std.sys.IoError, starknet.AccountError, starknet.RpcError,
+        starknet.JournalError, starknet.StoreError, starknet.RelayError } {
+    let h = all.block_header()?
+    let roots = state.state_roots()?
+    let .Some(hash) = h.block_hash else { fail Mismatch.Header }
+    let .Some(root) = h.new_root else { fail Mismatch.Header }
+    let .Some(old) = roots.old_root else { fail Mismatch.Header }
+    let .Some(parent) = h.parent_hash else { fail Mismatch.Header }
+    let hashes = ids.transaction_hashes()?
+    if h.starknet_version != "0.14.4" || ids.block_header()?.block_hash != h.block_hash ||
+        h.block_hash != roots.block_hash || h.new_root != roots.new_root ||
+        h.transaction_count != .Some(hashes.len()) { fail Mismatch.Header }
+    let rows = all.transactions()?
+    let list = traces.traces()?
+    let events = 0u64
+    std.sys.Stdio.write_out("H ${h.block_number} ${starknet.hex(hash)} ${starknet.hex(parent)} ${starknet.hex(root)} ${starknet.hex(old)}\n")?
+    for id in hashes {
+        let .Some(pair) = rows.next_elem()? else { fail Mismatch.Pair }
+        let .Some(raw) = list.next_elem()? else { fail Mismatch.Pair }
+        let (tx, receipt) = starknet.Transaction.from_pair(pair)?
+        let trace = starknet.TransactionTrace.from_cursor(raw)?
+        if trace.kind != receipt.kind || trace.transaction_hash != .Some(id) ||
+            tx.transaction_hash != id || tx.content.hash(starknet.MAINNET, false)? != id {
+            fail Mismatch.Hash
+        }
+        let reason = trace.revert_reason()?
+        if trace.execution_resources != receipt.execution_resources || reason != receipt.status.reason {
+            fail Mismatch.Status
+        }
+        let reverted = reason.is_some()
+        let status: starknet.ExecutionStatus = if reverted { .Reverted } else { .Succeeded }
+        if receipt.status.execution != .Some(status) { fail Mismatch.Status }
+        relay_and_store(mut run, tx, h.timestamp * 1000)?
+        let n = receipt.events.len()
+        events += n
+        let flag = if reverted { "REVERTED" } else { "SUCCEEDED" }
+        let amount = starknet.hex(receipt.actual_fee.amount)
+        let gas = receipt.execution_resources
+        let line = "T ${starknet.hex(id)} $flag $n $amount ${gas.l1_gas} ${gas.l1_data_gas} ${gas.l2_gas}"
+        words(mut line, tx.signature)
+        for event in receipt.events {
+            line.push("\nE ")
+            starknet.push_hex(mut line, event.from_address)
+            words(mut line, event.keys)
+            words(mut line, event.data)
+        }
+        line.push("\n")
+        std.sys.Stdio.write_out(line)?
+    }
+    if rows.next_elem()?.is_some() || list.next_elem()?.is_some() { fail Mismatch.Pair }
+    if h.event_count != .Some(events) { fail Mismatch.Events }
+}
+
+priv fn recover(run: Run, path: str) needs { std.sys.Fs, std.sys.Stdio }
+    fails { Mismatch, std.sys.IoError, starknet.JournalError, starknet.StoreError } {
+    let writer = starknet.Journal.open(path, run.network)?
+    defer writer.close_quiet()
+    let group = starknet.JournalBatch.new()
+    let i = 0u64
+    while writer.replay(mut group, .Strict)? {
+        let r = group.reader()
+        while r.next()? is .Some(change) {
+            let .Put(nonce, row) = change else { fail Mismatch.Storage }
+            if i >= run.expected.len() || nonce != row.admission(0).nonce { fail Mismatch.Storage }
+            let pair = row.encode()?
+            if pair.key != run.expected[i].key || pair.value != run.expected[i].value { fail Mismatch.Storage }
+            i += 1
+        }
+    }
+    if i != run.expected.len() { fail Mismatch.Storage }
+    std.sys.Stdio.write_out("R $i\n")?
+}
+
+pub fn main() needs { std.sys.Stdio, std.sys.Fs, std.sys.Env }
+    fails { Mismatch, std.sys.IoError, std.json.Bad, starknet.AccountError, starknet.RpcError,
+        starknet.JournalError, starknet.StoreError, starknet.RelayError } {
+    let data = std.sys.Stdio.read_all_bytes(67108864)?
+    let .Ok(text) = try data.into_str() else { fail Mismatch.Input }
+    let lines = std.text.lines_views(text)
+    if lines.is_empty() || lines.len() % 4 != 0 { fail Mismatch.Input }
+    let run = Run {
+        network: starknet.RelayNetwork { genesis: [1u8; 48], chain: starknet.felt_bytes(starknet.MAINNET) }
+    }
+    let dir = std.test.TempDir.with_prefix("starknet-archive-")?
+    defer dir.close_quiet()
+    let path = dir.join("journal")?
+    {
+        let log = starknet.Journal.open(path, run.network)?
+        defer log.close_quiet()
+        for i in 0u64..lines.len()/4 {
+            let a = starknet.Rpc.get_block_with_receipts(.Latest, .Standard)?.decode(1, lines[4*i])?
+            let b = starknet.Rpc.get_block_with_tx_hashes(.Latest)?.decode(2, lines[4*i+1])?
+            let c = starknet.Rpc.trace_block_transactions(.Latest, .Standard)?.decode(3, lines[4*i+2])?
+            let d = starknet.Rpc.get_state_update(.Latest)?.decode(4, lines[4*i+3])?
+            run.pending.clear()
+            block(mut run, a, b, c, d)?
+            if run.pending.len() != 0 { let _ = log.append(mut run.pending, .Buffered)? }
+        }
+        log.flush(.Stable)?
+    }
+    recover(run, path)?
+}

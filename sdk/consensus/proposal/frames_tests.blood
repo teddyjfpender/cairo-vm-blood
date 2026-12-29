@@ -1,0 +1,272 @@
+// Named acceptance fixtures from Perseverance candidate-value at baafacf8.
+namespace proposal
+
+priv fn price(n: u64) -> starknet.U128 { starknet.U128 { low: n } }
+
+priv fn test_inputs() -> CandidateInputs {
+    CandidateInputs {
+        chain_id: f(0x534e5f534550), genesis_block_hash: f(10), execution_profile: [0x5au8; 48],
+        height: 1, parent_block_hash: f(10), timestamp: 1700000001, sequencer_address: f(0x123),
+        gas_prices: GasPrices {
+            eth_l1_gas_price: price(1), strk_l1_gas_price: price(2),
+            eth_l1_data_gas_price: price(3), strk_l1_data_gas_price: price(4),
+            eth_l2_gas_price: price(5), strk_l2_gas_price: price(6)
+        },
+        l1_quote: L1Quote {
+            l1_gas_price: price(7), l1_data_gas_price: price(8),
+            strk_per_eth_value: price(9), strk_per_eth_decimals: 18
+        },
+        l1_da_mode: .Calldata, protocol_version: [0u8, 14, 1, 0]
+    }
+}
+
+priv fn test_inputs_h10() -> CandidateInputs {
+    let x = test_inputs()
+    x.height = 10
+    x.parent_block_hash = f(0x99)
+    x.block_hash_n_minus_10 = .Some(BlockHashEntry { number: 0, hash: f(10) })
+    x.l1_da_mode = .Blob
+    move x
+}
+
+priv fn test_inputs_max() -> CandidateInputs {
+    let p = starknet.Felt { a: 0, d: 0x0800000000000011 }
+    let m = starknet.U128 { low: std.u64.MAX, high: std.u64.MAX }
+    CandidateInputs {
+        chain_id: p, genesis_block_hash: p, execution_profile: [255u8; 48],
+        height: std.u64.MAX, parent_block_hash: p, timestamp: std.u64.MAX, sequencer_address: p,
+        gas_prices: GasPrices {
+            eth_l1_gas_price: m, strk_l1_gas_price: m,
+            eth_l1_data_gas_price: m, strk_l1_data_gas_price: m,
+            eth_l2_gas_price: m, strk_l2_gas_price: m
+        },
+        l1_quote: L1Quote {
+            l1_gas_price: m, l1_data_gas_price: m,
+            strk_per_eth_value: m, strk_per_eth_decimals: std.u32.MAX
+        },
+        l1_da_mode: .Blob, protocol_version: [255u8; 4], fee_mode: .Skip,
+        block_hash_n_minus_10: .Some(BlockHashEntry { number: std.u64.MAX - 10, hash: p })
+    }
+}
+
+priv fn check_inputs(x: CandidateInputs, size: u64, expected: str) fails { Error } {
+    let bytes = x.encode()?
+    assert bytes.len() == size
+    assert CandidateInputs.decode(bytes)? == x
+    assert x.id()? == inputs_id_of(bytes)?
+    assert std.enc.hex_str(x.id()?) == expected
+    for i in 0u64..bytes.len() {
+        let partial: Option<CandidateInputs> = try CandidateInputs.decode(bytes[..i])
+        assert partial.is_none()
+    }
+    bytes.push_byte(0)
+    assert (try inputs_id_of(bytes)) is .Err(.Trailing)
+}
+
+test "v1 execution inputs identities at heights one, ten and u64::MAX" {
+    check_inputs(test_inputs(), 362,
+        "a33386e69275b3535cc17623d0e918a43648ab02a91aa566d791c22e83fe79365f9566157362df820dfb2bdf0e407ce8")?
+    check_inputs(test_inputs_h10(), 402,
+        "0705cd8ddc88b4c9883c26c987c96591fb155eadcfa5077a63dc10f47cfa2c86ce675e8ffe8d7b7516f4edda299aa90f")?
+    check_inputs(test_inputs_max(), 402,
+        "41292eea3f43738c212a3b8f8f610939de73a4631c5010b0299f24ba35a582306a47be7d18f4ce4f5b6e55ef962df5f7")?
+}
+
+test "height consistency, canonicality and tags in both directions" {
+    let x = test_inputs()
+    x.height = 0
+    assert (try x.encode()) is .Err(.InvalidHeight)
+    x.height = 10
+    assert (try x.encode()) is .Err(.BlockHashEntry)
+    x.height = 9
+    x.block_hash_n_minus_10 = .Some(BlockHashEntry { number: std.u64.MAX, hash: f(2) })
+    assert (try x.encode()) is .Err(.BlockHashEntry)
+    x.height = 10
+    assert (try x.encode()) is .Err(.BlockHashEntry)
+    x.block_hash_n_minus_10 = .Some(BlockHashEntry { number: 0, hash: starknet.Felt { a: 1, d: 0x0800000000000011 } })
+    let prefix: Vec<u8> = [1u8]
+    assert (try x.encode_into(mut prefix)) is .Err(.NonCanonicalFelt)
+    assert prefix == [1u8]
+    let raw = test_inputs_h10().encode()?
+    for at in [0u64, 13, 14, 46, 133, 134, 174, 354, 359, 367, 368, 400, 401] {
+        let bad = raw.clone()
+        bad[at] = 255
+        let value: Option<[u8; 48]> = try inputs_id_of(bad)
+        assert value.is_none()
+    }
+}
+
+priv fn test_classes() -> ClassesFrame {
+    ClassesFrame {
+        declared: [
+            DeclaredClass { class_hash: f(0xc1), compiled_class_hash: f(0xcc) },
+            DeclaredClass { class_hash: f(0xc3), compiled_class_hash: f(0xcd) }
+        ]
+    }
+}
+
+priv fn test_both() -> ClassesFrame {
+    let x = test_classes()
+    x.migrated.push(MigratedClass { class_hash: f(0xc2), compiled_class_hash_v2: f(0xd2) })
+    x.migrated.push(MigratedClass { class_hash: f(0xc4), compiled_class_hash_v2: f(0xd4) })
+    move x
+}
+
+priv fn check_classes(x: ClassesFrame, size: u64, expected: str) fails { Error } {
+    let bytes = x.encode(TEST_LIMITS)?
+    assert bytes.len() == size
+    assert ClassesFrame.decode(bytes, TEST_LIMITS)? == x
+    assert classes_id_of(bytes, TEST_LIMITS)? == x.id(TEST_LIMITS)?
+    assert std.enc.hex_str(x.id(TEST_LIMITS)?) == expected
+    for i in 0u64..bytes.len() {
+        let partial: Option<ClassesFrame> = try ClassesFrame.decode(bytes[..i], TEST_LIMITS)
+        assert partial.is_none()
+    }
+    bytes.push_byte(0)
+    assert (try classes_id_of(bytes, TEST_LIMITS)) is .Err(.Trailing)
+}
+
+test "v1 class list lengths, disjointness and class identities" {
+    check_classes(ClassesFrame {}, 23,
+        "cd4ea33616045805eb343b79c7eb2df54b856aa9a996bfd25293a830db3bf43fe35fa0853491f7ae73d71fa1d2a603e7")?
+    check_classes(test_classes(), 151,
+        "0ac351841553b01fbcebff40edaf08dee8ba757a9fa1a7089c0820eef1133a37f51d78efd3a25d67e299889ee534e7f2")?
+    check_classes(test_both(), 279,
+        "ed77508ff604f66a123a73282ea1c28c545637516bdd0c4d376b0b02483232a5a335524483d29a567a705f1aed706c95")?
+}
+
+priv fn test_result() -> ResultFrame fails { Error } {
+    ResultFrame {
+        height: 1, transaction_count: 0, event_count: 0, state_diff_length: 0,
+        transaction_commitment: f(0), event_commitment: f(0), receipt_commitment: f(0),
+        state_diff_commitment: f(0x5d), post_state_root: f(0x7007),
+        payload_commitment: payload_commitment(encode([], TEST_LIMITS)?),
+        l2_gas_used: price(0), bouncer_weights: BouncerWeights {},
+        classes_id: ClassesFrame {}.id(TEST_LIMITS)?
+    }
+}
+
+priv fn test_result_classes() -> ResultFrame fails { Error } {
+    let x = test_result()?
+    x.height = 2
+    x.transaction_count = 3
+    x.event_count = 4
+    x.state_diff_length = 5
+    x.transaction_commitment = f(0x71)
+    x.event_commitment = f(0x72)
+    x.receipt_commitment = f(0x73)
+    x.payload_commitment = payload_commitment(encode([test_handler()], TEST_LIMITS)?)
+    x.l2_gas_used = starknet.U128 { low: 0, high: 1 }
+    x.bouncer_weights = BouncerWeights {
+        l1_gas: 1, message_segment_length: 2, n_events: 3, state_diff_size: 4,
+        sierra_gas: 5, n_txs: 6, proving_gas: 7, receipt_l2_gas: 8
+    }
+    x.classes_id = test_classes().id(TEST_LIMITS)?
+    move x
+}
+
+priv fn check_result(x: ResultFrame, expected: str) fails { Error } {
+    let bytes = x.encode()?
+    assert bytes.len() == 416
+    assert ResultFrame.decode(bytes)? == x
+    assert result_id_of(bytes)? == x.id()?
+    assert std.enc.hex_str(x.id()?) == expected
+    for i in 0u64..bytes.len() {
+        let partial: Option<ResultFrame> = try ResultFrame.decode(bytes[..i])
+        assert partial.is_none()
+    }
+    bytes.push_byte(0)
+    assert (try result_id_of(bytes)) is .Err(.Trailing)
+}
+
+test "v1 result identities, migrated classes and next validator set" {
+    check_result(test_result()?,
+        "8b0040f6ba5117bdda9e713cc5c975d76139452bec8af7c1fcce250537edaeccc9744ae7a4ebc19f731341718d68f758")?
+    let x = test_result_classes()?
+    check_result(x,
+        "f43d7f943d02335c043d4ad91488d9f27b0ef222e3863103daf6ebcec989889bc33e2ceafd6d636962c557178c201933")?
+    x.classes_id = test_both().id(TEST_LIMITS)?
+    check_result(x,
+        "752b83d9ad3f8da078ee9ac648cfef5042cb97d1f9eff6da18b09c62c22a3502827f74cdc8c76da50bdaca647e8222eb")?
+    x.next_validator_set_id = [0x5eu8; 48]
+    check_result(x,
+        "b3010efd69e2aa9b342d1fca32511a1c86ae7906d07faa45029163f621ed26f5efd6511192e93fe758113c5068c5bd2d")?
+}
+
+test "v1 execution profile identity and candidate tuple byte order" {
+    let id = execution_profile_id(b"SNCV/PROFILE\x00\x00\x01opaque profile body", [0xc0u8; 32])?
+    assert std.enc.hex_str(id) == "5f769e676bb3341875bd170bb8e09f62b9ec0de5ab2a708d9c7dc867def2f9e5793a05eb1cbee647653fa4572f31cf01"
+    assert (try execution_profile_id(b"SNCV/PROFILE\x00\x00\x02", [0u8; 32])) is .Err(.BadVersion)
+    let p = encode([test_deploy(), test_declare(), test_invoke()], TEST_LIMITS)?
+    let r = test_result_classes()?
+    r.classes_id = test_both().id(TEST_LIMITS)?
+    let tuple = CandidateId {
+        payload: payload_digest(p), inputs: test_inputs_h10().id()?, result: r.id()?
+    }
+    let bytes = tuple.to_bytes()
+    assert bytes[..48].eq(tuple.payload)
+    assert bytes[48..96].eq(tuple.inputs)
+    assert bytes[96..].eq(tuple.result)
+    assert CandidateId.from_bytes(bytes) == tuple
+}
+
+test "class lists reject duplicates, inversions, overlap, noncanonical words and excessive counts" {
+    let x = test_both()
+    let good = x.encode(TEST_LIMITS)?
+    let prefix: Vec<u8> = [3u8]
+    x.declared[1].class_hash = f(0xc1)
+    assert (try x.encode_into(mut prefix, TEST_LIMITS)) is .Err(.Duplicate)
+    assert prefix == [3u8]
+    x.declared[1].class_hash = f(0x10)
+    assert (try x.encode(TEST_LIMITS)) is .Err(.Unsorted)
+    x.declared[1].class_hash = f(0xc4)
+    assert (try x.encode(TEST_LIMITS)) is .Err(.Overlap)
+    x.declared[1].class_hash = starknet.Felt { a: 0, b: 1 }
+    assert ClassesFrame.decode(x.encode(TEST_LIMITS)?, TEST_LIMITS)? == x
+    let tight = Limits.v1(1, 0, 0)
+    assert (try x.encode(tight)) is .Err(.DeclaredClasses)
+    assert (try ClassesFrame.decode(good, tight)) is .Err(.DeclaredClasses)
+    let raw = good.clone()
+    raw[114] = 0xc1
+    assert (try classes_id_of(raw, TEST_LIMITS)) is .Err(.Duplicate)
+    raw[114] = 0x10
+    assert (try classes_id_of(raw, TEST_LIMITS)) is .Err(.Unsorted)
+    raw[114] = 0xc4
+    assert (try classes_id_of(raw, TEST_LIMITS)) is .Err(.Overlap)
+    raw[114] = 0xc3
+    raw[51] = 255
+    assert (try classes_id_of(raw, TEST_LIMITS)) is .Err(.NonCanonicalFelt)
+    std.bytes.store_u32_be_slice(mut raw, 147, 65537)
+    assert (try classes_id_of(raw, TEST_LIMITS)) is .Err(.MigratedClasses)
+    std.bytes.store_u32_be_slice(mut raw, 15, std.u32.MAX)
+    let open = Limits.v1(std.u32.MAX, std.u64.MAX, std.u64.MAX)
+    assert (try ClassesFrame.decode(raw, open)) is .Err(.Truncated)
+}
+
+test "result scheme tags and canonical words are strict, commitments and IDs carry raw bytes" {
+    let x = test_result()?
+    x.payload_commitment = [255u8; 32]
+    x.next_validator_set_id = [255u8; 48]
+    x.classes_id = [255u8; 48]
+    let raw = x.encode()?
+    assert ResultFrame.decode(raw)? == x
+    for at in [46u64, 207] {
+        let bad = raw.clone()
+        bad[at] = 0
+        assert (try result_id_of(bad)) is .Err(.BadEnum)
+    }
+    for at in [47u64, 79, 111, 143, 175] {
+        let bad = raw.clone()
+        bad[at] = 255
+        assert (try result_id_of(bad)) is .Err(.NonCanonicalFelt)
+    }
+    raw[21] = 0
+    assert (try result_id_of(raw)) is .Err(.InvalidHeight)
+    x.height = 0
+    assert (try x.id()) is .Err(.InvalidHeight)
+    x.height = 1
+    x.post_state_root = starknet.Felt { a: 1, d: 0x0800000000000011 }
+    let prefix: Vec<u8> = [7u8]
+    assert (try x.encode_into(mut prefix)) is .Err(.NonCanonicalFelt)
+    assert prefix == [7u8]
+}

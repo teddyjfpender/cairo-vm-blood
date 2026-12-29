@@ -1,0 +1,159 @@
+namespace proposalbench
+
+priv fn check_size(count: u64, words: u64) fails { BenchError } {
+    let room = LIMITS.max_payload_bytes - proposal.PAYLOAD_HEADER_BYTES
+    if words > room / 32 || count > LIMITS.max_txs.to_u64() || count > room / (233 + 32 * words) {
+        fail .Arguments
+    }
+}
+
+priv fn fixture(count: u64, words: u64, mixed: bool) -> Vec<proposal.Transaction> fails { BenchError } {
+    check_size(count, words)?
+    let result = Vec.with_capacity<proposal.Transaction>(count)
+    let bound = starknet.ResourceBounds.new(100, 1000)
+    for i in 0u64..count {
+        let width = if mixed && i % 4 == 1 { words / 4 } else { words }
+        let calldata = Vec.with_capacity<starknet.Felt>(width)
+        for j in 0u64..width { calldata.push(starknet.felt(i * 65537 + j + 1)) }
+        result.push(.Invoke(proposal.InvokeV3 {
+            sender_address: starknet.felt(i % 1024 + 1), nonce: starknet.felt(i / 1024),
+            calldata: move calldata, signature: [starknet.felt(i + 11), starknet.felt(i + 17)],
+            tip: i % 97,
+            resource_bounds: proposal.ResourceBounds { l1_gas: bound, l2_gas: bound, l1_data_gas: .Some(bound) }
+        }))
+    }
+    move result
+}
+
+priv fn make_frame(move input: Vec<proposal.Transaction>) -> Vec<u8> fails { proposal.Error } {
+    proposal.encode(input, LIMITS)?
+}
+
+priv fn write_batches(split: proposal_stream.Split) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let size = [0u8; 4]
+    for i in 0u32..split.summary().batches {
+        if split.batch(i) is .Some(b) {
+            std.bytes.store_u32_be_slice(mut size, 0, b.bytes.len().to_u32())
+            std.sys.Stdio.write_out(size)?
+            std.sys.Stdio.write_out(b.bytes)?
+        }
+    }
+}
+
+priv fn produce(run: Run, mode: str, txs: [proposal.Transaction]) needs { std.sys.Stdio }
+    fails { proposal.Error, proposal_stream.StreamError, std.sys.IoError } {
+    let structural = mode == "shape"
+    let sum = 0u64
+    let start = std.perf.now_ns()
+    for _ in 0u64..run.loops {
+        let verify = run.verify.black_box()
+        let input = txs[..txs.len().black_box()]
+        if mode == "size" || structural {
+            let bytes: Vec<u8> = []
+            for tx in input {
+                let size = if structural { proposal.entry_size(tx, LIMITS)? } else { proposal.entry_len(tx, LIMITS)? }
+                sum += size
+                if verify { bytes.push_u32_be(size.to_u32()) }
+            }
+            if verify { std.sys.Stdio.write_out(bytes)? }
+            continue
+        }
+        let frame = proposal.encode(input, LIMITS)?
+        let n = frame.len().black_box()
+        sum += n
+        if mode == "encode" {
+            if verify { std.sys.Stdio.write_out(frame)? }
+            continue
+        }
+        let id = if mode == "bind" { proposal.payload_id_of(frame[..n], LIMITS)? }
+                 else { proposal.payload_digest(frame[..n]) }
+        let split = proposal_stream.Split.new(frame[..n], STREAM)?
+        sum += id[0].black_box().to_u64() + split.summary().batches.black_box().to_u64()
+        if verify {
+            std.sys.Stdio.write_out(id)?
+            write_batches(split)?
+        }
+    }
+    report(run, start, sum)?
+}
+
+priv fn assemble(run: Run, split: proposal_stream.Split) needs { std.sys.Stdio }
+    fails { proposal_stream.StreamError, std.sys.IoError } {
+    let summary = split.summary()
+    let total = 0u64
+    let start = std.perf.now_ns()
+    for _ in 0u64..run.loops {
+        let verify = run.verify.black_box()
+        let rx = proposal_stream.Receiver.with_capacity(STREAM, summary.payload_len.to_u64())?
+        for i in 0u32..summary.batches.black_box() {
+            if split.batch(i) is .Some(batch) { rx.push(i, batch.bytes)? }
+        }
+        rx.finish(summary)?
+        let result = rx.payload()?
+        if verify { std.sys.Stdio.write_out(result)? }
+        total += result.len().black_box()
+    }
+    report(run, start, total)?
+}
+
+priv fn consume(run: Run, mode: str, frame: [u8]) needs { std.sys.Stdio }
+    fails { BenchError, proposal.Error, proposal_stream.StreamError, std.sys.IoError } {
+    if mode == "assemble" {
+        let split = proposal_stream.Split.new(frame, STREAM)?
+        assemble(run, split)?
+        return
+    }
+    let sum = 0u64
+    let start = std.perf.now_ns()
+    for _ in 0u64..run.loops {
+        let verify = run.verify.black_box()
+        let input = frame[..frame.len().black_box()]
+        match mode {
+            "decode" => {
+                let decoded = proposal.decode(input, LIMITS)?
+                if verify { std.sys.Stdio.write_out(proposal.encode(decoded, LIMITS)?)? }
+                sum += decoded.len().black_box()
+            }
+            "id" => {
+                let id = proposal.payload_id_of(input, LIMITS)?
+                if verify { std.sys.Stdio.write_out(id)? }
+                sum += id[0].black_box().to_u64()
+            }
+            "split" => {
+                let split = proposal_stream.Split.new(input, STREAM)?
+                if verify { write_batches(split)? }
+                sum += split.summary().batches.black_box().to_u64()
+            }
+            _ => { fail BenchError.Arguments }
+        }
+    }
+    report(run, start, sum)?
+}
+
+priv fn wire(mode: str) needs { std.sys.Stdio }
+    fails { BenchError, proposal.Error, proposal_stream.StreamError, std.sys.IoError } {
+    let cap = LIMITS.max_payload_bytes + (if mode == "assemble" { 8 + 4 * 1024 } else { 0 })
+    let data = std.sys.Stdio.read_all_bytes(cap + 1)?
+    if data.len() > cap { fail BenchError.Arguments }
+    if mode != "assemble" { consume(Run { verify: true, loops: 1 }, mode, data)?; return }
+    assemble_wire(data)?
+}
+
+priv fn assemble_wire(data: [u8]) needs { std.sys.Stdio }
+    fails { BenchError, proposal_stream.StreamError, std.sys.IoError } {
+    if data.len() < 8 { fail BenchError.Arguments }
+    let rx = proposal_stream.Receiver.new(STREAM)?
+    let offset = 8u64
+    while offset < data.len() {
+        if data.len() - offset < 4 { fail BenchError.Arguments }
+        let n = std.bytes.load_u32_be(data, offset).to_u64()
+        offset += 4
+        if n > data.len() - offset { fail BenchError.Arguments }
+        rx.push(rx.next_index(), data[offset..offset + n])?
+        offset += n
+    }
+    rx.finish(proposal_stream.Summary {
+        payload_len: std.bytes.load_u32_be(data, 0), count: std.bytes.load_u32_be(data, 4), batches: rx.next_index()
+    })?
+    std.sys.Stdio.write_out(rx.payload()?)?
+}

@@ -1,0 +1,24 @@
+// Run the same typed V3 hash routine in each slot. The controlling host
+// receives every full ID after timing and compares it with the receipt.
+namespace proposalbench
+
+priv fn prepare(workers: u64, loops: u64) needs { std.sys.Stdio, std.tasks.Tasks }
+    fails { BenchError, proposal.Error, starknet.AccountError, std.sys.IoError } {
+    if loops == 0 || workers == 0 { fail BenchError.Arguments }
+    let txs = read_frame()?
+    let ids = Vec.filled<proposal_prepare.HashResult>(txs.len(), .Invalid(.Rejected))
+    // Warm up this process and the task pool before measuring repeated calls.
+    proposal_prepare.transaction_hashes(txs, starknet.MAINNET, workers, mut ids)?
+    let start = std.perf.now_ns()
+    for _ in 0u64..loops {
+        proposal_prepare.transaction_hashes(txs, starknet.MAINNET, workers.black_box(), mut ids)?
+    }
+    let elapsed = std.perf.now_ns() - start
+    let out = Vec.with_capacity_u8(8 + 32 * ids.len())
+    out.push_u64_be(elapsed)
+    for value in ids {
+        let .Ready(id) = value else { fail BenchError.Mismatch }
+        out.push_bytes(starknet.felt_bytes(id))
+    }
+    std.sys.Stdio.write_out(out)?
+}

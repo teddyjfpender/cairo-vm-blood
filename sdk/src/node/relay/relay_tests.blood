@@ -1,0 +1,144 @@
+namespace starknet
+
+priv fn test_relay_network() -> RelayNetwork {
+    RelayNetwork { genesis: [0x11u8; 48], chain: [0x22u8; 32] }
+}
+
+priv fn check_relay_roundtrip(net: RelayNetwork, message: RelayMessage) fails { RelayError } {
+    let wire = net.encode(message)?
+    let kind = message.kind()
+    assert wire.len() == message.encoded_len()?
+    let frame = net.inspect(kind.direction(), wire)?
+    assert frame.kind() == kind && std.bytes.eq(frame.bytes(), wire)
+    let owned = net.decode(kind.direction(), wire)?
+    assert net.encode(owned)? == wire
+    let other: RelayDirection = if kind.direction() == .Request { .Response } else { .Request }
+    assert (try net.inspect(other, wire)).is_err()
+    for n in 0u64..wire.len() { assert (try net.inspect(kind.direction(), wire[..n])).is_err() }
+}
+
+test "PVTX v1 header and every message kind round trip" {
+    let net = test_relay_network()
+    assert net.protocol_name().len() == 115
+    assert net.protocol_name().starts_with("/perseverance/11111111")
+    let ack = net.encode(.Ack)?
+    assert ack.len() == 92
+    assert std.bytes.eq(ack[..4], "PVTX")
+    assert std.bytes.load_u32_be(ack, 4) == 0x00010500
+    assert std.bytes.eq(ack[8..56], net.genesis)
+    assert std.bytes.eq(ack[56..88], net.chain)
+    assert std.bytes.load_u32_be(ack, 88) == 0
+    check_relay_roundtrip(net, .Ack)?
+    check_relay_roundtrip(net, .Announce([felt(0), felt(1), negf(felt(1))]))?
+    check_relay_roundtrip(net, .Request([felt(0)]))?
+    check_relay_roundtrip(net, .Push([RelayItem { kind: .Invoke, payload: [1, 2, 3] }]))?
+    check_relay_roundtrip(net, .Response([]))?
+    check_relay_roundtrip(net, .Response([RelayItem { kind: .Declare, payload: [1] }]))?
+}
+
+test "PVTX borrowed views iterate payloads and read hashes without allocation" {
+    let net = test_relay_network()
+    let wire: Vec<u8> = []
+    let items = [RelayItemView { kind: .Invoke, payload: "{}" }, RelayItemView { kind: .DeployAccount, payload: "ab" }]
+    net.encode_items(.Push, items, mut wire)?
+    assert wire.len() == 108
+    let frame = net.inspect(.Request, wire)?
+    assert frame.len() == 2
+    let it = frame.items()?
+    let .Some(first) = it.next() else { fail RelayError.Truncated }
+    assert first.kind == .Invoke && std.bytes.eq(first.payload, "{}")
+    let .Some(second) = it.next() else { fail RelayError.Truncated }
+    assert second.kind == .DeployAccount && std.bytes.eq(second.payload, "ab")
+    assert it.next() is .None
+    assert (try frame.hash_at(0)) is .Err(.Kind)
+    let list = net.encode(.Request([felt(0), felt(2)]))?
+    let request = net.inspect(.Request, list)?
+    assert request.hash_at(1)? == felt(2)
+    assert (try request.hash_at(2)) is .Err(.Index)
+    assert (try request.items()) is .Err(.Kind)
+}
+
+test "PVTX checks counts, item limits, direction, chain and complete frames" {
+    let net = test_relay_network()
+    let output: Vec<u8> = [3]
+    assert (try net.encode_into(.Push([]), mut output)) is .Err(.Count)
+    assert output.len() == 1 && output[0] == 3
+    assert (try net.encode(.Push([RelayItem { kind: .Declare, payload: [1] }]))) is .Err(.DeclareInPush)
+    assert (try net.encode(.Response([RelayItem { kind: .Invoke, payload: [] }]))) is .Err(.ItemSize)
+    assert (try net.encode(.Request([felt(1), felt(1)]))) is .Err(.Order)
+    assert (try net.encode(.Announce([felt(3), felt(2)]))) is .Err(.Order)
+    let wire = net.encode(.Push([RelayItem { kind: .Invoke, payload: [1] }]))?
+    for i in 0u64..wire.len() - 1 {
+        let saved = wire[i]
+        wire[i] ^= 0x80
+        assert (try net.inspect(.Request, wire)).is_err()
+        wire[i] = saved
+    }
+    wire[94] = 3
+    assert (try net.inspect(.Request, wire)) is .Err(.DeclareInPush)
+    wire[94] = 0
+    assert (try net.inspect(.Request, wire)) is .Err(.ItemKind)
+    wire[94] = 1
+    wire.push(0)
+    assert (try net.inspect(.Request, wire)) is .Err(.Length)
+    wire[91] += 1
+    assert (try net.inspect(.Request, wire)) is .Err(.Trailing)
+    let hashes = net.encode(.Request([felt(0), negf(felt(1))]))?
+    hashes[157] += 1
+    assert (try net.inspect(.Request, hashes)) is .Err(.Hash)
+    hashes[157] -= 1
+    hashes[94] = 8
+    hashes[101] = 17
+    assert (try net.inspect(.Request, hashes)) is .Err(.Order)
+}
+
+test "PVTX compact groups own payloads and rebuild headers for a new network" {
+    let net = test_relay_network()
+    let group = RelayGroup.new(.Push)?
+    let output: Vec<u8> = []
+    for n in 1u64..65 {
+        group.push(if n % 2 == 0 { .Invoke } else { .DeployAccount }, "{}")?
+        assert group.len() == n && group.payload_bytes() == n * 2
+        net.encode_group_into(group, mut output)?
+        let frame = net.inspect(.Request, output)?
+        let copy = frame.own_items()?
+        let items = net.decode(.Request, output)?
+        assert net.encode(items)? == net.encode_group(copy)?
+        output.clear()
+        let last = copy.item(n - 1)?
+        assert std.bytes.eq(last.payload, "{}")
+        assert (try copy.item(n)) is .Err(.Index)
+        let other = test_relay_network()
+        other.genesis[0] = 9
+        let changed = other.encode_group(copy)?
+        assert (try net.inspect(.Request, changed)) is .Err(.Genesis)
+        assert other.inspect(.Request, changed)?.len() == n
+    }
+    assert (try group.push(.Invoke, "abc")) is .Err(.Count)
+    group.clear()
+    assert (try group.push(.Declare, "{}")) is .Err(.DeclareInPush)
+    assert (try net.encode_group(group)) is .Err(.Count)
+    let empty = net.encode(.Response([]))?
+    net.inspect(.Response, empty)?.capture(mut group)?
+    assert group.kind() == .Response && group.len() == 0
+    assert net.encode_group(group)? == empty
+    group.push(.Declare, "class")?
+    assert net.encode_group(group)? == net.encode(.Response([RelayItem {
+        kind: .Declare, payload: [99, 108, 97, 115, 115]
+    }]))?
+}
+
+test "PVTX warmed group capture and encoding allocate no new buffers" {
+    let net = test_relay_network()
+    let frame_bytes = net.encode(.Push([RelayItem { kind: .Invoke, payload: [42, 7] }]))?
+    let frame = net.inspect(.Request, frame_bytes)?
+    let group = frame.own_items()?
+    let output = net.encode_group(group)?
+    let before = std.perf.heap_allocs()
+    for _ in 0u64..64 {
+        frame.capture(mut group)?
+        net.encode_group_into(group, mut output)?
+    }
+    assert std.perf.heap_allocs() == before
+    assert output == frame_bytes
+}

@@ -1,0 +1,123 @@
+// Perseverance candidate-value, production layout 1. Use the limits bound
+// by the execution profile, independently of local pool capacity or policy.
+namespace proposal
+
+pub const PAYLOAD_HEADER_BYTES: u64 = 19
+pub const MIN_ENTRY_BYTES: u64 = 129
+pub const PAYLOAD_MAGIC: [u8; 13] = b"SNCV/PAYLOAD\x00"
+
+@derive(Copy, Eq, Show)
+pub struct Limits {
+    pub max_txs: u32
+    pub max_payload_bytes: u64
+    pub max_class_bytes: u64
+}
+
+pub fn Limits.v1(max_txs: u32, max_payload_bytes: u64, max_class_bytes: u64) -> Limits {
+    Limits { max_txs, max_payload_bytes, max_class_bytes }
+}
+
+@derive(Copy, Eq, Show)
+pub enum Error {
+    BadMagic, BadVersion, Truncated, Trailing, LengthMismatch, UnknownTag,
+    NonCanonicalFelt, BadOption, BadEnum, EmptyProofFacts, ProofFacts, FeeMode, NotAscii, NotUtf8,
+    Transactions, PayloadBytes, ClassBytes, MissingClass, UnexpectedClass, Unsupported,
+    WrongSender, InvalidRollback, InvalidHeight, BlockHashEntry, DeclaredClasses, MigratedClasses,
+    Unsorted, Duplicate, Overlap, HeightMismatch, TransactionCountMismatch,
+    PayloadCommitmentMismatch, ClassesIdMismatch, CandidateIdMismatch
+}
+
+priv const ZERO: starknet.Felt = starknet.Felt { a: 0 }
+priv const NO_BOUND: starknet.ResourceBounds = starknet.ResourceBounds {
+    max_amount: 0, max_price_per_unit: starknet.U128 { low: 0 }
+}
+
+/// Absence of L1 data gas and an explicit zero bound have distinct encodings.
+@derive(Eq, Show)
+pub struct ResourceBounds {
+    pub l1_gas: starknet.ResourceBounds = NO_BOUND
+    pub l2_gas: starknet.ResourceBounds = NO_BOUND
+    pub l1_data_gas: Option<starknet.ResourceBounds> = .None
+}
+
+pub fn ResourceBounds.current(bounds: starknet.ResourceBoundsMapping) -> ResourceBounds {
+    ResourceBounds { l1_gas: bounds.l1_gas, l2_gas: bounds.l2_gas, l1_data_gas: .Some(bounds.l1_data_gas) }
+}
+
+@derive(Eq)
+pub struct InvokeV3 {
+    pub sender_address: starknet.Felt
+    pub calldata: Vec<starknet.Felt> = []
+    pub signature: Vec<starknet.Felt> = []
+    pub nonce: starknet.Felt = ZERO
+    pub resource_bounds: ResourceBounds = ResourceBounds {}
+    pub tip: u64 = 0
+    pub paymaster_data: Vec<starknet.Felt> = []
+    pub account_deployment_data: Vec<starknet.Felt> = []
+    pub nonce_data_availability_mode: starknet.DataAvailabilityMode = .L1
+    pub fee_data_availability_mode: starknet.DataAvailabilityMode = .L1
+    pub proof_facts: Option<Vec<starknet.Felt>> = .None
+}
+
+@derive(Eq)
+pub struct SierraClass {
+    pub sierra_program: Vec<starknet.Felt> = []
+    pub contract_class_version: str = "0.1.0"
+    pub constructor: Vec<starknet.SierraEntryPoint> = []
+    pub external: Vec<starknet.SierraEntryPoint> = []
+    pub l1_handler: Vec<starknet.SierraEntryPoint> = []
+    pub abi: str = ""
+}
+
+@derive(Eq)
+pub struct DeclareV3 {
+    pub sender_address: starknet.Felt
+    pub compiled_class_hash: starknet.Felt
+    pub signature: Vec<starknet.Felt> = []
+    pub nonce: starknet.Felt = ZERO
+    pub class_hash: starknet.Felt
+    pub resource_bounds: ResourceBounds = ResourceBounds {}
+    pub tip: u64 = 0
+    pub paymaster_data: Vec<starknet.Felt> = []
+    pub account_deployment_data: Vec<starknet.Felt> = []
+    pub nonce_data_availability_mode: starknet.DataAvailabilityMode = .L1
+    pub fee_data_availability_mode: starknet.DataAvailabilityMode = .L1
+    pub class: SierraClass
+}
+
+@derive(Eq)
+pub struct DeployAccountV3 {
+    pub signature: Vec<starknet.Felt> = []
+    pub nonce: starknet.Felt = ZERO
+    pub contract_address_salt: starknet.Felt
+    pub constructor_calldata: Vec<starknet.Felt> = []
+    pub class_hash: starknet.Felt
+    pub resource_bounds: ResourceBounds = ResourceBounds {}
+    pub tip: u64 = 0
+    pub paymaster_data: Vec<starknet.Felt> = []
+    pub nonce_data_availability_mode: starknet.DataAvailabilityMode = .L1
+    pub fee_data_availability_mode: starknet.DataAvailabilityMode = .L1
+}
+
+/// L1 handlers are decodable on the wire. Candidate admission is a separate decision.
+@derive(Eq)
+pub struct L1Handler {
+    pub version: starknet.Felt = ZERO
+    pub nonce: u64 = 0
+    pub contract_address: starknet.Felt
+    pub entry_point_selector: starknet.Felt
+    pub calldata: Vec<starknet.Felt> = []
+    pub paid_fee_on_l1: starknet.U128 = starknet.U128 { low: 0 }
+}
+
+@derive(Eq)
+pub enum Transaction {
+    Invoke(InvokeV3)
+    Declare(DeclareV3)
+    DeployAccount(DeployAccountV3)
+    L1Handler(L1Handler)
+}
+
+pub fn Transaction.tag(tx: Transaction) -> u8 {
+    match tx { .Invoke(_) => 1, .Declare(_) => 2, .DeployAccount(_) => 3, .L1Handler(_) => 16 }
+}

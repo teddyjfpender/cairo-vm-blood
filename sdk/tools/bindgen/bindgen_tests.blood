@@ -1,0 +1,226 @@
+namespace bindgen
+
+priv const READ_ABI: str = r#"[{"type":"function","name":"balanceOf","inputs":[{"name":"owner","type":"core::felt252"}],"outputs":[{"type":"core::integer::u256"}],"state_mutability":"view"}]"#
+
+priv fn entry(name: str, target: str) -> str {
+    "{\"type\":\"function\",\"name\":\"$name\",\"state_mutability\":\"external\",\"inputs\":[],\"outputs\":[{\"type\":\"$target\"}]}"
+}
+
+priv fn invalid(text: str) -> bool {
+    let value: Option<str> = try generate(text, "demo", "Token")
+    value.is_none()
+}
+
+test "standalone, Sierra, flattened and quoted ABI generate byte-identical source" {
+    let src = generate(READ_ABI, "demo.contracts", "Token")?
+    let escaped = std.json.encode(READ_ABI)
+    let sierra = "{\"sierra_program\":[\"0x1\"],\"abi\":$READ_ABI}"
+    let flattened = "{\"abi\":$escaped}"
+    assert generate(sierra, "demo.contracts", "Token")? == src
+    assert generate(flattened, "demo.contracts", "Token")? == src
+    assert generate(escaped, "demo.contracts", "Token")? == src
+    assert src.contains("namespace demo.contracts")
+    assert src.contains("pub fn Token.read_balance_of(")
+    assert src.contains("pub fn Token.decode_balance_of(")
+    assert src.contains("pub const TOKEN_BALANCE_OF_SELECTOR")
+    assert !src.contains("starknet.selector(")
+}
+
+test "duplicate keys, trailing documents and unsupported ABI shapes are rejected" {
+    assert invalid("[")
+    assert invalid("$READ_ABI []")
+    assert invalid("{\"abi\":[],\"a\\u0062i\":$READ_ABI}")
+    assert invalid(r#"[{"type":"function","name":"x","name":"y","inputs":[],"outputs":[],"state_mutability":"view"}]"#)
+    assert invalid(r#"[{"type":"function","name":"x","inputs":[],"outputs":[],"state_mutability":"pure"}]"#)
+    assert invalid(r#"[{"type":"function","name":"x","inputs":[],"state_mutability":"view"}]"#)
+    assert invalid(r#"[{"type":"constructor","name":"constructor","inputs":[],"outputs":[{"type":"felt"}]}]"#)
+    assert invalid(r#"[{"type":"interface","items":[{"type":"interface","items":[]}]}]"#)
+    assert invalid(r#"[{"type":"unknown"}]"#)
+    assert (try generate("[]", "demo", "Vault")) is .Err(.NoEntrypoints)
+}
+
+test "names cannot inject Blood source or collide with generated declarations" {
+    assert (try generate(READ_ABI, "demo\npub fn run()", "Token")) is .Err(.InvalidIdentifier(_))
+    assert (try generate(READ_ABI, "std", "Token")) is .Err(.InvalidIdentifier(_))
+    assert (try generate(READ_ABI, "app..contracts", "Token")) is .Err(.InvalidIdentifier(_))
+    assert (try generate(READ_ABI, "demo", "Token {}")) is .Err(.InvalidIdentifier(_))
+    assert (try generate(READ_ABI, "demo", "Vec")) is .Err(.InvalidIdentifier(_))
+    let attack = entry("x) {}", "core::felt252")
+    assert invalid("[$attack]")
+    let one = entry("withdraw", "u128")
+    let two = entry("decodeWithdraw", "u128")
+    assert (try generate("[$one,$one]", "demo", "Vault")) is .Err(.Duplicate(_))
+    assert (try generate("[$one,$two]", "demo", "Vault")) is .Err(.Duplicate(_))
+    let keyword = entry("match", "u128")
+    assert generate("[$keyword]", "demo", "Vault")?.contains("pub fn Vault.match_(")
+}
+
+test "cyclic, unknown and zero-width array types fail during generation" {
+    let method = entry("load", "demo::A")
+    let recursive = r#"{"type":"struct","name":"demo::A","members":[{"name":"payload","type":"core::array::Array::<demo::A>"}]}"#
+    assert (try generate("[$recursive,$method]", "demo", "Vault")) is .Err(.RecursiveType(_))
+    assert (try generate("[$method]", "demo", "Vault")) is .Err(.UnsupportedType(_))
+    let empty = entry("load", "core::array::Span::<()>")
+    assert invalid("[$empty]")
+    let bad = entry("load", "(core::felt252,,core::bool)")
+    assert invalid("[$bad]")
+    let legacy = entry("load", "felt*")
+    assert invalid("[$legacy]")
+}
+
+test "bounded type graphs reject deep nesting, exponential records and wide interfaces" {
+    let nested = "core::felt252"
+    for _ in 0u64..16 { nested = "core::array::Array::<$nested>" }
+    let deep = entry("load", nested)
+    assert (try generate("[$deep]", "demo", "Vault")) is .Err(.Limit(_))
+    let defs = "["
+    let child = "core::felt252"
+    for i in 0u64..8 {
+        defs.push("{\"type\":\"struct\",\"name\":\"N$i\",\"members\":[{\"name\":\"a\",\"type\":\"$child\"},{\"name\":\"b\",\"type\":\"$child\"}]},")
+        child = "N$i"
+    }
+    defs.push(entry("load", child))
+    defs.push("]")
+    assert (try generate(defs, "demo", "Vault")) is .Err(.Limit(_))
+    let wide = "["
+    for i in 0u64..513 {
+        if i != 0 { wide.push(",") }
+        wide.push(entry("m$i", "core::felt252"))
+    }
+    wide.push("]")
+    assert (try generate(wide, "demo", "Vault")) is .Err(.Limit(_))
+}
+
+test "dual camel and snake case ABIs retain two wire selectors" {
+    let plain = entry("balance_of", "u256")
+    let camel = entry("balanceOf", "u256")
+    let source = generate("[$camel,$plain]", "demo", "Token")?
+    assert source.contains("pub fn Token.balance_of(")
+    assert source.contains("pub fn Token.balance_of_alias(")
+    assert source.contains("/// Build a call to balanceOf.\npub fn Token.balance_of_alias(")
+    assert source.contains("/// Build a call to balance_of.\npub fn Token.balance_of(")
+    let collision = entry("balance_of_alias", "u256")
+    assert (try generate("[$plain,$camel,$collision]", "demo", "Token")) is .Err(.Duplicate(_))
+}
+
+priv fn event_member(name: str, target: str, kind: str) -> str {
+    "{\"name\":\"$name\",\"type\":\"$target\",\"kind\":\"$kind\"}"
+}
+
+priv fn event_enum(name: str, members: str) -> str {
+    "{\"type\":\"event\",\"name\":\"$name\",\"kind\":\"enum\",\"variants\":[$members]}"
+}
+
+priv const CHANGE: str = r#"{"type":"event","name":"demo::Change","kind":"struct","members":[{"name":"who","type":"core::felt252","kind":"key"}]}"#
+
+test "event-only ABIs resolve forward references, exact selectors and empty components" {
+    let changed = event_member("changedNow", "demo::Change", "nested")
+    let deferred = event_member("Reserved", "demo::Reserved", "flat")
+    let empty = event_enum("demo::Reserved", "")
+    let unused = event_member("Unused", "demo::Reserved", "nested")
+    let root = event_enum("demo::Event", "$changed,$deferred,$unused")
+    let src = generate("[$root,$CHANGE,$empty]", "demo", "Vault")?
+    assert src == generate("[$empty,$CHANGE,$root]", "demo", "Vault")?
+    assert src.contains("pub enum VaultEvent")
+    assert src.contains("pub struct VaultEventChange")
+    assert src.contains("pub const VAULT_EVENT_CHANGED_NOW_KEY")
+    assert src.contains("pub fn Vault.decode_event(")
+    assert src.contains("pub fn Vault.match_event(")
+    assert src.contains("pub fn Vault.event_filter(")
+    assert !src.contains("RESERVED_KEY")
+    assert !src.contains("UNUSED_KEY")
+    assert !src.contains("starknet.starknet_keccak(")
+    assert (try generate("[$empty]", "demo", "Vault")) is .Err(.NoEntrypoints)
+    let old = r#"{"type":"event","name":"Legacy","inputs":[]}"#
+    let fn_abi = entry("test_value", "u8")
+    assert generate("[$old,$fn_abi]", "demo", "Vault")? == generate("[$fn_abi]", "demo", "Vault")?
+}
+
+test "invalid event graphs fail before a partial interface can be emitted" {
+    let missing = event_enum("Root", event_member("Unknown", "Unknown", "nested"))
+    assert (try generate("[$missing]", "demo", "Vault")) is .Err(.InvalidAbi(_))
+    let flat_struct = event_enum("Root", event_member("Flat", "demo::Change", "flat"))
+    assert (try generate("[$flat_struct,$CHANGE]", "demo", "Vault")) is .Err(.InvalidAbi(_))
+    let cycle = event_enum("Loop", event_member("Loop", "Loop", "nested"))
+    assert (try generate("[$cycle]", "demo", "Vault")) is .Err(.RecursiveType(_))
+    assert (try generate("[$CHANGE,$cycle]", "demo", "Vault")) is .Err(.RecursiveType(_))
+    let root = event_enum("Root", event_member("Value", "u32", "data"))
+    assert (try generate("[$CHANGE,$root]", "demo", "Vault")) is .Err(.InvalidAbi(_))
+    let bad = event_enum("Root", event_member("Value", "u32", "mystery"))
+    assert invalid("[$bad]")
+    let injection = event_enum("Root", event_member("Value) {}", "u32", "key"))
+    assert invalid("[$injection]")
+    let wrong = event_enum("Root", event_member("Value", "Bad", "key"))
+    assert (try generate("[$wrong]", "demo", "Vault")) is .Err(.UnsupportedType(_))
+}
+
+test "ambiguous flattened selectors and generated names are rejected" {
+    let changed = event_member("Changed", "u64", "key")
+    let inner = event_enum("Inner", changed)
+    let flattened = event_member("Inner", "Inner", "flat")
+    let outer = event_enum("Outer", "$changed,$flattened")
+    assert (try generate("[$inner,$outer]", "demo", "Vault")) is .Err(.Duplicate(_))
+    assert (try generate("[$CHANGE,$CHANGE]", "demo", "Vault")) is .Err(.Duplicate(_))
+    for name in ["event", "match_event", "eventFilter", "decode_event"] {
+        let call = entry(name, "u8")
+        assert (try generate("[$call,$CHANGE]", "demo", "Vault")) is .Err(.Duplicate(_))
+    }
+    let key_a = event_member("NewID", "u8", "key")
+    let key_b = event_member("NewId", "u8", "key")
+    let root = event_enum("Root", "$key_a,$key_b")
+    assert (try generate("[$root]", "demo", "Vault")) is .Err(.Duplicate(_))
+}
+
+test "depth and dispatch limits apply even to shared and flattened event graphs" {
+    let deep = "["
+    for i in 0u64..17 {
+        deep.push(event_enum("E$i", event_member("Node", "E${i+1}", "flat")))
+        deep.push(",")
+    }
+    deep.push(event_enum("E17", event_member("End", "core::felt252", "data")))
+    deep.push("]")
+    assert (try generate(deep, "demo", "Vault")) is .Err(.Limit(_))
+    let leaves = ""
+    let components = "["
+    let variants = ""
+    for i in 0u64..64 {
+        if i != 0 {
+            leaves.push(",")
+            variants.push(",")
+        }
+        leaves.push(event_member("Key$i", "u8", "key"))
+        components.push(event_enum("Inner$i", event_member("Shared", "Group", "flat")))
+        components.push(",")
+        variants.push(event_member("Nested$i", "Inner$i", "nested"))
+    }
+    components.push(event_enum("Group", leaves))
+    components.push(",")
+    components.push(event_enum("Root", variants))
+    components.push("]")
+    assert (try generate(components, "demo", "Vault")) is .Err(.Limit(_))
+}
+
+test "indexer mode omits callable methods and resolves only reachable event types" {
+    let call = entry("key", "demo::Opaque")
+    let input = "[$call,$CHANGE]"
+    assert (try generate(input, "demo", "Vault")) is .Err(.UnsupportedType(_))
+    let source = generate_events(input, "demo", "Vault")?
+    assert source.contains("pub fn Vault.match_event(")
+    assert !source.contains("pub fn Vault.key(")
+    assert source == generate("[$CHANGE]", "demo", "Vault")?
+    let unrelated = entry("unused", "[core::integer::u8; 8]")
+    assert source == generate_events("[$unrelated,$CHANGE]", "demo", "Vault")?
+    assert (try generate_events(READ_ABI, "demo", "Vault")) is .Err(.NoEntrypoints)
+    let unknown = event_enum("Root", event_member("Unknown", "demo::Opaque", "data"))
+    assert (try generate_events("[$unknown]", "demo", "Vault")) is .Err(.UnsupportedType(_))
+}
+
+test "fixed event arrays use validated sizes and bounded layouts" {
+    let fixed = event_enum("Event", event_member("Series", "[[core::integer::u16; 3]; 2]", "key"))
+    let source = generate_events("[$fixed]", "demo", "Gauge")?
+    assert source.contains("Series([[u16; 3]; 2])")
+    for target in ["[u8; 0]", "[u8; 65]", "[u8; 18446744073709551616]", "[u8; n]", "[u8; 1; 2]", "[(); 5]", "[[u8; 64]; 8]"] {
+        let bad = event_enum("Event", event_member("Series", target, "key"))
+        assert invalid("[$bad]")
+    }
+}

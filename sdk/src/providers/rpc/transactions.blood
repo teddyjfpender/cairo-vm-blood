@@ -1,0 +1,280 @@
+namespace starknet
+
+// Borrow arrays from externally supplied transaction JSON. The typed
+// submission_request path below already has checked words and avoids this pass.
+priv fn rpc_check_words(c: std.json.Cursor) fails { RpcError } {
+    let it = c
+    let count = 0u64
+    while rpc_element(mut it)? is .Some(item) {
+        if count == RPC_MAX_ITEMS { fail .Limit }
+        let _ = rpc_as_felt(item)?
+        count += 1
+    }
+}
+
+priv fn rpc_check_mode(c: std.json.Cursor, name: str) fails { RpcError } {
+    let mode = rpc_as_str(rpc_get(c, name)?)?
+    if mode != "L1" && mode != "L2" { fail .InvalidArgument(name.clone()) }
+}
+
+priv fn rpc_check_bound(c: std.json.Cursor, name: str) fails { RpcError } {
+    let bound = rpc_get(c, name)?
+    let _ = rpc_gas(bound, "max_amount")?
+    let _ = rpc_price(bound, "max_price_per_unit")?
+}
+
+priv fn rpc_check_v3(tx: std.json.Cursor, expected: Option<TransactionKind>) fails { RpcError } {
+    let kind = rpc_tx_kind(tx)?
+    if kind is .Deploy | .L1Handler { fail .InvalidArgument("type") }
+    if expected is .Some(wanted) && kind != wanted { fail .InvalidArgument("type") }
+    let version = rpc_as_felt(rpc_get(tx, "version")?)?
+    if version != felt(3) && !(expected.is_none() && version == Felt { a: 3, c: 1 }) {
+        fail .InvalidArgument("version")
+    }
+    let _ = rpc_as_felt(rpc_get(tx, "nonce")?)?
+    let _ = rpc_gas(tx, "tip")?
+    rpc_check_words(rpc_get(tx, "signature")?)?
+    rpc_check_words(rpc_get(tx, "paymaster_data")?)?
+    rpc_check_mode(tx, "nonce_data_availability_mode")?
+    rpc_check_mode(tx, "fee_data_availability_mode")?
+    let bounds = rpc_get(tx, "resource_bounds")?
+    rpc_check_bound(bounds, "l1_gas")?
+    rpc_check_bound(bounds, "l2_gas")?
+    rpc_check_bound(bounds, "l1_data_gas")?
+    if kind is .DeployAccount {
+        let _ = rpc_as_felt(rpc_get(tx, "class_hash")?)?
+        let _ = rpc_as_felt(rpc_get(tx, "contract_address_salt")?)?
+        rpc_check_words(rpc_get(tx, "constructor_calldata")?)?
+        return
+    }
+    rpc_address(rpc_as_felt(rpc_get(tx, "sender_address")?)?)?
+    rpc_check_words(rpc_get(tx, "account_deployment_data")?)?
+    if kind is .Invoke {
+        rpc_check_words(rpc_get(tx, "calldata")?)?
+        if rpc_opt(tx, "proof_facts")? is .Some(facts) { rpc_check_words(facts)? }
+        if rpc_opt(tx, "proof")? is .Some(proof) && !(rpc_kind(proof)? is .Str) { fail .InvalidArgument("proof") }
+    } else {
+        let _ = rpc_as_felt(rpc_get(tx, "compiled_class_hash")?)?
+        let contract = rpc_get(tx, "contract_class")?
+        rpc_check_words(rpc_get(contract, "sierra_program")?)?
+        if !(rpc_kind(rpc_get(contract, "entry_points_by_type")?)? is .Object) ||
+            !(rpc_kind(rpc_get(contract, "abi")?)? is .Str) ||
+            rpc_as_str(rpc_get(contract, "contract_class_version")?)? != "0.1.0" {
+            fail .InvalidArgument("contract_class")
+        }
+    }
+}
+
+priv fn rpc_transaction(json: str, expected: Option<TransactionKind>) fails { RpcError } {
+    let tx = rpc_document(json, RPC_MAX_REQUEST_BYTES)?
+    rpc_check_v3(tx, expected) catch {
+        RpcError.InvalidResult => fail .InvalidArgument("transaction")
+        _ => ?
+    }
+}
+
+priv fn rpc_write_start(kind: TransactionKind, capacity: u64) -> (str, str) fails { RpcError } {
+    let (name, key) = match kind {
+        .Invoke => ("starknet_addInvokeTransaction", "invoke_transaction")
+        .Declare => ("starknet_addDeclareTransaction", "declare_transaction")
+        .DeployAccount => ("starknet_addDeployAccountTransaction", "deploy_account_transaction")
+        _ => fail .InvalidArgument("type")
+    }
+    if capacity > RPC_MAX_REQUEST_BYTES { fail .Limit }
+    let params = std.text.with_capacity(capacity + key.len() + 5)
+    params.push("{\"")
+    params.push(key)
+    params.push("\":")
+    (move name, move params)
+}
+
+priv fn rpc_write(kind: TransactionKind, json: str) -> RpcRequest fails { RpcError } {
+    let (name, params) = rpc_write_start(kind, json.len())?
+    params.push(json)
+    rpc_method(name, move params)?
+}
+
+pub fn Rpc.add_invoke_transaction(json: str) -> RpcRequest fails { RpcError } {
+    rpc_transaction(json, .Some(.Invoke))?
+    rpc_write(.Invoke, json)?
+}
+
+pub fn Rpc.add_declare_transaction(json: str) -> RpcRequest fails { RpcError } {
+    rpc_transaction(json, .Some(.Declare))?
+    rpc_write(.Declare, json)?
+}
+
+pub fn Rpc.add_deploy_account_transaction(json: str) -> RpcRequest fails { RpcError } {
+    rpc_transaction(json, .Some(.DeployAccount))?
+    rpc_write(.DeployAccount, json)?
+}
+
+// The account writers check every value (including signature, sender, nonce,
+// class selectors and calldata) before encoding it. Keep the same array limits
+// as rpc_check_v3 here without parsing our own freshly generated JSON.
+priv fn rpc_oversized(tx: TxV3, signature: [Felt], lengths: [u64]) -> bool {
+    if signature.len() > RPC_MAX_ITEMS || tx.paymaster_data.len() > RPC_MAX_ITEMS { return true }
+    for n in lengths { if n > RPC_MAX_ITEMS { return true } }
+    false
+}
+
+// Only the oversized path skips append_broadcast_json. Preserve its account
+// error precedence there without allocating an oversized serialized body.
+priv fn rpc_reject_oversized(tx: TxV3, signature: [Felt]) fails { RpcError, AccountError } {
+    check_v3(tx)?
+    if !valid_words(signature) { fail .InvalidFelt }
+    fail .Limit
+}
+
+priv fn rpc_append_invoke(tx: InvokeV3, signature: [Felt], query: bool, mut params: str)
+    fails { RpcError, AccountError } {
+    // Three u32 proof words encode to sixteen Base64 bytes.
+    if tx.proof.len() > (RPC_MAX_REQUEST_BYTES / 16) * 3 ||
+        rpc_oversized(tx.tx, signature, [tx.account_deployment_data.len(), tx.calldata.len(), tx.proof_facts.len()]) {
+        check_invoke(tx)?
+        rpc_reject_oversized(tx.tx, signature)?
+    }
+    tx.append_broadcast_json(signature, query, mut params)?
+}
+
+priv fn rpc_append_declare(tx: DeclareV3, signature: [Felt], query: bool, mut params: str)
+    fails { RpcError, AccountError } {
+    if tx.contract_class.abi.len() > RPC_MAX_REQUEST_BYTES ||
+        rpc_oversized(tx.tx, signature, [tx.account_deployment_data.len(), tx.contract_class.sierra_program.len()]) {
+        check_declare(tx)?
+        check_class_values(tx.contract_class)?
+        rpc_reject_oversized(tx.tx, signature)?
+    }
+    tx.append_broadcast_json(signature, query, mut params)?
+}
+
+priv fn rpc_append_deploy_account(tx: DeployAccountV3, signature: [Felt], query: bool, mut params: str)
+    fails { RpcError, AccountError } {
+    if rpc_oversized(tx.tx, signature, [tx.constructor_calldata.len()]) {
+        check_deploy(tx)?
+        rpc_reject_oversized(tx.tx, signature)?
+    }
+    tx.append_broadcast_json(signature, query, mut params)?
+}
+
+/// Build a submission directly from the typed account transaction. No request
+/// is sent, and the version cannot be accidentally marked query-only.
+pub fn InvokeV3.submission_request(tx: InvokeV3, signature: [Felt]) -> RpcRequest fails { AccountError, RpcError } {
+    let (name, params) = rpc_write_start(.Invoke, 768)?
+    rpc_append_invoke(tx, signature, false, mut params)?
+    rpc_method(name, move params)?
+}
+
+pub fn DeclareV3.submission_request(tx: DeclareV3, signature: [Felt]) -> RpcRequest fails { AccountError, RpcError } {
+    let (name, params) = rpc_write_start(.Declare, 768)?
+    rpc_append_declare(tx, signature, false, mut params)?
+    rpc_method(name, move params)?
+}
+
+pub fn DeployAccountV3.submission_request(tx: DeployAccountV3, signature: [Felt])
+    -> RpcRequest fails { AccountError, RpcError } {
+    let (name, params) = rpc_write_start(.DeployAccount, 768)?
+    rpc_append_deploy_account(tx, signature, false, mut params)?
+    rpc_method(name, move params)?
+}
+
+priv fn rpc_transaction_items(mut params: str, requests: [str]) fails { RpcError } {
+    if requests.is_empty() { fail .InvalidArgument("transactions") }
+    if requests.len() > RPC_MAX_ITEMS { fail .Limit }
+    for i in 0..requests.len() {
+        if requests[i].len() > RPC_MAX_REQUEST_BYTES || params.len() + requests[i].len() > RPC_MAX_REQUEST_BYTES {
+            fail .Limit
+        }
+        rpc_transaction(requests[i], .None)?
+        if i != 0 { params.push(",") }
+        params.push(requests[i])
+    }
+}
+
+priv fn rpc_flags(mut params: str, flags: SimulationFlags) {
+    params.push(",\"simulation_flags\":[")
+    if flags.skip_validate { params.push("\"SKIP_VALIDATE\"") }
+    if flags.skip_fee_charge {
+        if flags.skip_validate { params.push(",") }
+        params.push("\"SKIP_FEE_CHARGE\"")
+    }
+    if flags.return_initial_reads {
+        if flags.skip_validate || flags.skip_fee_charge { params.push(",") }
+        params.push("\"RETURN_INITIAL_READS\"")
+    }
+    params.push("]")
+}
+
+priv fn rpc_estimate_start() -> str {
+    let params = std.text.with_capacity(768)
+    params.push("{\"request\":[")
+    params
+}
+
+/// The estimate endpoint accepts SKIP_VALIDATE only.
+pub fn Rpc.estimate_fee(requests: [str], flags: SimulationFlags, block: BlockId) -> RpcRequest fails { RpcError } {
+    if flags.skip_fee_charge || flags.return_initial_reads { fail .InvalidArgument("simulation_flags") }
+    let params = rpc_estimate_start()
+    rpc_transaction_items(mut params, requests)?
+    rpc_estimate_finish(move params, flags.skip_validate, block)?
+}
+
+priv fn rpc_estimate_finish(move params: str, skip_validate: bool, block: BlockId)
+    -> RpcRequest fails { RpcError } {
+    if params.len() > RPC_MAX_REQUEST_BYTES { fail .Limit }
+    params.push("]")
+    rpc_flags(mut params, SimulationFlags { skip_validate })
+    params.push(",\"block_id\":")
+    rpc_block(mut params, block)?
+    rpc_method("starknet_estimateFee", move params)?
+}
+
+priv fn rpc_simulation_start(block: BlockId) -> str fails { RpcError } {
+    let params = std.text.with_capacity(768)
+    params.push("{\"block_id\":")
+    rpc_block(mut params, block)?
+    params.push(",\"transactions\":[")
+    params
+}
+
+priv fn rpc_simulation_finish(move params: str, flags: SimulationFlags)
+    -> RpcRequest fails { RpcError } {
+    if params.len() > RPC_MAX_REQUEST_BYTES { fail .Limit }
+    params.push("]")
+    rpc_flags(mut params, flags)
+    rpc_method("starknet_simulateTransactions", move params)?
+}
+
+pub fn Rpc.simulate_transactions(block: BlockId, requests: [str], flags: SimulationFlags)
+    -> RpcRequest fails { RpcError } {
+    let params = rpc_simulation_start(block)?
+    rpc_transaction_items(mut params, requests)?
+    rpc_simulation_finish(move params, flags)?
+}
+
+/// Simulate a single query-version transaction, using a query signature
+/// unless validation is explicitly skipped.
+pub fn InvokeV3.simulation_request(tx: InvokeV3, block: BlockId, signature: [Felt], flags: SimulationFlags)
+    -> RpcRequest fails { AccountError, RpcError } {
+    let params = rpc_simulation_start(block)?
+    rpc_append_invoke(tx, signature, true, mut params)?
+    rpc_simulation_finish(move params, flags)?
+}
+
+/// Simulate a single query-version transaction, using a query signature
+/// unless validation is explicitly skipped.
+pub fn DeclareV3.simulation_request(tx: DeclareV3, block: BlockId, signature: [Felt], flags: SimulationFlags)
+    -> RpcRequest fails { AccountError, RpcError } {
+    let params = rpc_simulation_start(block)?
+    rpc_append_declare(tx, signature, true, mut params)?
+    rpc_simulation_finish(move params, flags)?
+}
+
+/// Simulate a single query-version transaction, using a query signature
+/// unless validation is explicitly skipped.
+pub fn DeployAccountV3.simulation_request(tx: DeployAccountV3, block: BlockId, signature: [Felt], flags: SimulationFlags)
+    -> RpcRequest fails { AccountError, RpcError } {
+    let params = rpc_simulation_start(block)?
+    rpc_append_deploy_account(tx, signature, true, mut params)?
+    rpc_simulation_finish(move params, flags)?
+}

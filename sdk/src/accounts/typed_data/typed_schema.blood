@@ -1,0 +1,230 @@
+// SNIP-12 schemas are compiled once. The field order comes from the schema.
+// A message object may present those fields in any order.
+namespace starknet
+
+@derive(Copy, Eq, Show)
+pub enum TypedRevision { V0, V1 }
+
+@derive(Copy, Eq, Show)
+pub enum TypedError {
+    Json, Schema, Domain, UnknownType, InvalidValue, InvalidSelector, Duplicate, Limit
+}
+
+priv struct TypedField {
+    name: str
+    target: str
+    contains: str = ""
+    tuple_types: Vec<str> = []
+}
+
+priv struct TypedDef {
+    name: str
+    fields: Vec<TypedField>
+    variants: bool
+    signature: str = ""
+    hash: Felt = Felt { a: 0 }
+}
+
+pub struct TypedSchema {
+    priv revision: TypedRevision
+    priv defs: Vec<TypedDef> = []
+    priv names: std.BTreeMap<str, u64>
+}
+
+pub fn TypedSchema.revision(schema: TypedSchema) -> TypedRevision { schema.revision }
+
+priv fn typed_basic(name: str) -> bool {
+    match name {
+        "felt" | "bool" | "string" | "selector" | "u128" | "i128" | "ContractAddress" |
+        "ClassHash" | "timestamp" | "shortstring" => true
+        _ => false
+    }
+}
+
+priv fn typed_document(text: str) -> std.json.Cursor fails { TypedError, std.json.Bad } {
+    if text.len() > 8388608 { fail TypedError.Limit }
+    let input = std.json.Cursor.new(text)
+    let .Some(_) = input.next_doc()? else { fail TypedError.Json }
+    if !input.at_end() { fail TypedError.Json }
+    std.json.Cursor.new(text)
+}
+
+priv fn typed_name(s: str, revision: TypedRevision) fails { TypedError } {
+    if s.is_empty() || s.len() > 256 { fail .Schema }
+    if revision == .V0 && (s.contains(",") || s.contains("(") || s.contains(")") || s.contains(":")) {
+        fail .Schema
+    }
+}
+
+priv fn type_base(s: str) -> str fails { TypedError } {
+    if s.len() > 256 || s.is_empty() { fail .Schema }
+    let name = s.clone()
+    let n = 0u64
+    while name.ends_with("*") {
+        if n >= 32 { fail .Limit }
+        name = name.strip_suffix("*") ?? ""
+        n += 1
+    }
+    if name.is_empty() || name.contains("*") { fail .Schema }
+    move name
+}
+
+priv fn write_type_name(mut out: str, name: str, revision: TypedRevision) {
+    if revision == .V0 { out.push(name) } else { out.push(std.json.encode(name)) }
+}
+
+priv fn type_signature(def: TypedDef, revision: TypedRevision) -> str {
+    let s = ""
+    write_type_name(mut s, def.name, revision)
+    s.push("(")
+    for i in 0u64..def.fields.len() {
+        if i != 0 { s.push(",") }
+        write_type_name(mut s, def.fields[i].name, revision)
+        s.push(":")
+        if def.variants {
+            s.push("(")
+            for j in 0u64..def.fields[i].tuple_types.len() {
+                if j != 0 { s.push(",") }
+                write_type_name(mut s, def.fields[i].tuple_types[j], revision)
+            }
+            s.push(")")
+        } else if def.fields[i].target == "enum" {
+            write_type_name(mut s, def.fields[i].contains, revision)
+        } else {
+            write_type_name(mut s, def.fields[i].target, revision)
+        }
+    }
+    s.push(")")
+    move s
+}
+
+priv fn typed_add_def(mut schema: TypedSchema, move label: str, raw: std.json.Cursor)
+    fails { TypedError, std.json.Bad } {
+    typed_name(label, schema.revision)?
+    if schema.defs.len() >= 128 { fail TypedError.Limit }
+    if schema.names.contains(label) { fail TypedError.Duplicate }
+    if typed_basic(label) || label.contains("*") || label == "enum" || label == "merkletree" {
+        fail TypedError.Schema
+    }
+    let list = raw
+    let fields: Vec<TypedField> = []
+    let variants = false
+    while list.next_elem()? is .Some(item) {
+        if fields.len() >= 256 { fail TypedError.Limit }
+        let name = item.field("name")?.as_str()?
+        let target = item.field("type")?.as_str()?
+        typed_name(name, schema.revision)?
+        if target.is_empty() || target.len() > 1024 { fail TypedError.Schema }
+        for existing in fields { if existing.name == name { fail TypedError.Duplicate } }
+        let field = TypedField { name: move name, target: move target }
+        let variant = field.target.starts_with("(") && field.target.ends_with(")")
+        if !fields.is_empty() && variant != variants { fail TypedError.Schema }
+        variants = variant
+        if field.target == "enum" || field.target == "merkletree" {
+            if !class_keys(item, ["name", "type", "contains"])? { fail TypedError.Schema }
+            field.contains = item.field("contains")?.as_str()?
+            typed_name(field.contains, schema.revision)?
+        } else {
+            if !class_keys(item, ["name", "type"])? { fail TypedError.Schema }
+            if variant {
+                let start = field.target.strip_prefix("(") ?? ""
+                let tuple = start.strip_suffix(")") ?? ""
+                if !tuple.is_empty() {
+                    for arg in tuple.split(",") {
+                        let element = arg.trim()
+                        typed_name(element, schema.revision)?
+                        field.tuple_types.push(move element)
+                    }
+                }
+            }
+        }
+        fields.push(move field)
+    }
+    if fields.is_empty() { fail TypedError.Schema }
+    let def = TypedDef { name: label.clone(), fields: move fields, variants }
+    def.signature = type_signature(def, schema.revision)
+    schema.names.insert(move label, schema.defs.len())
+    schema.defs.push(move def)
+}
+
+priv fn add_dependency(schema: TypedSchema, target: str, mut seen: [bool], mut pending: Vec<u64>)
+    fails { TypedError } {
+    let name = type_base(target)?
+    if typed_basic(name) { return }
+    let .Some(id) = schema.names.get_cloned(name) else { fail .UnknownType }
+    if !seen[id] {
+        seen[id] = true
+        pending.push(id)
+    }
+}
+
+priv fn typed_hash_definition(schema: TypedSchema, id: u64, sorted: [(str, u64)]) -> Felt fails { TypedError } {
+    let seen = Vec.filled<bool>(schema.defs.len(), false)
+    let pending: Vec<u64> = [id]
+    let n = 0u64
+    while n < pending.len() {
+        let at = pending[n]
+        n += 1
+        for f in schema.defs[at].fields {
+            if schema.defs[at].variants {
+                for arg in f.tuple_types { add_dependency(schema, arg, mut seen, mut pending)? }
+            } else if f.target == "enum" {
+                add_dependency(schema, f.contains, mut seen, mut pending)?
+            } else if f.target != "merkletree" {
+                add_dependency(schema, f.target, mut seen, mut pending)?
+            }
+        }
+    }
+    let signature = schema.defs[id].signature.clone()
+    for entry in sorted {
+        let (_, dep) = entry
+        if seen[dep] {
+            if signature.len() + schema.defs[dep].signature.len() > 524288 { fail .Limit }
+            signature.push(schema.defs[dep].signature)
+        }
+    }
+    starknet_keccak(signature)
+}
+
+priv fn typed_schema(src: std.json.Cursor) -> TypedSchema fails { TypedError, std.json.Bad } {
+    if src.raw()?.len() > 524288 { fail TypedError.Limit }
+    let v0 = src.get_field("StarkNetDomain")?.is_some()
+    let v1 = src.get_field("StarknetDomain")?.is_some()
+    if v0 == v1 { fail TypedError.Domain }
+    let revision: TypedRevision = if v0 { .V0 } else { .V1 }
+    let s = TypedSchema { revision, names: std.BTreeMap.new<str, u64>() }
+    let types = src
+    while types.next_field()? is .Some(field) {
+        typed_add_def(mut s, field.key_str()?, field.value)?
+    }
+    let presets = std.json.Cursor.new(r#"{
+        "u256":[{"name":"low","type":"u128"},{"name":"high","type":"u128"}],
+        "TokenAmount":[{"name":"token_address","type":"ContractAddress"},{"name":"amount","type":"u256"}],
+        "NftId":[{"name":"collection_address","type":"ContractAddress"},{"name":"token_id","type":"u256"}]
+    }"#)
+    while presets.next_field()? is .Some(field) {
+        typed_add_def(mut s, field.key_str()?, field.value)?
+    }
+    let names = s.names.entries_cloned()
+    for i in 0u64..s.defs.len() {
+        let value = typed_hash_definition(s, i, names)?
+        s.defs[i].hash = value
+        if s.defs[i].name == "StarkNetDomain" && s.defs[i].signature != "StarkNetDomain(name:felt,version:felt,chainId:felt)" {
+            fail TypedError.Domain
+        }
+        if s.defs[i].name == "StarknetDomain" && s.defs[i].signature !=
+            r#""StarknetDomain"("name":"shortstring","version":"shortstring","chainId":"shortstring","revision":"shortstring")"# {
+            fail TypedError.Domain
+        }
+    }
+    move s
+}
+
+pub fn TypedSchema.parse(types: str) -> TypedSchema fails { TypedError } {
+    try { typed_schema(typed_document(types)?)? } catch { std.json.Bad { .. } => fail .Json, _ => ? }
+}
+
+pub fn TypedSchema.type_hash(schema: TypedSchema, name: str) -> Felt fails { TypedError } {
+    let .Some(i) = schema.names.get_cloned(name) else { fail .UnknownType }
+    schema.defs[i].hash
+}

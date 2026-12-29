@@ -1,0 +1,217 @@
+namespace starknet
+
+/// A transaction returned by a node. Its hash is carried separately from its
+/// content in getBlockWithReceipts. Use Transaction.from_pair for that shape.
+pub struct Transaction {
+    pub transaction_hash: Felt
+    pub version: Felt
+    pub signature: Vec<Felt>
+    pub content: HistoricalTransaction
+}
+
+pub struct MessageStatus {
+    pub transaction_hash: Felt
+    pub status: TransactionStatus
+}
+
+priv fn rpc_tx_felt(c: std.json.Cursor, key: str) -> Felt fails { RpcError } {
+    rpc_as_felt(rpc_get(c, key)?)?
+}
+
+priv fn rpc_tx_address(c: std.json.Cursor, key: str) -> Felt fails { RpcError } {
+    let address = rpc_tx_felt(c, key)?
+    if !valid_address(address) { fail .InvalidResult }
+    address
+}
+
+priv fn rpc_tx_bound(c: std.json.Cursor, key: str) -> ResourceBounds fails { RpcError } {
+    let bound = rpc_get(c, key)?
+    ResourceBounds {
+        max_amount: rpc_gas(bound, "max_amount")?
+        max_price_per_unit: rpc_price(bound, "max_price_per_unit")?
+    }
+}
+
+priv fn rpc_tx_mode(c: std.json.Cursor, key: str) -> DataAvailabilityMode fails { RpcError } {
+    match rpc_as_str(rpc_get(c, key)?)? {
+        "L1" => .L1
+        "L2" => .L2
+        _ => fail .InvalidResult
+    }
+}
+
+priv fn rpc_tx_common(c: std.json.Cursor, mut remaining: u64) -> (TxV3, V3Resources) fails { RpcError } {
+    let bounds = rpc_get(c, "resource_bounds")?
+    let raw = bounds.get_field("l1_data_gas") catch { std.json.Bad { .. } => fail .InvalidResult }
+    let resources: V3Resources = if raw.is_some() { .All } else { .L1AndL2 }
+    let l1_data_gas = if raw.is_some() { rpc_tx_bound(bounds, "l1_data_gas")? } else { ResourceBounds.new(0, 0) }
+    let tx = TxV3 {
+        nonce: rpc_tx_felt(c, "nonce")?
+        resource_bounds: ResourceBoundsMapping {
+            l1_gas: rpc_tx_bound(bounds, "l1_gas")?
+            l2_gas: rpc_tx_bound(bounds, "l2_gas")?
+            l1_data_gas
+        }
+        tip: rpc_gas(c, "tip")?
+        paymaster_data: rpc_felts(rpc_get(c, "paymaster_data")?, mut remaining)?
+        nonce_data_availability_mode: rpc_tx_mode(c, "nonce_data_availability_mode")?
+        fee_data_availability_mode: rpc_tx_mode(c, "fee_data_availability_mode")?
+    }
+    (move tx, resources)
+}
+
+priv fn rpc_tx_invoke(c: std.json.Cursor, version: Felt, mut remaining: u64) -> HistoricalTransaction fails { RpcError } {
+    if iszero(version) {
+        return .InvokeV0 {
+            contract_address: rpc_tx_address(c, "contract_address")?
+            entry_point_selector: rpc_tx_felt(c, "entry_point_selector")?
+            calldata: rpc_felts(rpc_get(c, "calldata")?, mut remaining)?
+            max_fee: rpc_price(c, "max_fee")?
+        }
+    }
+    let sender = rpc_tx_address(c, "sender_address")?
+    if version == felt(1) {
+        return .InvokeV1 {
+            sender_address: sender
+            calldata: rpc_felts(rpc_get(c, "calldata")?, mut remaining)?
+            max_fee: rpc_price(c, "max_fee")?
+            nonce: rpc_tx_felt(c, "nonce")?
+        }
+    }
+    if version != felt(3) { fail .InvalidResult }
+    let facts: Vec<Felt> = if rpc_opt(c, "proof_facts")? is .Some(items) {
+        rpc_felts(items, mut remaining)?
+    } else { [] }
+    let (tx, resources) = rpc_tx_common(c, mut remaining)?
+    let invoke = InvokeV3 {
+        tx: move tx
+        sender_address: sender
+        calldata: rpc_felts(rpc_get(c, "calldata")?, mut remaining)?
+        account_deployment_data: rpc_felts(rpc_get(c, "account_deployment_data")?, mut remaining)?
+        proof_facts: move facts
+    }
+    .InvokeV3 { tx: move invoke, resources }
+}
+
+priv fn rpc_tx_declare(c: std.json.Cursor, version: Felt, mut remaining: u64) -> HistoricalTransaction fails { RpcError } {
+    let sender_address = rpc_tx_address(c, "sender_address")?
+    let class_hash = rpc_tx_felt(c, "class_hash")?
+    if version == felt(3) {
+        let (tx, resources) = rpc_tx_common(c, mut remaining)?
+        return .DeclareV3 {
+            sender_address, class_hash, resources
+            compiled_class_hash: rpc_tx_felt(c, "compiled_class_hash")?
+            tx: move tx
+            account_deployment_data: rpc_felts(rpc_get(c, "account_deployment_data")?, mut remaining)?
+        }
+    }
+    if !iszero(version) && version != felt(1) && version != felt(2) { fail .InvalidResult }
+    let nonce = rpc_opt_felt(c, "nonce")?
+    let compiled_class_hash = rpc_opt_felt(c, "compiled_class_hash")?
+    if nonce.is_none() != iszero(version) || compiled_class_hash.is_some() != (version == felt(2)) {
+        fail .InvalidResult
+    }
+    let max_fee = rpc_price(c, "max_fee")?
+    if nonce is .Some(n) {
+        if compiled_class_hash is .Some(hash) {
+            return .DeclareV2 { sender_address, class_hash, compiled_class_hash: hash, nonce: n, max_fee }
+        }
+        return .DeclareV1 { sender_address, class_hash, nonce: n, max_fee }
+    }
+    .DeclareV0 { sender_address, class_hash, max_fee }
+}
+
+priv fn rpc_tx_deploy(c: std.json.Cursor, kind: TransactionKind, version: Felt, mut remaining: u64)
+    -> HistoricalTransaction fails { RpcError } {
+    let class_hash = rpc_tx_felt(c, "class_hash")?
+    let salt = rpc_tx_felt(c, "contract_address_salt")?
+    let args = rpc_felts(rpc_get(c, "constructor_calldata")?, mut remaining)?
+    if kind is .Deploy {
+        if !iszero(version) { fail .InvalidResult }
+        return .DeployV0 { class_hash, salt, constructor_calldata: move args }
+    }
+    if version == felt(1) {
+        return .DeployAccountV1 {
+            class_hash
+            salt
+            constructor_calldata: move args
+            max_fee: rpc_price(c, "max_fee")?
+            nonce: rpc_tx_felt(c, "nonce")?
+        }
+    }
+    if version != felt(3) { fail .InvalidResult }
+    let (tx, resources) = rpc_tx_common(c, mut remaining)?
+    let deployment = DeployAccountV3 {
+        tx: move tx
+        class_hash
+        contract_address_salt: salt
+        constructor_calldata: move args
+    }
+    .DeployAccountV3 { tx: move deployment, resources }
+}
+
+priv fn rpc_read_transaction(c: std.json.Cursor, hash: Felt) -> Transaction fails { RpcError } {
+    let kind = rpc_tx_kind(c)?
+    let version = rpc_tx_felt(c, "version")?
+    let remaining = RPC_MAX_ITEMS
+    let signature: Vec<Felt> = if kind is .L1Handler | .Deploy {
+        []
+    } else {
+        rpc_felts(rpc_get(c, "signature")?, mut remaining)?
+    }
+    let content: HistoricalTransaction = match kind {
+        .Invoke => rpc_tx_invoke(c, version, mut remaining)?
+        .Declare => rpc_tx_declare(c, version, mut remaining)?
+        .Deploy | .DeployAccount => rpc_tx_deploy(c, kind, version, mut remaining)?
+        .L1Handler => {
+            if !iszero(version) { fail .InvalidResult }
+            .L1HandlerV0 {
+                contract_address: rpc_tx_address(c, "contract_address")?
+                entry_point_selector: rpc_tx_felt(c, "entry_point_selector")?
+                calldata: rpc_felts(rpc_get(c, "calldata")?, mut remaining)?
+                nonce: felt(rpc_gas(c, "nonce")?)
+            }
+        }
+    }
+    Transaction { transaction_hash: hash, version, signature: move signature, content: move content }
+}
+
+pub fn Transaction.from_cursor(c: std.json.Cursor) -> Transaction fails { RpcError } {
+    rpc_read_transaction(c, rpc_tx_felt(c, "transaction_hash")?)?
+}
+
+/// Read one transaction/receipt pair without decoding the rest of a block.
+pub fn Transaction.from_pair(c: std.json.Cursor) -> (Transaction, TransactionReceipt) fails { RpcError } {
+    let receipt = rpc_receipt(rpc_get(c, "receipt")?)?
+    let transaction = rpc_get(c, "transaction")?
+    if rpc_tx_kind(transaction)? != receipt.kind { fail .InvalidResult }
+    if rpc_opt_felt(transaction, "transaction_hash")? is .Some(hash) && hash != receipt.transaction_hash {
+        fail .InvalidResult
+    }
+    let tx = rpc_read_transaction(transaction, receipt.transaction_hash)?
+    (move tx, move receipt)
+}
+
+pub fn RpcResult.transaction(r: RpcResult) -> Transaction fails { RpcError } {
+    Transaction.from_cursor(r.cursor())?
+}
+
+pub fn RpcNotification.transaction(n: RpcNotification) -> (Transaction, FinalityStatus) fails { RpcError } {
+    if !(n.kind is .NewTransaction) { fail .InvalidResult }
+    let c = n.cursor()
+    let status = rpc_finality(rpc_as_str(rpc_get(c, "finality_status")?)?)?
+    if status is .AcceptedOnL1 { fail .InvalidResult }
+    (Transaction.from_cursor(c)?, status)
+}
+
+pub fn RpcResult.messages_status(r: RpcResult) -> Vec<MessageStatus> fails { RpcError } {
+    let c = r.cursor()
+    let rows: Vec<MessageStatus> = []
+    while rpc_element(mut c)? is .Some(item) {
+        if rows.len() >= RPC_MAX_ITEMS { fail .Limit }
+        let status = rpc_status(item, false)?
+        if status.execution.is_none() { fail .InvalidResult }
+        rows.push(MessageStatus { transaction_hash: rpc_tx_felt(item, "transaction_hash")?, status: move status })
+    }
+    rows
+}

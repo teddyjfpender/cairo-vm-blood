@@ -1,0 +1,217 @@
+// Cairo ABI primitives. All variable sizes are measured in felts except ByteArray.
+namespace starknet
+
+@derive(Copy, Eq, Show, Hash)
+pub struct I128 { pub low: u64, pub high: i64 = 0 }
+
+/// The two input words are little-endian two's complement. A negative
+/// Cairo integer is represented by its residue in the Stark field.
+pub fn I128.to_felt(x: I128) -> Felt {
+    let u = Felt { a: x.low, b: x.high.to_u64() }
+    if x.high >= 0 { u } else { subf(u, Felt { a: 0, c: 1 }) }
+}
+
+pub fn Felt.to_i128(x: Felt) -> I128 fails { CodecError } {
+    if !canonical(x) { fail .NonCanonical }
+    if x.c == 0 && x.d == 0 && x.b >> 63 == 0 { return I128 { low: x.a, high: x.b.to_i64() } }
+    let raw = addf(x, Felt { a: 0, c: 1 })
+    if (raw.c | raw.d) != 0 || raw.b >> 63 != 1 { fail .OutOfRange }
+    I128 { low: raw.a, high: raw.b.to_i64() }
+}
+
+pub struct Calldata { pub words: Vec<Felt> = [] }
+
+pub fn Calldata.new() -> Calldata { Calldata {} }
+
+pub fn Calldata.with_capacity(n: u64) -> Calldata {
+    Calldata { words: Vec.with_capacity<Felt>(n) }
+}
+
+pub fn Calldata.clear(mut out: Calldata) { out.words.clear() }
+
+pub fn Calldata.finish(move out: Calldata) -> Vec<Felt> { move out.words }
+
+pub fn Calldata.push(mut out: Calldata, word: Felt) fails { CodecError } {
+    if !canonical(word) { fail .NonCanonical }
+    out.words.push(word)
+}
+
+pub fn Calldata.push_u64(mut out: Calldata, n: u64) { out.words.push(felt(n)) }
+
+pub fn Calldata.push_bool(mut out: Calldata, flag: bool) {
+    out.push_u64(if flag { 1 } else { 0 })
+}
+
+pub fn Calldata.push_u128(mut out: Calldata, n: U128) { out.words.push(n.to_felt()) }
+
+pub fn Calldata.push_i128(mut out: Calldata, n: I128) { out.words.push(n.to_felt()) }
+
+pub fn Calldata.push_u256(mut out: Calldata, n: U256) {
+    out.push_u128(n.low)
+    out.push_u128(n.high)
+}
+
+pub fn Calldata.push_option(mut out: Calldata, value: Option<Felt>) fails { CodecError } {
+    match value {
+        .Some(word) => {
+            if !canonical(word) { fail .NonCanonical }
+            out.push_u64(0)
+            out.words.push(word)
+        }
+        .None => out.push_u64(1)
+    }
+}
+
+pub fn Calldata.push_array(mut out: Calldata, words: [Felt]) fails { CodecError } {
+    if !valid_words(words) { fail .NonCanonical }
+    out.words.reserve(words.len() + 1)
+    out.push_u64(words.len())
+    for word in words { out.words.push(word) }
+}
+
+/// Full 31-byte words, one right-aligned pending word and its length.
+/// The length carries leading zeros and may be zero at exact boundaries.
+pub fn Calldata.push_bytes(mut out: Calldata, bytes: [u8]) {
+    let full = bytes.len() / 31
+    out.words.reserve(full + 3)
+    out.push_u64(full)
+    for i in 0u64..full {
+        let start = i * 31
+        out.words.push(Felt {
+            d: std.bytes.load_u64_be(bytes, start) >> 8,
+            c: std.bytes.load_u64_be(bytes, start + 7),
+            b: std.bytes.load_u64_be(bytes, start + 15),
+            a: std.bytes.load_u64_be(bytes, start + 23)
+        })
+    }
+    let rest = bytes[full * 31..]
+    let pending = felt(0)
+    for byte in rest {
+        pending.d = (pending.d << 8) | (pending.c >> 56)
+        pending.c = (pending.c << 8) | (pending.b >> 56)
+        pending.b = (pending.b << 8) | (pending.a >> 56)
+        pending.a = (pending.a << 8) | byte.to_u64()
+    }
+    out.words.push(pending)
+    out.push_u64(rest.len())
+}
+
+pub fn Calldata.push_string(mut out: Calldata, text: str) { out.push_bytes(text) }
+
+/// Cursor over borrowed calldata. Failed top-level reads do not consume words.
+@derive(Copy)
+pub struct CairoReader {
+    priv words: [Felt]
+    priv offset: u64 = 0
+}
+
+pub fn CairoReader.new(words: [Felt]) -> CairoReader { CairoReader { words } }
+
+pub fn CairoReader.remaining(r: CairoReader) -> u64 { r.words.len() - r.offset }
+
+pub fn CairoReader.finish(r: CairoReader) fails { CodecError } {
+    if r.remaining() != 0 { fail .TrailingData }
+}
+
+priv fn CairoReader.peek(r: CairoReader) -> Felt fails { CodecError } {
+    if r.remaining() == 0 { fail .Truncated }
+    let x = r.words[r.offset]
+    if !canonical(x) { fail .NonCanonical }
+    x
+}
+
+pub fn CairoReader.read(mut r: CairoReader) -> Felt fails { CodecError } {
+    let x = r.peek()?
+    r.offset += 1
+    x
+}
+
+pub fn CairoReader.read_u64(mut r: CairoReader) -> u64 fails { CodecError } {
+    let x = r.peek()?.to_u64()?
+    r.offset += 1
+    x
+}
+
+pub fn CairoReader.read_bool(mut r: CairoReader) -> bool fails { CodecError } {
+    let x = r.peek()?.to_u64()?
+    if x > 1 { fail .InvalidTag }
+    r.offset += 1
+    x == 1
+}
+
+pub fn CairoReader.read_u128(mut r: CairoReader) -> U128 fails { CodecError } {
+    let x = r.peek()?.to_u128()?
+    r.offset += 1
+    x
+}
+
+pub fn CairoReader.read_i128(mut r: CairoReader) -> I128 fails { CodecError } {
+    let x = r.peek()?.to_i128()?
+    r.offset += 1
+    x
+}
+
+pub fn CairoReader.read_u256(mut r: CairoReader) -> U256 fails { CodecError } {
+    if r.remaining() < 2 { fail .Truncated }
+    let low = r.words[r.offset].to_u128()?
+    let high = r.words[r.offset + 1].to_u128()?
+    r.offset += 2
+    U256 { low, high }
+}
+
+pub fn CairoReader.read_option(mut r: CairoReader) -> Option<Felt> fails { CodecError } {
+    let tag = r.peek()?.to_u64()?
+    if tag == 1 {
+        r.offset += 1
+        return .None
+    }
+    if tag != 0 { fail .InvalidTag }
+    if r.remaining() < 2 { fail .Truncated }
+    let x = r.words[r.offset + 1]
+    if !canonical(x) { fail .NonCanonical }
+    r.offset += 2
+    .Some(x)
+}
+
+pub fn CairoReader.read_array(mut r: CairoReader) -> [Felt] fails { CodecError } {
+    let n = r.peek()?.to_u64()?
+    if n > r.remaining() - 1 { fail .Truncated }
+    let start = r.offset + 1
+    if !valid_words(r.words[start..start + n]) { fail .NonCanonical }
+    r.offset = start + n
+    r.words[start..start + n]
+}
+
+priv fn decode_bytes(words: [Felt]) -> (Vec<u8>, u64) fails { CodecError } {
+    if words.len() < 3 { fail .Truncated }
+    let full = words[0].to_u64()?
+    if full > words.len() - 3 { fail .Truncated }
+    let len = words[full + 2].to_u64()?
+    if len > 30 { fail .Length }
+    let pending = felt_bytes(words[full + 1])
+    for i in 0u64..32 - len {
+        if pending[i] != 0 { fail .NonCanonical }
+    }
+    let bytes = Vec.with_capacity_u8(full * 31 + len)
+    for i in 1u64..full + 1 {
+        let x = words[i]
+        if x.d >> 56 != 0 { fail .NonCanonical }
+        let buf = felt_bytes(x)
+        bytes.push_bytes(buf[1..])
+    }
+    bytes.push_bytes(pending[32 - len..])
+    (move bytes, full + 3)
+}
+
+pub fn CairoReader.read_bytes(mut r: CairoReader) -> Vec<u8> fails { CodecError } {
+    let (bytes, n) = decode_bytes(r.words[r.offset..])?
+    r.offset += n
+    move bytes
+}
+
+pub fn CairoReader.read_string(mut r: CairoReader) -> str fails { CodecError } {
+    let (bytes, n) = decode_bytes(r.words[r.offset..])?
+    let .Ok(text) = try bytes.into_str() else { fail .InvalidUtf8 }
+    r.offset += n
+    move text
+}

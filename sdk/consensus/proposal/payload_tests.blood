@@ -1,0 +1,387 @@
+// Identities and fixture values from candidate-value at baafacf8.
+// BLAKE2s values independently computed with the Python standard library.
+namespace proposal
+
+priv const TEST_LIMITS: Limits = Limits { max_txs: 16, max_payload_bytes: 16777216, max_class_bytes: 8388608 }
+priv fn f(n: u64) -> starknet.Felt { starknet.felt(n) }
+
+priv fn test_bounds() -> ResourceBounds {
+    ResourceBounds {
+        l1_gas: starknet.ResourceBounds.new(16, 32),
+        l2_gas: starknet.ResourceBounds.new(48, 64),
+        l1_data_gas: .Some(starknet.ResourceBounds.new(80, 96))
+    }
+}
+
+priv fn test_invoke() -> Transaction {
+    .Invoke(InvokeV3 {
+        sender_address: f(0xacc), calldata: [f(1), f(2)], signature: [f(3)],
+        resource_bounds: test_bounds(), tip: 7, fee_data_availability_mode: .L2
+    })
+}
+
+priv fn test_declare() -> Transaction {
+    let bounds = test_bounds()
+    bounds.l1_data_gas = .None
+    .Declare(DeclareV3 {
+        sender_address: f(0xacc), compiled_class_hash: f(0xcc), signature: [f(4), f(5)],
+        nonce: f(1), class_hash: f(0xc1), resource_bounds: move bounds,
+        class: SierraClass {
+            sierra_program: [f(0x11), f(0x22), f(0x33)],
+            external: [starknet.SierraEntryPoint { selector: f(0xe1), function_idx: 0 }],
+            abi: "[]"
+        }
+    })
+}
+
+priv fn test_deploy() -> Transaction {
+    .DeployAccount(DeployAccountV3 {
+        signature: [f(6)], contract_address_salt: f(0x5a17), constructor_calldata: [f(0x9b)],
+        class_hash: f(0xc2), resource_bounds: test_bounds(), tip: 1,
+        paymaster_data: [f(8)], nonce_data_availability_mode: .L2
+    })
+}
+
+priv fn test_handler() -> Transaction {
+    .L1Handler(L1Handler {
+        nonce: 3, contract_address: f(0xc0), entry_point_selector: f(0xe2),
+        calldata: [f(0xe7)], paid_fee_on_l1: starknet.U128 { low: 1000 }
+    })
+}
+
+priv fn check_payload(txs: [Transaction], size: u64, expected_id: str, commitment: str) fails { Error } {
+    let limits = TEST_LIMITS
+    let bytes = encode(txs, limits)?
+    assert bytes.len() == size
+    assert encoded_len(txs, limits)? == size
+    for i in 0u64..bytes.len() {
+        if i < 13 { assert (try validate(bytes[..i], limits)) is .Err(.BadMagic) }
+        else { assert (try validate(bytes[..i], limits)) is .Err(.Truncated) }
+    }
+    let extended = bytes.clone()
+    extended.push_byte(0)
+    assert (try validate(extended, limits)) is .Err(.Trailing)
+    let id = payload_id_of(bytes, limits)?
+    assert std.enc.hex_str(id) == expected_id
+    assert std.enc.hex_str(payload_commitment(bytes)) == commitment
+    let owned = decode(bytes, limits)?
+    assert owned.len() == txs.len()
+    assert encode(owned, limits)? == bytes
+    let view = inspect(bytes, limits)?
+    assert view.id() == id && view.count().to_u64() == txs.len()
+    assert view.commitment() == payload_commitment(bytes)
+    let cursor = view.entries()
+    let builder = PayloadBuilder.with_capacity(limits, size)?
+    let rebuilt = PayloadBuilder.new(limits)?
+    for i in 0u64..txs.len() {
+        assert owned[i] == txs[i]
+        let .Some(raw) = cursor.next() else { assert false }
+        assert raw.len() == entry_len(txs[i], limits)?
+        assert raw.len() == entry_size(txs[i], limits)?
+        assert raw[0] == txs[i].tag()
+        assert decode_entry(raw, limits)? == txs[i]
+        let buf: Vec<u8> = []
+        encode_entry_into(mut buf, txs[i], limits)?
+        assert raw.eq(buf)
+        builder.push(txs[i])?
+        rebuilt.push_entry(raw)?
+    }
+    assert cursor.next().is_none()
+    assert builder.bytes().eq(bytes)
+    assert builder.id() == id && builder.count() == view.count()
+    assert rebuilt.bytes().eq(bytes)
+    assert rebuilt.commitment() == view.commitment()
+    builder.reset()
+    assert builder.count() == 0 && builder.len() == PAYLOAD_HEADER_BYTES
+    assert validate(builder.bytes(), limits)? == 0
+    assert PayloadBuilder.finish(move rebuilt) == bytes
+}
+
+test "v1 canonical payload lengths, SHA3 identities and proven-path BLAKE2s commitments" {
+    check_payload([], 19,
+        "cb7de505ea66f8ac4a8eb1523e2571b118f6a055981fcad2a41baa815d76aadffabf7c9cac470698d555186fc5a4b060",
+        "402527056824e4a9fd628eed28de789472084bed50cafd1561670049a72163d6")?
+    check_payload([test_invoke()], 284,
+        "b263a2f778a40e43e1848ad0face71b97d58a02188b6b9d9a67fed0442a5a8905da9995142c3771e4147c18262553816",
+        "9462baa2263eb32a645bb3d2351da52856296a8e0d8d86f9eb44c8f27839f2f4")?
+    check_payload([test_declare()], 452,
+        "c78cd6cec7b4dc7659a4071272493c4f2a4689b67bb26eadb24737fe3611f9d8be3d70ab46a763b4209eb926dbe9cfcd",
+        "e0008d53bf0dbf3b850b00ec4574040a3c23fe489fe896dff71edc16e0305844")?
+    check_payload([test_deploy()], 311,
+        "324f2d655220a518dde3fa80ccfd615917a1a0d4b413df557b0ef7399ce93d7987ff95430fd16c2ed3354828dd1fb01a",
+        "2b6331086f265876d24df604484cb298180241d1a93c74513b834cddb7692a9c")?
+    check_payload([test_handler()], 180,
+        "b4c352512e427d428d81783ba77da43f01ed95daf15496000be5f0aeadf0e3d4eeb70e86211ec56d55747e356cf96429",
+        "c7816227b80f6c441bf07c9da492befbfe24d3be8b22d988dc7118916ea1b8f0")?
+    check_payload([test_deploy(), test_declare(), test_invoke()], 1009,
+        "970ea01b8b809dce78c4aec985ff60560546917c7b26920f0b0e0d9dbbd0d6c41f108e41576c2eeb74538e8a25ba4431",
+        "2acec085d09c726a39321d0dcf5529da9e70d9644cbaf479ab7ad2416fbc234c")?
+}
+
+priv fn rejected(bytes: [u8], limits: Limits) {
+    let scan: Option<u32> = try validate(bytes, limits)
+    let full: Option<Vec<Transaction>> = try decode(bytes, limits)
+    assert scan.is_none()
+    assert full.is_none()
+}
+
+test "inclusive frame and class bounds, count checks and atomic appends" {
+    let tx = test_declare()
+    let exact = Limits.v1(1, 452, 165)
+    let raw = encode([tx.clone()], exact)?
+    assert validate(raw, exact)? == 1
+    assert entry_len(tx, exact)? == 433
+    let small = Limits.v1(1, 452, 164)
+    assert (try entry_len(tx, small)) is .Err(.ClassBytes)
+    assert (try encode([tx.clone()], small)) is .Err(.ClassBytes)
+    rejected(raw, small)
+    rejected(raw, Limits.v1(0, 452, 165))
+    rejected(raw, Limits.v1(1, 451, 165))
+    assert (try encode([], Limits.v1(0, 18, 0))) is .Err(.PayloadBytes)
+    assert encode([], Limits.v1(0, 19, 0))?.len() == PAYLOAD_HEADER_BYTES
+    let prefix: Vec<u8> = [0xabu8, 0xcdu8]
+    let bad: Transaction = .Invoke(InvokeV3 {
+        sender_address: f(1), account_deployment_data: [starknet.Felt { a: 1, d: 0x0800000000000011 }]
+    })
+    assert (try entry_len(bad, TEST_LIMITS)) is .Err(.NonCanonicalFelt)
+    assert (try encode_into(mut prefix, [tx.clone(), bad.clone()], TEST_LIMITS)) is .Err(.NonCanonicalFelt)
+    assert prefix == [0xabu8, 0xcdu8]
+    encode_into(mut prefix, [tx.clone()], exact)?
+    assert prefix[2..].eq(raw)
+    let b = PayloadBuilder.new(Limits.v1(2, 452, 165))?
+    b.push(tx)?
+    assert (try b.push(test_invoke())) is .Err(.PayloadBytes)
+    assert b.bytes().eq(raw)
+    b.reset()
+    assert (try b.push(bad)) is .Err(.NonCanonicalFelt)
+    assert b.count() == 0 && b.len() == 19
+    b.push(tx)?
+    let it = b.entries()
+    let .Some(entry) = it.next() else { assert false }
+    assert entry.eq(raw[19..])
+    assert it.next().is_none()
+    assert (try b.push_entry([1u8])) is .Err(.PayloadBytes)
+    assert b.count() == 1 && b.bytes().eq(raw)
+}
+
+test "version, count, exact body lengths, strict enum bytes and field prime" {
+    let tx: Transaction = .Invoke(InvokeV3 { sender_address: f(2) })
+    let raw = encode([tx], TEST_LIMITS)?
+    let open = Limits.v1(0xffffffff, std.u64.MAX, std.u64.MAX)
+    assert raw.len() == 164
+    for end in 0u64..raw.len() { rejected(raw[..end], open) }
+    for at in [0u64, 13, 14, 15, 18, 19, 20, 23, 24, 56, 60, 144, 153, 157, 161, 162, 163] {
+        let malformed = raw.clone()
+        malformed[at] = 255
+        rejected(malformed, open)
+    }
+    let dev = raw.clone()
+    dev[14] = 2
+    dev[19] = 32
+    assert (try validate(dev, open)) is .Err(.BadVersion)
+    dev[14] = 1
+    assert (try validate(dev, open)) is .Err(.UnknownTag)
+    let invalid = raw.clone()
+    invalid.push_byte(0)
+    assert (try validate(invalid, open)) is .Err(.Trailing)
+    std.bytes.store_u32_be_slice(mut invalid, 20, 141)
+    assert (try validate(invalid, open)) is .Err(.LengthMismatch)
+    let last = raw.clone()
+    std.bytes.store_u64_be_slice(mut last, 24, 0x0800000000000011)
+    last[55] = 0
+    assert validate(last, open)? == 1
+    last[55] = 1
+    rejected(last, open)
+    let huge = raw.clone()
+    std.bytes.store_u32_be_slice(mut huge, 15, 0xffffffff)
+    rejected(huge, open)
+    std.bytes.store_u32_be_slice(mut huge, 15, 1)
+    std.bytes.store_u32_be_slice(mut huge, 56, 0xffffffff)
+    rejected(huge, open)
+}
+
+test "empty present proof facts never encode or decode" {
+    let facts: Transaction = .Invoke(InvokeV3 { sender_address: f(2), proof_facts: .Some([]) })
+    assert (try entry_len(facts, TEST_LIMITS)) is .Err(.EmptyProofFacts)
+    assert (try entry_size(facts, TEST_LIMITS)) is .Err(.EmptyProofFacts)
+    assert (try encode([facts], TEST_LIMITS)) is .Err(.EmptyProofFacts)
+    let raw = encode([Transaction.Invoke(InvokeV3 { sender_address: f(2) })], TEST_LIMITS)?
+    raw[163] = 1
+    raw.push_u32_be(0)
+    std.bytes.store_u32_be_slice(mut raw, 20, 144)
+    assert (try validate(raw, TEST_LIMITS)) is .Err(.EmptyProofFacts)
+    assert (try decode(raw, TEST_LIMITS)) is .Err(.EmptyProofFacts)
+    let full: Transaction = .Invoke(InvokeV3 {
+        sender_address: f(2), account_deployment_data: [f(3)], proof_facts: .Some([f(4), f(5)])
+    })
+    let encoded = encode([full.clone()], TEST_LIMITS)?
+    assert decode(encoded, TEST_LIMITS)?[0] == full
+    assert validate(encoded, TEST_LIMITS)? == 1
+}
+
+test "Sierra version is ASCII, ABI is exact UTF-8 and entry point counts are bounded" {
+    let encoded = encode([test_declare()], TEST_LIMITS)?
+    let start = encoded.len() - 165
+    let bad = encoded.clone()
+    bad[start + 102] = 128
+    assert (try validate(bad, TEST_LIMITS)) is .Err(.NotAscii)
+    bad = encoded.clone()
+    bad[451] = 255
+    assert (try validate(bad, TEST_LIMITS)) is .Err(.NotUtf8)
+    rejected(bad, TEST_LIMITS)
+    bad = encoded.clone()
+    std.bytes.store_u32_be_slice(mut bad, start + 107, 0xffffffff)
+    rejected(bad, TEST_LIMITS)
+    let tx: Transaction = .Declare(DeclareV3 {
+        sender_address: f(2), compiled_class_hash: f(3), class_hash: f(4),
+        class: SierraClass { abi: "τ🐺", contract_class_version: "v1", l1_handler: [
+            starknet.SierraEntryPoint { selector: f(123), function_idx: std.u64.MAX }
+        ] }
+    })
+    let raw = encode([tx.clone()], TEST_LIMITS)?
+    assert decode(raw, TEST_LIMITS)?[0] == tx
+    assert validate(raw, TEST_LIMITS)? == 1
+}
+
+test "accepted one-byte mutations exactly re-encode and scan agrees with owned decode" {
+    let bytes = encode([test_invoke(), test_declare(), test_deploy(), test_handler()], TEST_LIMITS)?
+    for i in 0u64..bytes.len() {
+        bytes[i] ^= 0x80
+        let txs: Option<Vec<Transaction>> = try decode(bytes, TEST_LIMITS)
+        let scan: Option<u32> = try validate(bytes, TEST_LIMITS)
+        assert txs.is_some() == scan.is_some()
+        if txs is .Some(value) { assert encode(value, TEST_LIMITS)? == bytes }
+        bytes[i] ^= 0x80
+    }
+}
+
+priv fn stored_tx() -> starknet.TxV3 {
+    starknet.TxV3 {
+        nonce: f(0), tip: 7, fee_data_availability_mode: .L2,
+        resource_bounds: starknet.ResourceBoundsMapping {
+            l1_gas: starknet.ResourceBounds.new(16, 32),
+            l2_gas: starknet.ResourceBounds.new(48, 64),
+            l1_data_gas: starknet.ResourceBounds.new(80, 96)
+        }
+    }
+}
+
+test "stored rows use the same bytes and reject incompatible metadata atomically" {
+    let row = starknet.StoredTransaction {
+        hash: f(99), contract_address: f(0xacc), arrived_at: 123, signature: [f(3)],
+        payload: .Invoke(starknet.InvokeV3 {
+            tx: stored_tx(), sender_address: f(0xacc), calldata: [f(1), f(2)]
+        })
+    }
+    let b = PayloadBuilder.new(TEST_LIMITS)?
+    assert stored_entry_len(row, .None, TEST_LIMITS)? == entry_len(test_invoke(), TEST_LIMITS)?
+    assert stored_entry_size(row, .None, TEST_LIMITS)? == entry_size(test_invoke(), TEST_LIMITS)?
+    b.push_stored(row, .None)?
+    let bytes = encode([test_invoke()], TEST_LIMITS)?
+    assert b.bytes().eq(bytes)
+    row.contract_address = f(0)
+    assert (try b.push_stored(row, .None)) is .Err(.WrongSender)
+    row.contract_address = f(0xacc)
+    row.payload = .Invoke(starknet.InvokeV3 {
+        tx: stored_tx(), sender_address: f(0xacc), calldata: [], proof: [3]
+    })
+    assert (try b.push_stored(row, .None)) is .Err(.Unsupported)
+    assert b.bytes().eq(bytes)
+    let sierra = starknet.FlattenedSierraClass {
+        sierra_program: [f(1), f(2)], entry_points_by_type: starknet.EntryPointsByType {}, abi: "[]"
+    }
+    assert (try b.push_stored(row, .Some(sierra))) is .Err(.UnexpectedClass)
+    row.payload = .Declare(starknet.StoredDeclare {
+        tx: stored_tx(), sender_address: f(0xacc), compiled_class_hash: f(44), class_hash: f(55),
+        converted_class: [0xff, 0x01]
+    })
+    assert (try b.push_stored(row, .None)) is .Err(.MissingClass)
+    let n = stored_entry_len(row, .Some(sierra), TEST_LIMITS)?
+    assert stored_entry_size(row, .Some(sierra), TEST_LIMITS)? == n
+    b.push_stored(row, .Some(sierra))?
+    assert b.len() == bytes.len() + n
+    row.payload = .DeployAccount(starknet.DeployAccountV3 {
+        tx: stored_tx(), contract_address_salt: f(12), class_hash: f(33), constructor_calldata: [f(44)]
+    })
+    b.push_stored(row, .None)?
+    row.payload = .L1Handler(starknet.StoredHandler {
+        version: f(0), nonce: 3, contract_address: f(0xacc), entry_point_selector: f(0xe2),
+        calldata: [f(4)], paid_fee_on_l1: starknet.U128 { low: 7, high: 3 }
+    })
+    assert (try b.push_stored(row, .None)) is .Err(.Unsupported)
+    row.signature.clear()
+    b.push_stored(row, .None)?
+    let txs = decode(b.bytes(), TEST_LIMITS)?
+    let .Declare(decl) = txs[1] else { assert false }
+    assert decl.class.abi == sierra.abi && decl.class.sierra_program == sierra.sierra_program
+    assert decl.class_hash == f(55) && decl.compiled_class_hash == f(44)
+    let .DeployAccount(deploy) = txs[2] else { assert false }
+    assert deploy.contract_address_salt == f(12) && deploy.class_hash == f(33)
+    let .L1Handler(handler) = txs[3] else { assert false }
+    assert handler.paid_fee_on_l1.high == 3 && handler.calldata == [f(4)]
+    assert encode(txs, TEST_LIMITS)?.len() == b.len()
+}
+
+test "one last append rolls back in place, never accepting a forged offset" {
+    let b = PayloadBuilder.new(TEST_LIMITS)?
+    assert (try b.rollback_last(0)) is .Err(.InvalidRollback)
+    let empty = b.len()
+    b.push(test_handler())?
+    let one = b.len()
+    let id = b.id()
+    assert id == payload_digest(b.bytes())
+    b.push(test_declare())?
+    let two = b.len()
+    assert (try b.rollback_last(empty)) is .Err(.InvalidRollback)
+    assert (try b.rollback_last(one + 1)) is .Err(.InvalidRollback)
+    assert (try b.push_entry([0u8])) is .Err(.Truncated)
+    assert b.len() == two && b.count() == 2
+    b.rollback_last(one)?
+    assert b.count() == 1 && b.id() == id
+    assert (try b.rollback_last(empty)) is .Err(.InvalidRollback)
+    let wire = encode([test_invoke()], TEST_LIMITS)?
+    b.push_entry(wire[PAYLOAD_HEADER_BYTES..])?
+    b.rollback_last(one)?
+    assert b.id() == id && validate(b.bytes(), TEST_LIMITS)? == 1
+    b.reset()
+    assert (try b.rollback_last(one)) is .Err(.InvalidRollback)
+    b.push(test_invoke())?
+    b.rollback_last(empty)?
+    assert b.bytes().eq(encode([], TEST_LIMITS)?)
+}
+
+test "grouped writes preserve every limb, strict canonicality and rollback across tail lengths" {
+    let prefix: Vec<u8> = [0xabu8, 0xcdu8]
+    let b = PayloadBuilder.new(TEST_LIMITS)?
+    b.push(test_invoke())?
+    let before = b.id()
+    let high = starknet.Felt { a: 0, d: 0x0800000000000011 }
+    let invalid = starknet.Felt { a: 1, d: 0x0800000000000011 }
+    let words: Vec<starknet.Felt> = []
+    for n in 0u64..19 {
+        words.push(if n % 5 == 2 { high } else {
+            starknet.Felt { a: n, b: n + 50, c: n + 80, d: n + 100 }
+        })
+        let tx: Transaction = .Invoke(InvokeV3 { sender_address: f(2), calldata: words.clone() })
+        let size = entry_size(tx, TEST_LIMITS)?
+        assert size == 145 + 32 * (n + 1)
+        assert entry_len(tx, TEST_LIMITS)? == size
+        let raw = encode([tx.clone()], TEST_LIMITS)?
+        assert raw.len() == size + PAYLOAD_HEADER_BYTES
+        assert decode(raw, TEST_LIMITS)?[0] == tx
+        for i in 0u64..n + 1 {
+            let at = 60 + 32 * i
+            assert raw[at..at + 32].eq(starknet.felt_bytes(words[i]))
+            let bad = words.clone()
+            bad[i] = invalid
+            let broken: Transaction = .Invoke(InvokeV3 { sender_address: f(2), calldata: move bad })
+            // Structural measurement assumes previously validated words.
+            assert entry_size(broken, TEST_LIMITS)? == size
+            assert (try entry_len(broken, TEST_LIMITS)) is .Err(.NonCanonicalFelt)
+            assert (try b.push(broken)) is .Err(.NonCanonicalFelt)
+            assert (try encode_into(mut prefix, [broken], TEST_LIMITS)) is .Err(.NonCanonicalFelt)
+            assert prefix == [0xabu8, 0xcdu8]
+        }
+    }
+    assert b.id() == before
+}

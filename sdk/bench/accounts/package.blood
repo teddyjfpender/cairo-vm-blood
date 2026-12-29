@@ -1,0 +1,6 @@
+Package {
+    name: "acctinterop"
+    entry: "acctinterop.main"
+    deps: [Dep { name: "starknet", caps: [.Clock, .Fs, .Net, .Random] }]
+    caps: [.Clock, .Fs, .Net, .Random, .Stdio]
+}

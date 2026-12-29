@@ -14,3 +14,25 @@ are data for local proof checks. The host SDK does not use them.
 Raw aggregate measurements are included to allow offline recomputation
 of the published comparisons. External oracle captures, compiler
 distributions and peer implementations are not distributed here.
+
+## starknet.blood
+
+The SDK adapts [field arithmetic](blood/field.blood) and the [Poseidon schedule](blood/hash.blood)
+to the `starknet` namespace. Its native APIs and tests use the
+following compatibility references under Apache 2.0.
+
+- [starknet-rust 941f286b](https://github.com/software-mansion/starknet-rust/tree/941f286b34fc453c0de9d52fcb187281c9a2fa8f)
+  supplies reference algorithms, contract fixtures, message and typed data
+  test vectors. The independent Rust verifier uses a separate checkout.
+- [Perseverance baafacf8](https://github.com/starknet-innovation/perseverance/tree/baafacf8c9a62832d825d9c4b7d08b05399e36e4)
+  supplies the admission policies, transaction formats and gossip profiles.
+  The optional peer builders compile selected upstream modules, transaction
+  types and the database writer from a user-supplied checkout.
+
+The historical transaction tests use public mainnet inputs and outputs
+from `resources/transaction_hash.json` in
+[starknet_api 0.21.0-rc.1](https://crates.io/crates/starknet_api/0.21.0-rc.1).
+
+The SDK's Blood source adapts these formats to explicit ownership, bounded
+buffers and services. Source repositories, toolchains and external test
+programs are separate from the installed package.

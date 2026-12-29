@@ -1,0 +1,63 @@
+// Select k priority heads without cloning the ready index or leasing senders.
+// The highest remaining entry is always the root of an unexplored subtree.
+namespace starknet
+
+@derive(Copy, Eq, Ord)
+priv struct HeadCandidate {
+    rank: u64
+    address: NonceKey
+    index: u64
+}
+
+/// A reusable, point-in-time list of transaction IDs. The list does not
+/// reserve transactions. Check IDs again if the pool changed after selection.
+pub struct ReadyBatch {
+    priv ids: Vec<Felt> = []
+    priv frontier: std.BinaryHeap<HeadCandidate> = std.BinaryHeap.new<HeadCandidate>()
+}
+
+pub fn ReadyBatch.new() -> ReadyBatch { ReadyBatch {} }
+
+pub fn ReadyBatch.hashes(batch: ReadyBatch) -> [Felt] { batch.ids }
+
+priv fn visit_head(pool: AdmissionPool, index: u64, mut frontier: std.BinaryHeap<HeadCandidate>) {
+    let entry = pool.ready.entries[index]
+    let address = nonce_key(pool.accounts[entry.id].address)
+    frontier.push(HeadCandidate { rank: entry.rank, address, index })
+}
+
+priv fn enqueue_children(pool: AdmissionPool, index: u64, mut frontier: std.BinaryHeap<HeadCandidate>) {
+    let size = pool.ready.entries.len()
+    let left = 2 * index + 1
+    if left < size { visit_head(pool, left, mut frontier) }
+    if left + 1 < size { visit_head(pool, left + 1, mut frontier) }
+}
+
+/// Replace the batch with at most limit different senders' ready heads in
+/// pop_ready order. Uses O(k log(k + 1)) time and O(k) auxiliary space for
+/// k selected IDs, even if the pool contains many more senders.
+pub fn AdmissionPool.ready_batch(pool: AdmissionPool, limit: u64, mut batch: ReadyBatch) {
+    batch.ids.clear()
+    let size = pool.ready.entries.len()
+    let count = std.num.min(size, limit)
+    if count == 0 { return }
+    batch.ids.reserve(count)
+    let index = 0u64
+    loop {
+        let owner = pool.ready.entries[index].id
+        let head = pool.accounts[owner].head
+        batch.ids.push(pool.slots[head].tx.hash)
+        if batch.ids.len() == count { break }
+        enqueue_children(pool, index, mut batch.frontier)
+        let .Some(best) = batch.frontier.pop() else { break }
+        index = best.index
+    }
+    batch.frontier.clear()
+}
+
+/// Only committed rows can be selected. On error the output is empty.
+pub fn DurablePool.ready_batch(pool: DurablePool, limit: u64, mut batch: ReadyBatch) fails { JournalError } {
+    batch.ids.clear()
+    visible(pool)?
+    pool.state.pool.ready_batch(limit, mut batch)
+}

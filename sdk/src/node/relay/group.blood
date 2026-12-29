@@ -1,0 +1,93 @@
+// A compact, independently owned Push or Response for handing batches across
+// task boundaries. Only transaction payloads are retained. Lengths, network
+// headers and transaction tags are rebuilt when encoding.
+namespace starknet
+
+@derive(Copy)
+priv struct GroupEnd { end: u32, kind: RelayTxKind }
+
+pub struct RelayGroup {
+    priv kind: RelayKind
+    priv data: std.bytes.Bytes
+    priv ends: Vec<GroupEnd>
+}
+
+pub fn RelayGroup.new(kind: RelayKind) -> RelayGroup fails { RelayError } {
+    if kind != .Push && kind != .Response { fail .Kind }
+    RelayGroup { kind, data: std.bytes.Bytes.new(), ends: [] }
+}
+
+pub fn RelayGroup.len(group: RelayGroup) -> u64 { group.ends.len() }
+
+pub fn RelayGroup.kind(group: RelayGroup) -> RelayKind { group.kind }
+
+pub fn RelayGroup.payload_bytes(group: RelayGroup) -> u64 { group.data.len() }
+
+pub fn RelayGroup.clear(mut group: RelayGroup) {
+    group.ends.clear()
+    group.data.clear()
+}
+
+priv fn group_append(mut group: RelayGroup, kind: RelayTxKind, payload: [u8]) {
+    group.data.push_bytes(payload)
+    group.ends.push(GroupEnd { end: group.data.len().to_u32(), kind })
+}
+
+pub fn RelayGroup.push(mut group: RelayGroup, kind: RelayTxKind, payload: [u8]) fails { RelayError } {
+    let count = group.ends.len() + 1
+    if count > 64 { fail .Count }
+    if payload.is_empty() || payload.len() > RELAY_MAX_ITEM { fail .ItemSize }
+    if group.kind == .Push && kind == .Declare { fail .DeclareInPush }
+    if RELAY_HEADER + 2 + 5 * count + group.data.len() + payload.len() > group.kind.byte_limit() { fail .Oversize }
+    group_append(mut group, kind, payload)
+}
+
+pub fn RelayGroup.item(group: RelayGroup, index: u64) -> RelayItemView fails { RelayError } {
+    if index >= group.ends.len() { fail .Index }
+    let start = if index == 0 { 0u64 } else { group.ends[index - 1].end.to_u64() }
+    let item = group.ends[index]
+    RelayItemView { kind: item.kind, payload: group.data.view_of()[start..item.end.to_u64()] }
+}
+
+/// Capture a validated frame in two reusable allocations, independent of
+/// the number of transactions. No wire header bytes are retained.
+pub fn RelayFrame.capture(frame: RelayFrame, mut group: RelayGroup) fails { RelayError } {
+    let it = frame.items()?
+    group.clear()
+    group.kind = frame.kind()
+    group.ends.reserve(frame.len())
+    group.data.reserve(frame.bytes().len() - RELAY_HEADER - 2 - 5 * frame.len())
+    while it.next() is .Some(item) {
+        group_append(mut group, item.kind, item.payload)
+    }
+}
+
+pub fn RelayFrame.own_items(frame: RelayFrame) -> RelayGroup fails { RelayError } {
+    let group = RelayGroup.new(frame.kind())?
+    frame.capture(mut group)?
+    move group
+}
+
+pub fn RelayNetwork.encode_group_into(net: RelayNetwork, group: RelayGroup, mut out: Vec<u8>)
+    fails { RelayError } {
+    let count = group.ends.len()
+    if group.kind == .Push && count == 0 { fail .Count }
+    let size = RELAY_HEADER + 2 + count * 5 + group.data.len()
+    relay_header(net, group.kind, size, mut out)
+    out.push_u16_be(count.to_u16())
+    let start = 0u64
+    for part in group.ends {
+        let end = part.end.to_u64()
+        let code: u8 = match part.kind { .Invoke => 1, .DeployAccount => 2, .Declare => 3 }
+        out.push_byte(code)
+        out.push_u32_be((end - start).to_u32())
+        out.push_bytes(group.data.view_of()[start..end])
+        start = end
+    }
+}
+
+pub fn RelayNetwork.encode_group(net: RelayNetwork, group: RelayGroup) -> Vec<u8> fails { RelayError } {
+    let result: Vec<u8> = []
+    net.encode_group_into(group, mut result)?
+    move result
+}

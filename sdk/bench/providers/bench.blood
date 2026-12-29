@@ -1,0 +1,125 @@
+// In-process measurements. The paired cases process the same response bytes
+// and build the same batches. No I/O is included in the timed loops.
+namespace rpcinterop
+
+priv fn batch_64(mut batch: starknet.RpcBatch, req: starknet.RpcRequest, first: u64, mut text: str)
+    -> u64 fails { starknet.RpcError } {
+    batch.reset(first)
+    for _ in 0..64 { let _ = batch.push(req)? }
+    std.text.clear(mut text)
+    batch.encode_into(mut text)?
+    text.len() ^ text.byte(23).to_u64()
+}
+
+pub fn bench_batch_64_reuse(mut b: std.perf.Bencher) -> u64 {
+    let batch = starknet.RpcBatch.new(0)
+    let request = starknet.Rpc.chain_id()
+    let text = ""
+    let .Ok(_) = try batch_64(mut batch, request, 100000, mut text) else { return 0 }
+    let sum = 0u64
+    let first = 100000u64
+    while b.step() {
+        let .Ok(n) = try batch_64(mut batch, request, first.black_box(), mut text) else { return 0 }
+        sum = sum.wrapping_add(n)
+        first = 100000 + ((first - 100000 + 64) % 100000)
+    }
+    sum
+}
+
+pub fn bench_batch_64_fresh(mut b: std.perf.Bencher) -> u64 {
+    let request = starknet.Rpc.chain_id()
+    let sum = 0u64
+    let first = 100000u64
+    while b.step() {
+        let batch = starknet.RpcBatch.new(0)
+        let text = ""
+        let .Ok(n) = try batch_64(mut batch, request, first.black_box(), mut text) else { return 0 }
+        sum = sum.wrapping_add(n)
+        first = 100000 + ((first - 100000 + 64) % 100000)
+    }
+    sum
+}
+
+priv fn fixture() -> str {
+    let body = "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":["
+    for i in 0..64 {
+        if i != 0 { body.push(",") }
+        body.push("\"")
+        starknet.push_hex(mut body, starknet.Felt { a: i + 1, d: 0x07ffffffffffffff })
+        body.push("\"")
+    }
+    body.push("]}")
+    body
+}
+
+pub fn bench_call_64_reuse(mut b: std.perf.Bencher) -> u64 {
+    let decoder = starknet.RpcDecoder.new()
+    let text = fixture()
+    let out = Vec.with_capacity<starknet.Felt>(64)
+    let sum = 0u64
+    while b.step() {
+        out.clear()
+        if (try decoder.append_felts(7u64.black_box(), text, mut out)).is_err() { return 0 }
+        sum = sum.wrapping_add(out[63].a)
+    }
+    sum
+}
+
+pub fn bench_call_64_owned(mut b: std.perf.Bencher) -> u64 {
+    let call = starknet.Call { to: starknet.felt(1), selector: starknet.felt(2), calldata: [] }
+    let .Ok(request) = try starknet.Rpc.call(call, .Latest) else { return 0 }
+    let text = fixture()
+    let sum = 0u64
+    while b.step() {
+        let .Ok(reply) = try request.decode(7u64.black_box(), text) else { return 0 }
+        let .Ok(out) = try reply.as_felts() else { return 0 }
+        sum = sum.wrapping_add(out[63].a)
+    }
+    sum
+}
+
+// Start each iteration from the same typed V3 transaction and produce
+// identical estimateFee parameters. Both paths include field validation.
+priv fn estimate_64_fixture() -> starknet.InvokeV3 fails { starknet.AccountError } {
+    let words = Vec.with_capacity<starknet.Felt>(64)
+    for i in 0u64..64 { words.push(starknet.Felt { a: i + 1, d: 0x07ffffffffffffff }) }
+    starknet.InvokeV3 {
+        sender_address: starknet.felt(42), tx: starknet.TxV3.draft(starknet.felt(1), 0)?,
+        calldata: move words
+    }
+}
+
+priv fn estimate_64(tx: starknet.InvokeV3, block: starknet.BlockId, direct: bool)
+    -> starknet.RpcRequest fails { starknet.AccountError, starknet.RpcError } {
+    if direct { return tx.estimate_request(block, [], true)? }
+    let query = tx.broadcast_json([], true)?
+    starknet.Rpc.estimate_fee([move query], starknet.SimulationFlags { skip_validate: true }, block)?
+}
+
+test "estimate benchmarks compare the same request" {
+    let tx = estimate_64_fixture()?
+    let typed = estimate_64(tx, .Number(100000), true)?
+    let json = estimate_64(tx, .Number(100000), false)?
+    assert typed.encode(7)? == json.encode(7)?
+}
+
+priv fn run_estimate_64(mut b: std.perf.Bencher, direct: bool) -> u64 {
+    let .Ok(tx) = try estimate_64_fixture() else { return 0 }
+    let sum = 0u64
+    while b.step() {
+        let block = starknet.BlockId.Number(100000u64.black_box())
+        let pending: Option<starknet.RpcRequest> = try estimate_64(tx, block, direct)
+        let .Some(request) = pending else { return 0 }
+        let bytes = request.parameters()
+        sum = sum.wrapping_add(bytes.len() ^ bytes.byte(bytes.len() - 5).to_u64())
+    }
+    sum
+}
+
+pub fn bench_estimate_64_direct(mut b: std.perf.Bencher) -> u64 {
+    run_estimate_64(mut b, true)
+}
+
+pub fn bench_estimate_64_json(mut b: std.perf.Bencher) -> u64 {
+    run_estimate_64(mut b, false)
+}

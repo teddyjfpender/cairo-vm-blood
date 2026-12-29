@@ -1,0 +1,124 @@
+namespace bindgen
+
+priv fn signature(table: Table, method: Method, block: bool) -> str {
+    let out = ""
+    if !method.constructor { out.push("contract: ${table.owner}") }
+    if block { out.push(", block: starknet.BlockId") }
+    for arg in method.args {
+        if !out.is_empty() { out.push(", ") }
+        out.push("arg_${arg.name}: ${input_type(table, arg.id)}")
+    }
+    move out
+}
+
+priv fn selector_constant(mut out: str, key: str, selector: starknet.Felt) {
+    out.push("pub const $key: starknet.Felt = starknet.Felt {\n")
+    out.push("    a: ${selector.a}, b: ${selector.b}, c: ${selector.c}, d: ${selector.d},\n}\n\n")
+}
+
+priv fn check_address(mut out: str) {
+    out.push("    if !starknet.canonical(contract.address) { fail .NonCanonical }\n")
+    out.push("    if starknet.normalize_address(contract.address) != contract.address { fail .OutOfRange }\n")
+}
+
+priv fn builder(mut out: str, table: Table, prefix: str, method: Method) fails { Error } {
+    let args = signature(table, method, false)
+    let owner = table.owner
+    let name = method.name
+    let key = "${std.text.ascii_upper_str(prefix)}_${std.text.ascii_upper_str(name)}_SELECTOR"
+    if method.constructor {
+        out.push("/// Cairo deployment calldata.\n")
+        out.push("pub fn $owner.$name($args) -> Vec<starknet.Felt> fails { starknet.CodecError } {\n")
+    } else {
+        let selector = starknet.selector(method.wire) catch { _ => fail .InvalidIdentifier(method.wire.clone()) }
+        selector_constant(mut out, key, selector)
+        out.push("/// Build a call to ${method.wire}.\n")
+        out.push("pub fn $owner.$name($args) -> starknet.Call fails { starknet.CodecError } {\n")
+        check_address(mut out)
+    }
+    out.push("    let data = starknet.Calldata.with_capacity(${method.words})\n")
+    for arg in method.args {
+        let call = write_call(prefix, arg.id, "arg_${arg.name}")
+        out.push("    $call\n")
+    }
+    if method.constructor { out.push("    starknet.Calldata.finish(move data)\n}\n\n") }
+    else {
+        out.push("    starknet.Call { to: contract.address, selector: $key, calldata: starknet.Calldata.finish(move data) }\n}\n\n")
+    }
+}
+
+priv fn decoder(mut out: str, table: Table, prefix: str, method: Method) {
+    let owner = table.owner
+    let name = method.name
+    let ty = table.types[method.result].ty
+    let call = read_call(table, prefix, method.result)
+    out.push("/// Reject trailing words and malformed Cairo values.\n")
+    out.push("pub fn $owner.decode_$name(words: [starknet.Felt]) -> $ty fails { starknet.CodecError } {\n")
+    out.push("    if words.len() > 262144 { fail .Length }\n")
+    out.push("    let input = starknet.CairoReader.new(words)\n")
+    if table.types[method.result].kind == .Unit {
+        out.push("    input.finish()?\n}\n\n")
+    } else {
+        out.push("    let budget = 1048576u64\n")
+        out.push("    let value = $call\n")
+        out.push("    input.finish()?\n")
+        out.push("    move value\n}\n\n")
+    }
+    if method.view {
+        let args = signature(table, method, true)
+        let invoke = "contract.$name("
+        for i in 0u64..method.args.len() {
+            if i != 0 { invoke.push(", ") }
+            invoke.push("arg_${method.args[i].name}")
+        }
+        invoke.push(")?")
+        out.push("/// Call ${method.wire} at the supplied block through the active provider.\n")
+        out.push("pub fn $owner.read_$name($args) -> $ty\n")
+        out.push("    needs { starknet.AccountProvider } fails { starknet.CodecError, starknet.RpcError } {\n")
+        out.push("    let request = starknet.Rpc.call($invoke, block)?\n")
+        out.push("    let words = starknet.AccountProvider.send(request)?.as_felts()?\n")
+        out.push("    $owner.decode_$name(words)?\n}\n\n")
+    }
+}
+
+/// Emit one deterministic Blood source file for a modern Starknet ABI,
+/// flattened class or Sierra artifact. This operation requires no services.
+pub fn generate(json: str, ns: str, owner: str) -> str fails { Error } {
+    generate_source(json, ns, owner, false)?
+}
+
+/// Generate a decoder and filter for indexers, resolving only event payload
+/// types. The ordinary generator remains strict about callable signatures.
+pub fn generate_events(json: str, ns: str, owner: str) -> str fails { Error } {
+    generate_source(json, ns, owner, true)?
+}
+
+priv fn generate_source(json: str, ns: str, owner: str, events_only: bool) -> str fails { Error } {
+    check_names(ns, owner)?
+    let schema = parse_abi(json, events_only) catch { std.json.Bad { .. } => fail .InvalidJson, _ => ? }
+    let table = Table {
+        owner: owner.clone(),
+        ids: std.BTreeMap.new<str, u64>(),
+        symbols: std.BTreeMap.new<str, u64>()
+    }
+    let endpoints = methods(schema, mut table)?
+    let events = event_plan(schema, mut table, endpoints)?
+    mark_codecs(mut table)
+    let prefix = snake(owner)
+    let out = "// Generated by starknet-bindgen. Regenerate from the contract ABI.\nnamespace $ns\n\n"
+    out.push("@derive(Copy)\npub struct $owner { pub address: starknet.Felt }\n\n")
+    for i in 0u64..table.types.len() {
+        let node = table.types[i]
+        declaration(mut out, table, node)
+        if node.write { writer(mut out, table, prefix, i) }
+        if node.read && node.kind != .Unit { reader(mut out, table, prefix, i) }
+        if out.len() > MAX_SOURCE { fail .Limit("8 MiB generated source") }
+    }
+    emit_events(mut out, table, prefix, events)?
+    for method in endpoints {
+        builder(mut out, table, prefix, method)?
+        if !method.constructor { decoder(mut out, table, prefix, method) }
+        if out.len() > MAX_SOURCE { fail .Limit("8 MiB generated source") }
+    }
+    move out
+}

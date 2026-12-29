@@ -1,0 +1,142 @@
+// Sorted-pair Merkle trees for Starknet applications, matching starknet-rust.
+// Leaves are already hashed. Odd levels have one implicit zero sibling.
+// Use a domain-separated leaf hash and check the expected proof depth.
+namespace starknet
+
+@derive(Copy, Eq, Show)
+pub enum MerkleHash { Pedersen, Poseidon }
+
+@derive(Copy, Eq, Show)
+pub enum MerkleError { Empty, InvalidIndex, ZeroLeaf, InvalidFelt }
+
+pub struct MerkleTree {
+    priv nodes: Vec<Felt>
+    priv count: u64
+    priv depth: u64
+    priv method: MerkleHash
+}
+
+priv fn merkle_pair(method: MerkleHash, x: Felt, y: Felt, table: Option<view PedersenTable>) -> Felt {
+    let reversed = felt_lt(y, x)
+    let a = if reversed { y } else { x }
+    let b = if reversed { x } else { y }
+    if method == .Poseidon { return poseidon_hash(a, b) }
+    if table is .Some(t) { return t.hash(a, b) }
+    pedersen(a, b)
+}
+
+pub fn MerkleHash.hash(method: MerkleHash, a: Felt, b: Felt) -> Felt requires canonical(a) && canonical(b) {
+    merkle_pair(method, a, b, .None)
+}
+
+priv fn check_leaves(leaves: [Felt]) fails { MerkleError } {
+    if leaves.is_empty() { fail .Empty }
+    for leaf in leaves {
+        if iszero(leaf) { fail .ZeroLeaf }
+        if !canonical(leaf) { fail .InvalidFelt }
+    }
+}
+
+// A single packed breadth-first allocation. Compute sibling offsets from
+// level widths so proofs do not require a separate table of pointers.
+priv fn build_tree(leaves: [Felt], method: MerkleHash, table: Option<view PedersenTable>)
+    -> MerkleTree fails { MerkleError } {
+    check_leaves(leaves)?
+    let count = leaves.len()
+    let width = count
+    let depth = 0u64
+    let total = count
+    while width > 1 {
+        width = (width + 1) / 2
+        total += width
+        depth += 1
+    }
+    let nodes = Vec.with_capacity<Felt>(total)
+    for leaf in leaves { nodes.push(leaf) }
+    let start = 0u64
+    width = count
+    while width > 1 {
+        let i = 0u64
+        while i < width {
+            let left = nodes[start + i]
+            let right = if i + 1 < width { nodes[start + i + 1] } else { felt(0) }
+            nodes.push(merkle_pair(method, left, right, table))
+            i += 2
+        }
+        start += width
+        width = (width + 1) / 2
+    }
+    MerkleTree { nodes: move nodes, count, depth, method }
+}
+
+pub fn MerkleTree.new(leaves: [Felt], method: MerkleHash) -> MerkleTree fails { MerkleError } {
+    build_tree(leaves, method, .None)?
+}
+
+/// Reuse a precomputed Pedersen table across tree builds.
+pub fn PedersenTable.tree(table: PedersenTable, leaves: [Felt]) -> MerkleTree fails { MerkleError } {
+    build_tree(leaves, .Pedersen, .Some(table))?
+}
+
+pub fn MerkleTree.root(tree: MerkleTree) -> Felt { tree.nodes[tree.nodes.len() - 1] }
+
+pub fn MerkleTree.depth(tree: MerkleTree) -> u64 { tree.depth }
+
+pub fn MerkleTree.leaves(tree: MerkleTree) -> [Felt] { tree.nodes[..tree.count] }
+
+pub fn MerkleTree.proof_into(tree: MerkleTree, index: u64, mut proof: Vec<Felt>) fails { MerkleError } {
+    if index >= tree.count { fail .InvalidIndex }
+    proof.clear()
+    proof.reserve(tree.depth)
+    let start = 0u64
+    let width = tree.count
+    let at = index
+    while width > 1 {
+        let sibling = at ^ 1
+        proof.push(if sibling >= width { felt(0) } else { tree.nodes[start + sibling] })
+        start += width
+        width = (width + 1) / 2
+        at /= 2
+    }
+}
+
+pub fn MerkleTree.proof(tree: MerkleTree, index: u64) -> Vec<Felt> fails { MerkleError } {
+    let proof: Vec<Felt> = []
+    tree.proof_into(index, mut proof)?
+    move proof
+}
+
+pub fn verify_proof(root: Felt, leaf: Felt, proof: [Felt], method: MerkleHash) -> bool {
+    if !canonical(root) || !canonical(leaf) || iszero(leaf) || proof.len() > 64 { return false }
+    let value = leaf
+    for sibling in proof {
+        if !canonical(sibling) { return false }
+        value = method.hash(value, sibling)
+    }
+    value == root
+}
+
+pub fn MerkleTree.verify(tree: MerkleTree, leaf: Felt, proof: [Felt]) -> bool {
+    proof.len() == tree.depth && verify_proof(tree.root(), leaf, proof, tree.method)
+}
+
+/// Root-only reduction reuses its input buffer. All leaves are checked
+/// before the first mutation. No tree or scratch allocations are needed.
+pub fn merkle_root(mut leaves: [Felt], method: MerkleHash) -> Felt fails { MerkleError } {
+    check_leaves(leaves)?
+    reduce_merkle(mut leaves, method)
+}
+
+priv fn reduce_merkle(mut leaves: [Felt], method: MerkleHash) -> Felt requires !leaves.is_empty() {
+    let count = leaves.len()
+    while count > 1 {
+        let i = 0u64
+        while i < count {
+            let right = if i + 1 < count { leaves[i + 1] } else { felt(0) }
+            leaves[i / 2] = method.hash(leaves[i], right)
+            i += 2
+        }
+        count = (count + 1) / 2
+    }
+    leaves[0]
+}

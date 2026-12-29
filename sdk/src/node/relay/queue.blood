@@ -1,0 +1,157 @@
+// A single dispatcher owns the queue. Transport peer IDs are assigned
+// stable u64 handles by the caller for the lifetime of any queued work.
+namespace starknet
+
+@derive(Copy, Eq, Show)
+pub enum RelayOffer { Queued, Busy, Duplicate, KnownTransaction(Felt) }
+
+pub struct ValidationJob {
+    pub peer: u64
+    pub item: RelayItem
+    pub digest: RelayDigest
+}
+
+priv struct WorkSlot {
+    next: u64 = NO_SLOT
+    job: Option<ValidationJob> = .None
+}
+
+@derive(Copy)
+priv struct PeerShare {
+    peer: u64
+    first: u64 = NO_SLOT
+    last: u64 = NO_SLOT
+    count: u64 = 0
+    bytes: u64 = 0
+    next: u64 = NO_SLOT
+}
+
+pub struct ValidationQueue {
+    priv max_items: u64
+    priv max_bytes: u64
+    priv shares: Vec<PeerShare> = []
+    priv by_peer: Map<u64, u64> = Map.new<u64, u64>()
+    priv first: u64 = NO_SLOT
+    priv last: u64 = NO_SLOT
+    priv free_share: u64 = NO_SLOT
+    priv work: Vec<WorkSlot> = []
+    priv free_work: u64 = NO_SLOT
+    priv items: u64 = 0
+    priv bytes: u64 = 0
+}
+
+pub fn ValidationQueue.new(max_items: u64, max_bytes: u64) -> ValidationQueue {
+    ValidationQueue { max_items, max_bytes }
+}
+
+pub fn ValidationQueue.len(q: ValidationQueue) -> u64 { q.items }
+
+pub fn ValidationQueue.payload_bytes(q: ValidationQueue) -> u64 { q.bytes }
+
+pub fn ValidationQueue.peers(q: ValidationQueue) -> u64 { q.by_peer.len() }
+
+pub fn ValidationQueue.share(q: ValidationQueue, peer: u64) -> (u64, u64) {
+    let .Some(i) = q.by_peer.get_cloned(peer) else { return (0, 0) }
+    (q.shares[i].count, q.shares[i].bytes)
+}
+
+priv fn schedule_peer(mut q: ValidationQueue, index: u64) {
+    q.shares[index].next = NO_SLOT
+    if q.last == NO_SLOT { q.first = index }
+    else { q.shares[q.last].next = index }
+    q.last = index
+}
+
+priv fn start_share(mut q: ValidationQueue, peer: u64) -> u64 {
+    let id = q.free_share
+    if id == NO_SLOT {
+        id = q.shares.len()
+        q.shares.push(PeerShare { peer })
+    } else {
+        q.free_share = q.shares[id].next
+        q.shares[id] = PeerShare { peer }
+    }
+    q.by_peer.insert(peer, id)
+    schedule_peer(mut q, id)
+    id
+}
+
+// As in mc-tx-relay, a peer must fit its existing share plus this item
+// into the remaining free space on both axes. No peers need preallocation.
+priv fn has_share(q: ValidationQueue, index: u64, len: u64) -> bool {
+    let items = q.max_items - q.items
+    let bytes = q.max_bytes - q.bytes
+    if items == 0 || len > bytes { return false }
+    index == NO_SLOT || (q.shares[index].count < items && q.shares[index].bytes <= bytes - len)
+}
+
+priv fn enqueue(mut q: ValidationQueue, index: u64, move job: ValidationJob) {
+    let n = job.item.payload.len()
+    let id = q.free_work
+    if id == NO_SLOT {
+        id = q.work.len()
+        q.work.push(WorkSlot { job: .Some(move job) })
+    } else {
+        q.free_work = q.work[id].next
+        q.work[id] = WorkSlot { job: .Some(move job) }
+    }
+    let prev = q.shares[index].last
+    if prev == NO_SLOT { q.shares[index].first = id }
+    else { q.work[prev].next = id }
+    q.shares[index].last = id
+    q.shares[index].count += 1
+    q.shares[index].bytes += n
+    q.items += 1
+    q.bytes += n
+}
+
+/// Offers copy the payload only after duplicate and fair-share checks.
+/// A busy verdict leaves the item retryable and does not occupy the cache.
+pub fn ValidationQueue.offer(mut q: ValidationQueue, mut seen: RelaySeen, peer: u64,
+    item: RelayItemView, now: u64) -> RelayOffer fails { RelayError } {
+    let n = item.payload.len()
+    if n == 0 || n > RELAY_MAX_ITEM { fail .ItemSize }
+    let digest = relay_digest(item.kind, item.payload)
+    match seen.bytes_seen(digest, now) {
+        .Admitted(hash) => { return .KnownTransaction(hash) }
+        .Known => { return .Duplicate }
+        .Missing => {}
+    }
+    let owner = q.by_peer.get_cloned(peer) ?? NO_SLOT
+    if !has_share(q, owner, n) { return .Busy }
+    if owner == NO_SLOT { owner = start_share(mut q, peer) }
+    let bytes = Vec.with_capacity_u8(n)
+    bytes.push_bytes(item.payload)
+    let owned = RelayItem { kind: item.kind, payload: move bytes }
+    enqueue(mut q, owner, ValidationJob { peer, item: move owned, digest })
+    seen.record(digest, .None, .Pending, now)
+    .Queued
+}
+
+/// One job per peer per round, FIFO within a peer. A successful pop
+/// releases its queued byte budget before the validator starts work.
+pub fn ValidationQueue.pop(mut q: ValidationQueue) -> Option<ValidationJob> {
+    let owner = q.first
+    if owner == NO_SLOT { return .None }
+    let id = q.shares[owner].first
+    let result = std.mem.replace(mut q.work[id].job, .None)
+    let .Some(job) = result else { return .None }
+    let n = job.item.payload.len()
+    q.shares[owner].first = q.work[id].next
+    q.work[id].next = q.free_work
+    q.free_work = id
+    q.shares[owner].count -= 1
+    q.shares[owner].bytes -= n
+    q.first = q.shares[owner].next
+    if q.first == NO_SLOT { q.last = NO_SLOT }
+    if q.shares[owner].count == 0 {
+        let _ = q.by_peer.remove(q.shares[owner].peer)
+        q.shares[owner].next = q.free_share
+        q.free_share = owner
+    } else {
+        schedule_peer(mut q, owner)
+    }
+    q.items -= 1
+    q.bytes -= n
+    .Some(move job)
+}

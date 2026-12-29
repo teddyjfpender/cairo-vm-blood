@@ -1,0 +1,61 @@
+namespace proposalbench
+
+priv fn row(i: u64, accounts: u64) -> starknet.StoredTransaction {
+    let sender = starknet.felt(i % accounts + 1)
+    let bound = starknet.ResourceBounds.new(0, 0)
+    let tx = starknet.TxV3 {
+        nonce: starknet.felt(i / accounts), tip: (i * 73 + 19) % 251,
+        resource_bounds: starknet.ResourceBoundsMapping { l1_gas: bound, l2_gas: bound, l1_data_gas: bound }
+    }
+    starknet.StoredTransaction {
+        hash: starknet.felt(i + 1), contract_address: sender, arrived_at: i + 1,
+        payload: .Invoke(starknet.InvokeV3 { sender_address: sender, tx: move tx, calldata: [] })
+    }
+}
+
+priv fn select(mut pool: starknet.AdmissionPool, rows: [starknet.StoredTransaction],
+               budget: u64, copy: bool, verify: bool) -> u64 needs { std.sys.Stdio }
+    fails { BenchError, starknet.AdmissionError, std.sys.IoError } {
+    let lease = pool.reserve_candidate(0, budget, budget)?
+    defer pool.close_candidate(move lease)
+    if lease.len() != std.num.min(budget, rows.len()) { fail BenchError.Mismatch }
+    let checksum = 0u64
+    let bytes: Vec<u8> = []
+    if verify { bytes.reserve_u8(8 * lease.len()) }
+    if copy {
+        let batch = Vec.with_capacity<starknet.StoredTransaction>(lease.len())
+        for i in 0u64..lease.len() {
+            let .Some(item) = pool.offer(lease, i) else { fail BenchError.Mismatch }
+            batch.push(rows[item.payload_id].clone())
+        }
+        for i in 0u64..batch.len().black_box() {
+            checksum += batch[i].arrived_at
+            if verify { bytes.push_u64_le(batch[i].arrived_at) }
+        }
+    } else {
+        for i in 0u64..lease.len().black_box() {
+            let .Some(item) = pool.offer(lease, i) else { fail BenchError.Mismatch }
+            let arrived = rows[item.payload_id].arrived_at
+            checksum += arrived
+            if verify { bytes.push_u64_le(arrived) }
+        }
+    }
+    if verify { std.sys.Stdio.write_out(bytes)? }
+    checksum
+}
+
+priv fn reserve(run: Run, accounts: u64, depth: u64, budget: u64, copy: bool) needs { std.sys.Stdio }
+    fails { BenchError, starknet.AdmissionError, std.sys.IoError } {
+    let n = accounts * depth
+    let pool = starknet.AdmissionPool.new(starknet.PoolLimits { max_transactions: n, max_bytes: std.u64.MAX })?
+    let rows = Vec.with_capacity<starknet.StoredTransaction>(n)
+    for i in 0u64..n {
+        rows.push(row(i, accounts))
+        let _ = pool.insert(rows[i].admission(i), starknet.felt(0), n)?
+    }
+    let sum = 0u64
+    let start = std.perf.now_ns()
+    for _ in 0u64..run.loops { sum += select(mut pool, rows, budget.black_box(), copy, run.verify.black_box())? }
+    report(run, start, sum)?
+    if pool.len() != n || pool.ready_accounts() != accounts { fail BenchError.Mismatch }
+}

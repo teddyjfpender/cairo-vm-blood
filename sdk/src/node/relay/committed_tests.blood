@@ -1,0 +1,35 @@
+namespace starknet
+
+test "outbound publication requires a committed matching network and bypasses encoding on duplicate hits" {
+    provide { std.sim.SimDisk, std.sys.SimFs } {
+        let net = test_relay_network()
+        let q = DurablePool.open("/relay", net, checkpoint_limits(), .Strict)?
+        defer q.discard()
+        let link = RelayLink.new(net, LinkLimits { linger_ms: 0 })?
+        let scratch = "untouched"
+        let id = felt(18)
+        let _ = q.stage(queued(0, 1, 18), felt(0), 19)?
+        let before: Option<LinkOffer> = try link.offer_committed(q, id, 19, mut scratch)
+        assert before.is_none() && link.len() == 0 && scratch == "untouched"
+        let _ = q.commit()?
+        let wrong = test_relay_network()
+        wrong.chain[0] ^= 1
+        let other = RelayLink.new(wrong, LinkLimits {})?
+        let misplaced: Option<LinkOffer> = try other.offer_committed(q, id, 20, mut scratch)
+        assert misplaced.is_none() && other.len() == 0 && scratch == "untouched"
+        assert link.offer_committed(q, id, 20, mut scratch)? == .Queued
+        let expected = scratch.clone()
+        scratch = "unchanged"
+        assert link.offer_committed(q, id, 21, mut scratch)? == .Pending
+        let wire: Vec<u8> = []
+        let .Push(ticket) = link.poll(22, mut wire)? else { fail RelayError.Kind }
+        let items = net.inspect(.Request, wire)?.items()?
+        assert items.next() is .Some(item) && item.kind == .Invoke && std.bytes.eq(item.payload, expected)
+        assert link.ack(ticket, net.encode(.Ack)?, 23)? is .Some(stats) && stats.delivered == 1
+        assert link.offer_committed(q, id, 24, mut scratch)? == .Known && scratch == "unchanged"
+        assert q.stage_remove(id)?
+        let _ = q.commit()?
+        let removed: Option<LinkOffer> = try link.offer_committed(q, id, 25, mut scratch)
+        assert removed.is_none() && link.len() == 0
+    }
+}

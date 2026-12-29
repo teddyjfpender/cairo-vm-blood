@@ -1,0 +1,154 @@
+namespace starknet
+
+priv fn ticket(address: u64, nonce: u64, tip: u64, seq: u64) -> Admission {
+    Admission {
+        hash: felt(seq), sender: felt(address), nonce: felt(nonce), tip, arrived_at: seq,
+        payload_bytes: 32, payload_id: seq
+    }
+}
+
+priv fn pool_fixture() -> AdmissionPool fails { AdmissionError } {
+    AdmissionPool.new(PoolLimits { max_transactions: 1024, max_bytes: 1048576 })?
+}
+
+test "admission blocks gaps, promotes one head, and orders ties by greater address" {
+    let p = pool_fixture()?
+    let removed: Vec<Admission> = []
+    let z = felt(0)
+    let _ = p.insert(ticket(2, 2, 100, 1), z, 1)?
+    assert p.ready_accounts() == 0 && p.pop_ready() is .None
+    let _ = p.insert(ticket(1, 0, 1, 2), z, 2)?
+    let _ = p.insert(ticket(2, 0, 1, 3), z, 3)?
+    let _ = p.insert(ticket(2, 1, 5, 4), z, 4)?
+    assert p.ready_accounts() == 2 && p.len() == 4
+    let .Some(tx) = p.pop_ready() else { fail AdmissionError.Missing }
+    assert tx.payload_id == 3 && p.ready_accounts() == 1
+    let .Some(next) = p.peek() else { fail AdmissionError.Missing }
+    assert next.payload_id == 2
+    p.advance(felt(2), felt(1), mut removed)?
+    let .Some(ready) = p.peek() else { fail AdmissionError.Missing }
+    assert ready.payload_id == 4
+    p.advance(felt(2), felt(3), mut removed)?
+    assert removed.len() == 2 && removed[0].payload_id == 4 && removed[1].payload_id == 1
+    assert p.accounts() == 1 && p.ready_accounts() == 1
+    assert p.remove(felt(2))? is .Some(_)
+    assert p.len() == 0 && p.charged_bytes() == 0 && p.accounts() == 0
+}
+
+test "admission decisions are atomic at quota and replacement boundaries" {
+    let p = AdmissionPool.new(PoolLimits {
+        max_transactions: 1, max_bytes: POOL_ENTRY_CHARGE + 32, max_declares: 0
+    })?
+    let zero = felt(0)
+    let _ = p.insert(ticket(10, 0, 8, 1), zero, 4)?
+    assert (try p.insert(ticket(10, 0, 8, 1), zero, 4)) is .Err(.Duplicate)
+    assert (try p.insert(ticket(10, 0, 8, 2), zero, 4)) is .Err(.TipBump)
+    assert (try p.insert(ticket(11, 0, 8, 2), zero, 4)) is .Err(.Full)
+    let more = ticket(10, 0, 9, 2)
+    more.payload_bytes = std.u64.MAX
+    assert (try p.insert(move more, zero, 4)) is .Err(.ByteLimit)
+    let decl = ticket(10, 0, 9, 2)
+    decl.kind = .Declare
+    assert (try p.insert(move decl, zero, 4)) is .Err(.DeclareLimit)
+    assert p.contains(felt(1)) && !p.contains(felt(2))
+    let .Some(old) = p.insert(ticket(10, 0, 9, 2), zero, 4)? else { fail AdmissionError.Missing }
+    assert old.payload_id == 1 && p.len() == 1 && p.charged_bytes() == POOL_ENTRY_CHARGE + 32
+    assert !p.contains(felt(1)) && p.contains(felt(2))
+    assert sufficient_bump(8, 9, 1250)
+    assert !sufficient_bump(std.u64.MAX, std.u64.MAX, 1)
+    assert sufficient_bump(std.u64.MAX, std.u64.MAX, 0)
+}
+
+test "admission expiry follows replacement and respects consumer leases" {
+    let p = AdmissionPool.new(PoolLimits { max_transactions: 4, max_bytes: 4096, ttl_ms: 10 })?
+    let z = felt(0)
+    let removed: Vec<Admission> = []
+    assert (try p.insert(ticket(1, 0, 1, 1), z, 11)) is .Err(.TooOld)
+    let _ = p.insert(ticket(1, 0, 1, 2), z, 11)?
+    let _ = p.insert(ticket(2, 0, 2, 3), z, 11)?
+    let _ = p.insert(ticket(2, 0, 3, 9), z, 11)?
+    let hold = p.reserve_next()?
+    let hash = hold.hash()
+    let replace = try p.insert(ticket(2, 0, 20, 10), z, 11)
+    let removal = try p.remove(hash)
+    p.expire(21, 4, mut removed)
+    let released = p.release(move hold)
+    assert hash == felt(9) && released
+    assert replace is .Err(.Reserved) && removal is .Err(.Reserved)
+    assert removed.len() == 1 && removed[0].payload_id == 2
+    p.expire(21, 1, mut removed)
+    assert p.len() == 0 && removed.len() == 2 && removed[1].payload_id == 9
+    let _ = p.insert(ticket(3, 0, 1, 22), z, 22)?
+    let lease = p.reserve_next()?
+    let committed = p.commit(move lease)
+    assert committed is .Some(_) && p.len() == 0 && p.ready_accounts() == 0
+}
+
+test "admission orders deep shuffled queues and reuses released slots" {
+    let p = pool_fixture()?
+    let z = felt(0)
+    let removed: Vec<Admission> = []
+    for _ in 0u64..4 {
+        for i in 0u64..1024 {
+            let nonce = (i * 353 + 19) % 1024
+            let _ = p.insert(ticket(1, nonce, i, i + 1), z, 2000)?
+        }
+        assert p.ready_accounts() == 1
+        for i in 0u64..1024 {
+            let .Some(next) = p.pop_ready() else { fail AdmissionError.Missing }
+            assert next.nonce == felt(i)
+            p.advance(felt(1), felt(i + 1), mut removed)?
+        }
+        assert removed.is_empty() && p.len() == 0
+        assert p.slots.len() == 1024 && p.accounts.len() == 1
+    }
+}
+
+test "admission expiry sweeps strictly before cutoff ordered by address then nonce" {
+    let p = AdmissionPool.new(PoolLimits { max_transactions: 64, max_bytes: 65536, ttl_ms: 10 })?
+    let z = felt(0)
+    let removed: Vec<Admission> = []
+    for i in 0u64..12 {
+        let n = (i * 5 + 1) % 12
+        let tx = ticket(n / 3, n % 3, 0, n)
+        tx.arrived_at = 45
+        let _ = p.insert(move tx, z, 50)?
+    }
+    p.expire(55, 12, mut removed)
+    assert removed.is_empty()
+    p.expire(56, 5, mut removed)
+    assert removed.len() == 5
+    p.expire(56, 12, mut removed)
+    assert removed.len() == 12 && p.len() == 0
+    for i in 0u64..12 { assert removed[i].payload_id == i }
+}
+
+test "reservation routing distinguishes identical writers and live generations of one slot" {
+    let limits = PoolLimits { max_transactions: 1, max_bytes: 1024, pool_id: 43 }
+    let a = AdmissionPool.new(limits)?
+    limits.pool_id = 44
+    let b = AdmissionPool.new(limits)?
+    let z = felt(0)
+    let _ = a.insert(ticket(7, 0, 1, 42), z, 42)?
+    let _ = b.insert(ticket(7, 0, 1, 42), z, 42)?
+    let old = a.reserve_next()?
+    let .Ok(other) = try b.reserve_next() else {
+        let _ = a.release(move old)
+        fail AdmissionError.Missing
+    }
+    let distinct = old.pool_id() == 43 && other.pool_id() == 44 && !live_reservation(b, old)
+    let released = b.release(move other)
+    let gone: Vec<Admission> = []
+    let .Ok(next) = try {
+        a.advance(felt(7), felt(1), mut gone)?
+        let _ = a.insert(ticket(7, 0, 1, 42), z, 42)?
+        a.reserve_next()?
+    } else {
+        let _ = a.release(move old)
+        fail AdmissionError.Missing
+    }
+    let stale = a.commit(move old)
+    let actual = a.commit(move next)
+    assert distinct && released && gone.len() == 1 && stale.is_none()
+    assert actual is .Some(tx) && tx.hash == felt(42) && a.len() == 0
+}

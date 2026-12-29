@@ -1,0 +1,175 @@
+namespace proposal_stream
+
+priv fn transfer_pending(mut tx: Emitter, mut rx: Receiver) fails { StreamError } {
+    while tx.peek() is .Some(b) {
+        assert tx.peek() is .Some(retry) && retry.index == b.index && std.bytes.eq(retry.bytes, b.bytes)
+        rx.push(b.index, b.bytes)?
+        tx.advance()?
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn emit_early(mut tx: Emitter, mut rx: Receiver, frame: [u8]) fails { StreamError } {
+    let first = frame[HEADER_BYTES..HEADER_BYTES + 129]
+    tx.push(first)?
+    assert tx.pending_bytes() == 129 && !tx.flush(130)?
+    assert tx.flush(129)?
+    assert tx.peek() is .Some(b) && b.index == 0 && std.bytes.eq(first, b.bytes)
+    assert (try tx.push(first)) is .Err(.Busy)
+    assert (try tx.seal()) is .Err(.Busy)
+    transfer_pending(mut tx, mut rx)?
+    assert !tx.restart() && tx.pending_bytes() == 0
+    assert rx.ready() is .Some(group) && group.first == 0 && group.count == 1
+    rx.drain()
+    tx.push(frame[HEADER_BYTES + 129..HEADER_BYTES + 258])?
+    assert tx.extends(frame)
+    tx.seal_with(frame)?
+    assert std.bytes.eq(tx.payload()?, frame)
+    assert (try tx.finish()) is .Err(.Incomplete)
+    assert (try tx.push(first)) is .Err(.Closed)
+    transfer_pending(mut tx, mut rx)?
+    let summary = tx.finish()?
+    assert summary.count == 4 && summary.batches == 4
+    assert summary.payload_len.to_u64() == frame.len()
+    rx.finish(summary)?
+    assert rx.ready() is .Some(group) && group.first == 1 && group.count == 3
+    assert std.bytes.eq(rx.payload()?, frame)
+}
+
+test "incremental emission verifies flushed and pending prefixes and reuses both allocations" {
+    let frame = fixture([129, 129, MAX_PART_BYTES + 17, 129])
+    let tx = Emitter.with_capacity(Limits {}, frame.len())?
+    let rx = Receiver.with_capacity(Limits {}, frame.len())?
+    assert (try tx.payload()) is .Err(.Incomplete)
+    assert (try tx.reset()) is .Err(.Incomplete)
+    assert !tx.flush(0)?
+    emit_early(mut tx, mut rx, frame)?
+    tx.reset()?
+    rx.reset()
+    emit_early(mut tx, mut rx, frame)?
+    let owned = Emitter.into_payload(move tx)?
+    assert std.bytes.eq(owned, frame)
+}
+
+test "restart stops after acknowledgement and a different unsent suffix cannot seal" {
+    let tx = Emitter.new(Limits {})?
+    let frame = fixture([129, 129])
+    let first = frame.view_of()[HEADER_BYTES..HEADER_BYTES + 129]
+    tx.push(first)?
+    assert tx.flush(0)?
+    assert tx.restart() && tx.peek().is_none()
+    assert (try tx.advance()) is .Err(.Incomplete)
+    tx.push(first)?
+    assert tx.flush(0)?
+    tx.advance()?
+    assert !tx.restart()
+    tx.push(frame.view_of()[HEADER_BYTES + 129..frame.len()])?
+    frame.set(frame.len() - 1, 23)
+    assert !tx.extends(frame)
+    assert (try tx.seal_with(frame)) is .Err(.Prefix)
+    assert tx.pending_bytes() == 129 && tx.sent_batches() == 1
+    frame.set(frame.len() - 1, 42)
+    tx.seal_with(frame)?
+    tx.advance()?
+    assert tx.finish()?.batches == 2
+    assert !tx.restart()
+    tx.reset()?
+    tx.seal()?
+    assert tx.finish()? == Summary { payload_len: 19, batches: 0, count: 0 }
+}
+
+test "early flush reserves enough slots to finish the largest allowed payload" {
+    let tx = Emitter.new(Limits {})?
+    let frame = fixture([129])
+    let first = frame.view_of()[HEADER_BYTES..frame.len()]
+    for i in 0..1011 {
+        tx.push(first)?
+        assert tx.flush(0)?
+        assert tx.peek() is .Some(batch) && batch.index.to_u64() == i
+        tx.advance()?
+    }
+    tx.push(first)?
+    assert !tx.flush(0)? && tx.pending_bytes() == 129
+    let tail = fixture([MAX_PAYLOAD_BYTES - HEADER_BYTES - 1012 * 129])
+    tx.push(tail.view_of()[HEADER_BYTES..tail.len()])?
+    assert !tx.flush(1)?
+    tx.seal()?
+    while tx.peek().is_some() { tx.advance()? }
+    let summary = tx.finish()?
+    assert summary.batches <= MAX_BATCHES && summary.count == 1013
+    assert summary.payload_len.to_u64() == MAX_PAYLOAD_BYTES
+}
+
+test "entry commit rejects incomplete data and limit violations atomically" {
+    let tx = Emitter.new(Limits { max_payload_bytes: 160, max_txs: 1 })?
+    assert (try tx.push([1, 0, 0, 0, 2, 1])) is .Err(.Entry)
+    assert (try tx.push([0x20, 0, 0, 0, 0])) is .Err(.DevStorage)
+    assert tx.pending_bytes() == 0
+    let frame = fixture([129])
+    tx.push(frame.view_of()[HEADER_BYTES..frame.len()])?
+    assert (try tx.push([1, 0, 0, 0, 0])) is .Err(.Count)
+    assert (try tx.push(frame.view_of()[HEADER_BYTES..frame.len()])) is .Err(.PayloadSize)
+    assert tx.pending_bytes() == 129
+    tx.seal()?
+    assert std.bytes.eq(tx.payload()?, frame)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn same_batches(mut tx: Emitter, frame: [u8]) fails { StreamError } {
+    let split = Split.new(frame, Limits {})?
+    assert tx.extends(frame)
+    let left = frame.len() - HEADER_BYTES
+    while tx.peek() is .Some(batch) {
+        assert tx.pending_bytes() == left
+        assert split.peek() is .Some(expected) && batch.index == expected.index &&
+            std.bytes.eq(batch.bytes, expected.bytes)
+        left -= batch.bytes.len()
+        tx.advance()?
+        split.advance()?
+    }
+    assert left == 0 && tx.pending_bytes() == 0
+    assert tx.finish()? == split.finish()?
+    assert std.bytes.eq(tx.payload()?, frame)
+}
+
+test "incremental planning matches canonical packing at every candidate handoff point" {
+    let m = MAX_PART_BYTES
+    let lengths = [9u64, m - 9, m + 1, 9, m - 10, m + 17, 129]
+    let frame = fixture(lengths)
+    let tx = Emitter.with_capacity(Limits {}, frame.len())?
+    for prefix in 0u64..lengths.len() + 1 {
+        let at = HEADER_BYTES
+        for i in 0u64..prefix {
+            tx.push(frame.view_range(at, at + lengths[i]))?
+            at += lengths[i]
+            assert tx.pending_bytes() == at - HEADER_BYTES
+            assert tx.peek().is_none() && !tx.flush(MAX_PAYLOAD_BYTES)?
+            assert (try tx.advance()) is .Err(.Incomplete)
+        }
+        assert tx.extends(frame)
+        tx.seal_with(frame)?
+        same_batches(mut tx, frame)?
+        tx.reset()?
+    }
+}
+
+test "a rejected append rolls back every new batch boundary and entry count" {
+    let frame = fixture([129, MAX_PART_BYTES + 17, 129])
+    let tx = Emitter.with_capacity(Limits {}, frame.len())?
+    tx.push(frame.view_range(HEADER_BYTES, HEADER_BYTES + 129))?
+    // The second entry finalizes two boundaries before the third fails.
+    let partial = frame.view_range(HEADER_BYTES + 129, frame.len() - 1)
+    assert (try tx.push(partial)) is .Err(.Entry)
+    assert (try tx.seal_with(frame.view_range(0, frame.len() - 1))) is .Err(.Entry)
+    assert tx.pending_bytes() == 129 && tx.peek().is_none()
+    frame.set(18, 2)
+    assert !tx.extends(frame)
+    assert (try tx.seal_with(frame)) is .Err(.Count)
+    frame.set(18, 3)
+    tx.push(frame.view_range(HEADER_BYTES + 129, frame.len()))?
+    assert tx.flush(1)? && tx.extends(frame)
+    assert tx.restart()
+    tx.push(frame.view_range(HEADER_BYTES, frame.len()))?
+    tx.seal()?
+    same_batches(mut tx, frame)?
+}

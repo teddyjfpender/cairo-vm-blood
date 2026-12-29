@@ -1,0 +1,168 @@
+namespace proposal
+
+@derive(Copy)
+priv struct Reader { bytes: [u8], pos: u64 = 0 }
+
+@inline(always)
+priv fn read_remaining(r: Reader) -> u64 { r.bytes.len() - r.pos }
+
+@inline(always)
+priv fn read_take(mut r: Reader, n: u64) -> [u8] fails { Error } {
+    if n > read_remaining(r) { fail .Truncated }
+    let start = r.pos
+    r.pos += n
+    r.bytes[start..r.pos]
+}
+
+priv fn read_finish(r: Reader) fails { Error } {
+    if r.pos != r.bytes.len() { fail .Trailing }
+}
+
+@inline(always)
+priv fn read_byte(mut r: Reader) -> u8 fails { Error } {
+    if r.pos == r.bytes.len() { fail .Truncated }
+    let x = r.bytes[r.pos]
+    r.pos += 1
+    x
+}
+
+@inline(always)
+priv fn read_be16(mut r: Reader) -> u16 fails { Error } {
+    if read_remaining(r) < 2 { fail .Truncated }
+    let x = std.bytes.load_u16_be(r.bytes, r.pos)
+    r.pos += 2
+    x
+}
+
+@inline(always)
+priv fn read_be32(mut r: Reader) -> u32 fails { Error } {
+    if read_remaining(r) < 4 { fail .Truncated }
+    let x = std.bytes.load_u32_be(r.bytes, r.pos)
+    r.pos += 4
+    x
+}
+
+@inline(always)
+priv fn read_be64(mut r: Reader) -> u64 fails { Error } {
+    if read_remaining(r) < 8 { fail .Truncated }
+    let x = std.bytes.load_u64_be(r.bytes, r.pos)
+    r.pos += 8
+    x
+}
+
+priv fn read_be128(mut r: Reader) -> starknet.U128 fails { Error } {
+    let high = read_be64(mut r)?
+    starknet.U128 { high, low: read_be64(mut r)? }
+}
+
+priv fn read_header(mut r: Reader, magic: [u8]) fails { Error } {
+    if read_remaining(r) < magic.len() || !read_take(mut r, magic.len())?.eq(magic) { fail .BadMagic }
+    if read_be16(mut r)? != 1 { fail .BadVersion }
+}
+
+priv fn read_present(mut r: Reader) -> bool fails { Error } {
+    match read_byte(mut r)? { 0 => false, 1 => true, _ => { fail .BadOption } }
+}
+
+priv fn read_da_mode(mut r: Reader) -> starknet.DataAvailabilityMode fails { Error } {
+    match read_byte(mut r)? { 0 => .L1, 1 => .L2, _ => { fail .BadEnum } }
+}
+
+@inline(always)
+priv fn load_word(bytes: [u8], at: u64) -> starknet.Felt fails { Error } {
+    let word = starknet.Felt {
+        d: std.bytes.load_u64_be(bytes, at),
+        c: std.bytes.load_u64_be(bytes, at + 8),
+        b: std.bytes.load_u64_be(bytes, at + 16),
+        a: std.bytes.load_u64_be(bytes, at + 24)
+    }
+    require_word(word)?
+    word
+}
+
+@inline(always)
+priv fn read_word(mut r: Reader) -> starknet.Felt fails { Error } {
+    if read_remaining(r) < 32 { fail .Truncated }
+    let x = load_word(r.bytes, r.pos)?
+    r.pos += 32
+    x
+}
+
+// Check counts before multiplying or allocating. The minimum element width
+// comes from the v1 frame layout and cannot be chosen by a sender.
+priv fn read_length(mut r: Reader, width: u64) -> u64 fails { Error } {
+    let n = read_be32(mut r)?.to_u64()
+    if n > read_remaining(r) / width { fail .Truncated }
+    n
+}
+
+@inline(always)
+priv fn read_words(mut r: Reader, own: bool) -> Vec<starknet.Felt> fails { Error } {
+    let n = read_length(mut r, 32)?
+    let start = r.pos
+    r.pos += n * 32
+    if !own {
+        for i in 0u64..n {
+            let at = start + 32 * i
+            // Every word with top byte below 8 is canonical.
+            if r.bytes[at] >= 8 { let _ = load_word(r.bytes, at)? }
+        }
+        return []
+    }
+    let values = Vec.with_capacity<starknet.Felt>(n)
+    for i in 0u64..n { values.push(load_word(r.bytes, start + i * 32)?) }
+    move values
+}
+
+@inline(always)
+priv fn read_bound(mut r: Reader) -> starknet.ResourceBounds fails { Error } {
+    let amount = read_be64(mut r)?
+    starknet.ResourceBounds { max_amount: amount, max_price_per_unit: read_be128(mut r)? }
+}
+
+@inline(always)
+priv fn read_bounds(mut r: Reader) -> ResourceBounds fails { Error } {
+    let l1_gas = read_bound(mut r)?
+    let l2_gas = read_bound(mut r)?
+    let data: Option<starknet.ResourceBounds> = if read_present(mut r)? { .Some(read_bound(mut r)?) } else { .None }
+    ResourceBounds { l1_gas, l2_gas, l1_data_gas: data }
+}
+
+priv fn read_points(mut r: Reader, own: bool) -> Vec<starknet.SierraEntryPoint> fails { Error } {
+    let n = read_length(mut r, 40)?
+    let points = Vec.with_capacity<starknet.SierraEntryPoint>(if own { n } else { 0 })
+    for _ in 0u64..n {
+        let selector = read_word(mut r)?
+        let index = read_be64(mut r)?
+        if own { points.push(starknet.SierraEntryPoint { selector, function_idx: index }) }
+    }
+    move points
+}
+
+priv fn read_text(mut r: Reader, n: u64, ascii: bool, own: bool) -> str fails { Error } {
+    let bytes = read_take(mut r, n)?
+    if ascii {
+        for b in bytes { if b >= 128 { fail .NotAscii } }
+    }
+    if !own {
+        if !ascii && !std.bytes.is_valid_utf8(bytes) { fail .NotUtf8 }
+        return ""
+    }
+    std.text.from_utf8_slice(bytes) catch { std.Malformed { .. } => fail .NotUtf8 }
+}
+
+priv fn read_sierra(mut r: Reader, limits: Limits, own: bool) -> SierraClass fails { Error } {
+    if read_remaining(r) > limits.max_class_bytes { fail .ClassBytes }
+    let program = read_words(mut r, own)?
+    let n = read_be16(mut r)?.to_u64()
+    let version = read_text(mut r, n, true, own)?
+    let constructor = read_points(mut r, own)?
+    let external = read_points(mut r, own)?
+    let handler = read_points(mut r, own)?
+    let size = read_be32(mut r)?.to_u64()
+    let abi = read_text(mut r, size, false, own)?
+    SierraClass {
+        sierra_program: move program, contract_class_version: move version,
+        constructor: move constructor, external: move external, l1_handler: move handler, abi: move abi
+    }
+}

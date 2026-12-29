@@ -1,0 +1,142 @@
+namespace starknet
+
+/// The two wire representations of a Starknet Patricia node.
+@derive(Eq, Show)
+pub enum MerkleNode {
+    Binary { left: Felt, right: Felt }
+    Edge { path: Felt, length: u64, child: Felt }
+}
+
+@derive(Eq, Show)
+pub struct StorageProofNode {
+    pub node_hash: Felt
+    pub node: MerkleNode
+}
+
+/// A node map sorted by hash for bounded lookup without an untrusted hash table.
+pub struct StorageProofNodes { priv nodes: Vec<StorageProofNode> }
+
+pub struct ContractLeafData {
+    pub nonce: Felt
+    pub class_hash: Felt
+    pub storage_root: Option<Felt>
+}
+
+pub struct ContractsProof {
+    pub nodes: StorageProofNodes
+    pub contract_leaves_data: Vec<ContractLeafData>
+}
+
+pub struct GlobalRoots {
+    pub contracts_tree_root: Felt
+    pub classes_tree_root: Felt
+    pub block_hash: Felt
+}
+
+pub struct StorageProof {
+    pub classes_proof: StorageProofNodes
+    pub contracts_proof: ContractsProof
+    /// The outer array preserves contract order.
+    pub contracts_storage_proofs: Vec<StorageProofNodes>
+    pub global_roots: GlobalRoots
+}
+
+pub fn StorageProofNodes.items(proof: StorageProofNodes) -> [StorageProofNode] { proof.nodes.view_of() }
+
+pub fn StorageProofNodes.lookup(proof: StorageProofNodes, hash: Felt) -> Option<view StorageProofNode> {
+    let lo = 0u64
+    let hi = proof.nodes.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        let node_hash = proof.nodes[mid].node_hash
+        if node_hash == hash { return proof.nodes.get_view(mid) }
+        if felt_lt(node_hash, hash) { lo = mid + 1 } else { hi = mid }
+    }
+    .None
+}
+
+priv fn rpc_path_bits(path: Felt) -> u64 {
+    if path.d != 0 { return 256 - path.d.leading_zeros() }
+    if path.c != 0 { return 192 - path.c.leading_zeros() }
+    if path.b != 0 { return 128 - path.b.leading_zeros() }
+    64 - path.a.leading_zeros()
+}
+
+priv fn rpc_proof_node(c: std.json.Cursor) -> MerkleNode fails { RpcError } {
+    let left = rpc_opt_felt(c, "left")?
+    let right = rpc_opt_felt(c, "right")?
+    let path = rpc_opt_felt(c, "path")?
+    let length = rpc_opt_u64(c, "length")?
+    let child = rpc_opt_felt(c, "child")?
+    if left is .Some(a) && right is .Some(b) {
+        if path.is_some() || length.is_some() || child.is_some() { fail .InvalidResult }
+        return .Binary { left: a, right: b }
+    }
+    if left.is_some() || right.is_some() { fail .InvalidResult }
+    if path is .Some(p) && length is .Some(n) && child is .Some(hash) {
+        if n == 0 || n > 251 || rpc_path_bits(p) > n { fail .InvalidResult }
+        return .Edge { path: p, length: n, child: hash }
+    }
+    fail .InvalidResult
+}
+
+priv fn rpc_proof_nodes(c: std.json.Cursor, mut remaining: u64) -> StorageProofNodes fails { RpcError } {
+    let rows = c
+    let nodes: Vec<StorageProofNode> = []
+    while rpc_element(mut rows)? is .Some(entry) {
+        if remaining == 0 { fail .Limit }
+        remaining -= 1
+        nodes.push(StorageProofNode {
+            node_hash: rpc_tx_felt(entry, "node_hash")?
+            node: rpc_proof_node(rpc_get(entry, "node")?)?
+        })
+    }
+    nodes.sort_unstable_by { a, b =>
+        if a.node_hash == b.node_hash { std.Ordering.Equal }
+        else if felt_lt(a.node_hash, b.node_hash) { std.Ordering.Less }
+        else { std.Ordering.Greater }
+    }
+    for i in 1..nodes.len() {
+        if nodes[i - 1].node_hash == nodes[i].node_hash { fail .InvalidResult }
+    }
+    StorageProofNodes { nodes: move nodes }
+}
+
+/// Decode and index a returned proof. This validates wire shape, node
+/// uniqueness and edge path widths. It does not authenticate the state root.
+pub fn RpcResult.storage_proof(r: RpcResult) -> StorageProof fails { RpcError } {
+    let c = r.cursor()
+    let remaining = RPC_MAX_ITEMS
+    let roots = rpc_get(c, "global_roots")?
+    let classes_proof = rpc_proof_nodes(rpc_get(c, "classes_proof")?, mut remaining)?
+    let contracts = rpc_get(c, "contracts_proof")?
+    let nodes = rpc_proof_nodes(rpc_get(contracts, "nodes")?, mut remaining)?
+    let rows = rpc_get(contracts, "contract_leaves_data")?
+    let leaves: Vec<ContractLeafData> = []
+    while rpc_element(mut rows)? is .Some(row) {
+        if remaining == 0 { fail .Limit }
+        remaining -= 1
+        leaves.push(ContractLeafData {
+            nonce: rpc_tx_felt(row, "nonce")?
+            class_hash: rpc_tx_felt(row, "class_hash")?
+            storage_root: rpc_opt_felt(row, "storage_root")?
+        })
+    }
+    let proofs = rpc_get(c, "contracts_storage_proofs")?
+    let storage: Vec<StorageProofNodes> = []
+    while rpc_element(mut proofs)? is .Some(items) {
+        if remaining == 0 { fail .Limit }
+        remaining -= 1
+        storage.push(rpc_proof_nodes(items, mut remaining)?)
+    }
+    StorageProof {
+        classes_proof: move classes_proof
+        contracts_proof: ContractsProof { nodes: move nodes, contract_leaves_data: move leaves }
+        contracts_storage_proofs: move storage
+        global_roots: GlobalRoots {
+            contracts_tree_root: rpc_tx_felt(roots, "contracts_tree_root")?
+            classes_tree_root: rpc_tx_felt(roots, "classes_tree_root")?
+            block_hash: rpc_tx_felt(roots, "block_hash")?
+        }
+    }
+}

@@ -1,0 +1,46 @@
+namespace starknet
+
+/// Stateful Starknet BLAKE2s-256, with the Cairo felt packing convention.
+pub struct Blake2Hasher { priv state: std.crypto.Blake2s }
+
+pub fn Blake2Hasher.new() -> Blake2Hasher { Blake2Hasher { state: std.crypto.Blake2s.new() } }
+
+// Most significant u32 first, but each u32 little-endian. A short felt
+// uses 8 bytes. Long felts set the high marker and occupy 32 bytes.
+pub fn Blake2Hasher.update(mut h: Blake2Hasher, x: Felt) requires canonical(x) {
+    let words = [0u8; 32]
+    std.bytes.store_u64_le_slice(mut words, 24, x.a.rotate_left(32))
+    if ((x.a >> 63) | x.b | x.c | x.d) == 0 {
+        h.state.update(words[24..])
+    } else {
+        std.bytes.store_u64_le_slice(mut words, 0, x.d.rotate_left(32) | 0x80000000)
+        std.bytes.store_u64_le_slice(mut words, 8, x.c.rotate_left(32))
+        std.bytes.store_u64_le_slice(mut words, 16, x.b.rotate_left(32))
+        h.state.update(words)
+    }
+}
+
+pub fn Blake2Hasher.finish(h: Blake2Hasher) -> Felt {
+    let out = [0u8; 32]
+    h.state.finish_into(mut out)
+    // All 256 digest bits are interpreted little-endian, reduced modulo p.
+    let high = std.bytes.load_u64_le(out, 24)
+    let low = Felt {
+        a: std.bytes.load_u64_le(out, 0), b: std.bytes.load_u64_le(out, 8),
+        c: std.bytes.load_u64_le(out, 16), d: high & 0x07ffffffffffffff,
+    }
+    let q = high >> 59
+    subf(low, Felt { a: q, d: 17 * q })
+}
+
+pub fn blake2s_hash_many(words: [Felt]) -> Felt requires valid_words(words) {
+    let h = Blake2Hasher.new()
+    for x in words { h.update(x) }
+    h.finish()
+}
+
+pub fn blake2s_hash(x: Felt, y: Felt) -> Felt requires canonical(x) && canonical(y) {
+    blake2s_hash_many([x, y])
+}
+
+pub fn blake2s_hash_single(x: Felt) -> Felt requires canonical(x) { blake2s_hash_many([x]) }

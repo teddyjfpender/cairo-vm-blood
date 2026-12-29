@@ -1,0 +1,203 @@
+namespace bindgen
+
+// Slices at call boundaries avoid cloning vectors, including vectors of
+// structs. Struct fields and decoded values always own their storage.
+priv fn input_type(table: Table, id: u64) -> str {
+    let node = table.types[id]
+    if node.kind == .Array { return "[${table.types[node.members[0].id].ty}]" }
+    if node.kind == .Bytes { return "[u8]" }
+    node.ty.clone()
+}
+
+priv fn declaration(mut out: str, table: Table, node: Type) {
+    if (node.kind == .Record || node.kind == .Choice) && node.copyable { out.push("@derive(Copy)\n") }
+    if node.kind == .Record {
+        out.push("pub struct ${node.ty} {\n")
+        for member in node.members {
+            out.push("    pub ${member.name}: ${table.types[member.id].ty}\n")
+        }
+        out.push("}\n\n")
+    }
+    if node.kind == .Choice {
+        out.push("pub enum ${node.ty} {\n")
+        for member in node.members {
+            let child = table.types[member.id]
+            out.push("    ${member.name}")
+            if child.kind != .Unit { out.push("(${child.ty})") }
+            out.push("\n")
+        }
+        out.push("}\n\n")
+    }
+}
+
+priv fn range_check(mut out: str, kind: Kind) {
+    match kind {
+        .Address => out.push("    if value.d >> 59 != 0 { fail .OutOfRange }\n")
+        .Bytes31 => out.push("    if value.d >> 56 != 0 { fail .OutOfRange }\n")
+        .EthAddress => out.push("    if value.d != 0 || value.c >> 32 != 0 { fail .OutOfRange }\n")
+        _ => {}
+    }
+}
+
+priv fn write_call(prefix: str, id: u64, arg: str) -> str {
+    "${prefix}_encode_$id(mut data, $arg)?"
+}
+
+priv fn read_call(table: Table, prefix: str, id: u64) -> str {
+    read_from(table, prefix, id, "input")
+}
+
+priv fn read_from(table: Table, prefix: str, id: u64, cursor: str) -> str {
+    if table.types[id].kind == .Unit { return "()" }
+    if table.types[id].words == 0 { return "${prefix}_decode_$id(mut $cursor, mut budget)" }
+    "${prefix}_decode_$id(mut $cursor, mut budget)?"
+}
+
+priv fn writer(mut out: str, table: Table, prefix: str, id: u64) {
+    let node = table.types[id]
+    let arg = input_type(table, id)
+    out.push("priv fn ${prefix}_encode_$id(mut data: starknet.Calldata, value: $arg) fails { starknet.CodecError } {\n")
+    match node.kind {
+        .Unit => {}
+        .Felt | .Address | .Bytes31 | .EthAddress => {
+            range_check(mut out, node.kind)
+            out.push("    data.push(value)?\n")
+        }
+        .Unsigned => out.push("    data.push_u64(value.to_u64())\n")
+        .Signed => {
+            out.push("    let high = if value < 0 { -1i64 } else { 0i64 }\n")
+            let widened = if node.ty == "i64" { "value" } else { "value.to_i64()" }
+            out.push("    data.push_i128(starknet.I128 { low: $widened.to_u64(), high })\n")
+        }
+        .U64 => out.push("    data.push_u64(value)\n")
+        .Bool => out.push("    data.push_bool(value)\n")
+        .U128 => out.push("    data.push_u128(value)\n")
+        .I128 => out.push("    data.push_i128(value)\n")
+        .U256 => out.push("    data.push_u256(value)\n")
+        .Bytes => {
+            out.push("    if value.len() / 31 + 3 > 262144 { fail .Length }\n")
+            out.push("    data.push_bytes(value)\n")
+        }
+        .Record => {
+            for member in node.members {
+                let call = write_call(prefix, member.id, "value.${member.name}")
+                out.push("    $call\n")
+            }
+        }
+        .Option => {
+            let child = node.members[0].id
+            let call = write_call(prefix, child, "item")
+            out.push("    match value {\n")
+            out.push("        .Some(item) => {\n            data.push_u64(0)\n            $call\n        }\n")
+            out.push("        .None => data.push_u64(1)\n    }\n")
+        }
+        .Choice => {
+            out.push("    match value {\n")
+            for i in 0u64..node.members.len() {
+                let member = node.members[i]
+                if table.types[member.id].kind == .Unit {
+                    out.push("        .${member.name} => data.push_u64($i)\n")
+                } else {
+                    let call = write_call(prefix, member.id, "item")
+                    out.push("        .${member.name}(item) => {\n            data.push_u64($i)\n            $call\n        }\n")
+                }
+            }
+            out.push("    }\n")
+        }
+        .Fixed => {
+            let call = write_call(prefix, node.members[0].id, "item")
+            out.push("    for item in value { $call }\n")
+        }
+        .Array => {
+            let child = node.members[0].id
+            let limit = 262143u64 / table.types[child].words
+            out.push("    if value.len() > $limit { fail .Length }\n")
+            if table.types[child].kind == .Felt {
+                out.push("    data.push_array(value)?\n")
+            } else {
+                let call = write_call(prefix, child, "item")
+                out.push("    data.push_u64(value.len())\n")
+                out.push("    for item in value { $call }\n")
+            }
+        }
+    }
+    out.push("    if data.words.len() > 262144 { fail .Length }\n}\n\n")
+}
+
+priv fn reader(mut out: str, table: Table, prefix: str, id: u64) {
+    let node = table.types[id]
+    let ty = node.ty
+    let suffix = if node.words == 0 { "" } else { " fails { starknet.CodecError }" }
+    out.push("priv fn ${prefix}_decode_$id(mut input: starknet.CairoReader, mut budget: u64) -> $ty$suffix {\n")
+    match node.kind {
+        .Unit => out.push("    ()\n")
+        .Felt => out.push("    input.read()?\n")
+        .Address | .Bytes31 | .EthAddress => {
+            out.push("    let value = input.read()?\n")
+            range_check(mut out, node.kind)
+            out.push("    value\n")
+        }
+        .Unsigned => {
+            out.push("    let raw = input.read_u64()?\n")
+            out.push("    let value = raw.to_$ty()\n")
+            out.push("    if value.to_u64() != raw { fail .OutOfRange }\n    value\n")
+        }
+        .Signed => {
+            out.push("    let raw = input.read_i128()?\n")
+            let narrow = if ty == "i64" { "" } else { ".to_$ty()" }
+            let widened = if ty == "i64" { "value" } else { "value.to_i64()" }
+            out.push("    let value = raw.low.to_i64()$narrow\n")
+            out.push("    let high = if value < 0 { -1i64 } else { 0i64 }\n")
+            out.push("    if $widened.to_u64() != raw.low || raw.high != high { fail .OutOfRange }\n    value\n")
+        }
+        .U64 => out.push("    input.read_u64()?\n")
+        .Bool => out.push("    input.read_bool()?\n")
+        .U128 => out.push("    input.read_u128()?\n")
+        .I128 => out.push("    input.read_i128()?\n")
+        .U256 => out.push("    input.read_u256()?\n")
+        .Bytes => out.push("    input.read_bytes()?\n")
+        .Record => {
+            out.push("    $ty {\n")
+            for member in node.members {
+                let call = read_call(table, prefix, member.id)
+                out.push("        ${member.name}: $call,\n")
+            }
+            out.push("    }\n")
+        }
+        .Option => {
+            let call = read_call(table, prefix, node.members[0].id)
+            out.push("    match input.read_u64()? {\n        0 => .Some($call)\n        1 => .None\n        _ => { fail .InvalidTag }\n    }\n")
+        }
+        .Choice => {
+            out.push("    match input.read_u64()? {\n")
+            for i in 0u64..node.members.len() {
+                let member = node.members[i]
+                out.push("        $i => .${member.name}")
+                if table.types[member.id].kind != .Unit {
+                    let call = read_call(table, prefix, member.id)
+                    out.push("($call)")
+                }
+                out.push("\n")
+            }
+            out.push("        _ => { fail .InvalidTag }\n    }\n")
+        }
+        .Fixed => {
+            let call = read_call(table, prefix, node.members[0].id)
+            out.push("    [\n")
+            for _ in 0u64..node.fixed_len { out.push("        $call,\n") }
+            out.push("    ]\n")
+        }
+        .Array => {
+            let child = node.members[0].id
+            let element = table.types[child]
+            let call = read_call(table, prefix, child)
+            out.push("    let n = input.read_u64()?\n")
+            out.push("    if n > input.remaining() / ${element.words} { fail .Truncated }\n")
+            out.push("    if n > budget / ${element.cost} { fail .Length }\n")
+            out.push("    budget -= n * ${element.cost}\n")
+            out.push("    let items = Vec.with_capacity<${element.ty}>(n)\n")
+            out.push("    for _ in 0u64..n { items.push($call) }\n    move items\n")
+        }
+    }
+    out.push("}\n\n")
+}

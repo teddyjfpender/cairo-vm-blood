@@ -1,0 +1,105 @@
+// Verification-only driver for mc-mempool::inner. See the trace protocol in
+// ../perseverance/README.md. Timed benchmarks bypass parsing and formatting.
+namespace sdkbench
+
+priv fn admission_status(error: starknet.AdmissionError) -> u64 fails { BenchError } {
+    match error {
+        .Duplicate => 1, .Stale => 2, .PendingDeclare => 3, .TooOld => 4,
+        .Conflict => 5, .TipBump => 6, .Full => 7, .DeclareLimit => 8,
+        .Reserved => 9, .ByteLimit => 10, .InvalidAddress => 11,
+        _ => { fail .Mismatch }
+    }
+}
+
+priv fn insert_op(mut pool: starknet.AdmissionPool, fields: [u64], mut ids: Vec<u64>)
+    -> u64 fails { BenchError } {
+    if fields.len() != 9 { fail .Arguments }
+    let kind: starknet.AdmissionKind = match fields[6] {
+        0 => .Invoke, 1 => .Declare, 2 => .DeployAccount, 3 => .L1Handler,
+        _ => { fail .Arguments }
+    }
+    let ticket = starknet.Admission {
+        hash: starknet.felt(fields[1]), sender: starknet.felt(fields[2]), nonce: starknet.felt(fields[3]),
+        tip: fields[4], arrived_at: fields[5], kind, payload_bytes: 0, payload_id: fields[1]
+    }
+    let result = try pool.insert(move ticket, starknet.felt(fields[7]), fields[8])
+    if result is .Err(reason) { return admission_status(reason)? }
+    if result is .Ok(.Some(old)) { ids.push(old.hash.a) }
+    0
+}
+
+priv fn trace_step(mut pool: starknet.AdmissionPool, f: [u64], mut ids: Vec<u64>, mut removed: Vec<starknet.Admission>)
+    -> u64 fails { BenchError, starknet.AdmissionError } {
+    if f.is_empty() { fail BenchError.Arguments }
+    match f[0] {
+        0 => {
+            if f.len() != 5 || f[4] > 1 { fail BenchError.Arguments }
+            pool = starknet.AdmissionPool.new(starknet.PoolLimits {
+                max_transactions: f[1], max_bytes: std.u64.MAX, max_declares: f[2], ttl_ms: f[3],
+                order: if f[4] == 0 { .Tip } else { .Oldest }
+            })?
+        }
+        1 => { return insert_op(mut pool, f, mut ids)? }
+        2 => {
+            if f.len() != 2 { fail BenchError.Arguments }
+            if pool.remove(starknet.felt(f[1]))? is .Some(old) { ids.push(old.hash.a) }
+        }
+        3 => {
+            if f.len() != 3 { fail BenchError.Arguments }
+            pool.advance(starknet.felt(f[1]), starknet.felt(f[2]), mut removed)?
+        }
+        4 => {
+            if f.len() != 1 { fail BenchError.Arguments }
+            if pool.pop_ready() is .Some(old) { ids.push(old.hash.a) }
+        }
+        5 => {
+            if f.len() != 3 { fail BenchError.Arguments }
+            pool.expire(f[1], f[2], mut removed)
+        }
+        6 => {
+            if f.len() != 3 { fail BenchError.Arguments }
+            if pool.lookup(starknet.felt(f[1]), starknet.felt(f[2])) is .Some(hit) { ids.push(hit.hash.a) }
+        }
+        _ => { fail BenchError.Arguments }
+    }
+    for tx in removed { ids.push(tx.hash.a) }
+    0
+}
+
+priv fn trace() needs { std.sys.Stdio } fails { BenchError, starknet.AdmissionError, std.sys.IoError } {
+    let input = std.sys.Stdio.read_all_bytes(67108864)?
+    let .Ok(text) = try input.into_str() else { fail BenchError.Arguments }
+    let pool = starknet.AdmissionPool.new(starknet.PoolLimits { max_transactions: 1, max_bytes: 512 })?
+    let fields = Vec.with_capacity<u64>(9)
+    let ids: Vec<u64> = []
+    let removed: Vec<starknet.Admission> = []
+    let line_count = 0u64
+    let out = Vec.with_capacity_u8(65536)
+    for line in std.text.lines(text) {
+        fields.clear()
+        ids.clear()
+        removed.clear()
+        for token in std.text.split_whitespace(line) {
+            fields.push(number(token)?)
+        }
+        if fields.is_empty() || (line_count == 0 && fields[0] != 0) { fail BenchError.Arguments }
+        let status = trace_step(mut pool, fields, mut ids, mut removed)?
+        out.push_u64(status)
+        for n in [pool.len(), pool.accounts(), pool.ready_accounts(), ids.len()] {
+            out.push_byte(32)
+            out.push_u64(n)
+        }
+        for id in ids {
+            out.push_byte(32)
+            out.push_u64(id)
+        }
+        out.push_byte(10)
+        if out.len() >= 65536 {
+            std.sys.Stdio.write_out(out)?
+            out.clear()
+        }
+        line_count += 1
+    }
+    if line_count == 0 { fail BenchError.Arguments }
+    if !out.is_empty() { std.sys.Stdio.write_out(out)? }
+}

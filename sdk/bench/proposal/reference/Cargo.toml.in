@@ -1,0 +1,38 @@
+[workspace]
+
+[package]
+name = "proposal-reference"
+edition = "2024"
+version = "0.1.0"
+publish = false
+
+[dependencies]
+bytes = "1"
+candidate-value = { path = "@REF@/protocol/commitments/candidate-value" }
+consensus-profile = { path = "@REF@/protocol/profiles/consensus-profile" }
+pq-profile = { path = "@REF@/protocol/profiles/pq-profile" }
+mp-transactions = { path = "@REF@/protocol/types/mp-transactions", default-features = false }
+mp-chain-config = { path = "@REF@/protocol/profiles/mp-chain-config", default-features = false }
+mp-class = { path = "@REF@/protocol/types/mp-class", default-features = false }
+mp-convert = { path = "@REF@/protocol/types/mp-convert", default-features = false }
+starknet-types-core = { version = "0.2.4", default-features = false, features = ["hash", "serde"] }
+blockifier = { path = "@REF@/protocol/execution/blockifier", features = ["node_api"] }
+tokio = { version = "1.54", default-features = false, features = ["sync"] }
+starknet_api = { path = "@REF@/protocol/execution/starknet_api" }
+smallvec = { version = "1.15.2", features = ["write"] }
+thiserror = "2.0"
+tracing = { version = "0.1.40", default-features = false }
+
+# The verbatim StreamMessage definitions conditionally derive Borsh
+# serialization in the engine. This peer uses only the in-memory types.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("borsh"))'] }
+
+# apps/node/Cargo.toml [profile.production]
+[profile.release]
+codegen-units = 1
+lto = "fat"
+opt-level = 3
+panic = "unwind"
+rpath = false
+strip = "symbols"

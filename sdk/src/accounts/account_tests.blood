@@ -1,0 +1,265 @@
+namespace starknet
+
+priv fn trivial_class() -> FlattenedSierraClass {
+    FlattenedSierraClass {
+        sierra_program: [felt(1), felt(5), felt(0), felt(2), felt(6), felt(2), felt(1), felt(255), felt(0), felt(4), felt(0)],
+        entry_points_by_type: EntryPointsByType {},
+        abi: "[{\"type\": \"event\", \"name\": \"trivial::trivial::Trivial::Event\", \"kind\": \"enum\", \"variants\": []}]",
+    }
+}
+
+test "Sierra class matches starknet-rust cairo2.6/trivial.hashes.json" {
+    let c = trivial_class()
+    assert c.class_hash()? == parse_felt("0x7585639b4e793743860f2761d81e070157ae8d0fc8e518a8cd9069eb2a40010")?
+}
+
+test "Deploy and invoke match blockifier/signed/vectors.rs" {
+    let owner = parse_felt("0x3728b0570fb5682dda0e34e7496a47b568b6651f3a5f0f7a719069f158e1a42")?
+    let sender = parse_felt("0x6f9cca06dd74fbe10879af189d2c16369b26837f2650ea9d5e1644c71f3e2ce")?
+    let class_hash = parse_felt("0x7f74a92fd3b9256bd38e2aba939a9add2f5138845a010fddd0f86d91baa8cf9")?
+    let chain = short_string("BF_SIGNED_TEST")?
+    let resource_bounds = ResourceBoundsMapping {
+        l1_gas: ResourceBounds.new(100000, 1), l2_gas: ResourceBounds.new(100000000, 1),
+        l1_data_gas: ResourceBounds.new(100000, 1),
+    }
+    let deploy = DeployAccountV3 {
+        tx: TxV3 { nonce: felt(0), resource_bounds: resource_bounds.clone() }, class_hash, contract_address_salt: felt(42), constructor_calldata: [owner],
+    }
+    assert deploy.address()? == sender
+    assert deploy.hash(chain, false)? == parse_felt("0x2532690df4ee8de0634f67e690095246d41c71567a7ad3f51ec350175b2a5d")?
+    let transfer = Call.new(felt(0x400), "transfer", [felt(0x200), felt(7), felt(0)])?
+    let invoke = InvokeV3 {
+        tx: TxV3 { nonce: felt(1), resource_bounds: move resource_bounds }, sender_address: sender, calldata: encode_calls([move transfer], .New)?,
+    }
+    assert invoke.hash(chain, false)? == parse_felt("0x581fe93e8c4b5d3a44fef5bee9f4d41256b7dae1217942557e47a029c475405")?
+    let template = invoke.template(chain, false)?
+    invoke.calldata[5] = felt(8)
+    let changed = template.hash(felt(1), invoke.calldata)?
+    assert changed == parse_felt("0x6875188bc0d39aa22fa33b0b32cecfd49bb9bc0d4fb79bad72a75353a44cec3")?
+    assert changed == invoke.hash(chain, false)?
+}
+
+test "Sierra flattened JSON roundtrip preserves escaped ABI and rejects ambiguous input" {
+    let c = trivial_class()
+    c.entry_points_by_type.external.push(SierraEntryPoint { selector: felt(7), function_idx: 123 })
+    let json = c.to_json()?
+    let copy = FlattenedSierraClass.from_json(json)?
+    assert copy.abi == c.abi
+    assert copy.class_hash()? == c.class_hash()?
+    assert (try FlattenedSierraClass.from_json(json.replace("0.1.0", "0.2.0"))) is .Err(.InvalidClass)
+    assert (try FlattenedSierraClass.from_json(json.replace("\"selector\":", "\"selector\":\"0x1\",\"selector\":"))) is .Err(.InvalidClass)
+    assert (try FlattenedSierraClass.from_json("$json []")) is .Err(.InvalidClass)
+}
+
+priv fn full_v3() -> TxV3 {
+    let resource_bounds = ResourceBoundsMapping {
+        l1_gas: ResourceBounds { max_amount: 1234, max_price_per_unit: U128 { low: 73244, high: 1u64 << 36 } },
+        l2_gas: ResourceBounds { max_amount: 5678, max_price_per_unit: U128 { low: std.u64.MAX, high: std.u64.MAX } },
+        l1_data_gas: ResourceBounds.new(9999, 123),
+    }
+    TxV3 { nonce: felt(77), resource_bounds: move resource_bounds, tip: 987, paymaster_data: [felt(1234)], nonce_data_availability_mode: .L2 }
+}
+
+priv fn full_invoke() -> InvokeV3 {
+    InvokeV3 {
+        tx: full_v3(), sender_address: felt(123), calldata: [felt(12), felt(34)],
+        account_deployment_data: [felt(8)], proof_facts: [felt(9), felt(10), felt(11)],
+    }
+}
+
+// Independently generated with starknet-rust-crypto at 941f286b. Fee words
+// were assembled from byte slices, and DA = (L2 << 32) | L1.
+test "invoke commits to all 128 price bits, DA, facts and query domain" {
+    let chain = short_string("SN_SEPOLIA")?
+    let t = full_invoke()
+    assert t.tx.fee_hash() == parse_felt("0x5927ccdb4ebe15a6655ffb238045895c8740826b5d9b52039e8acbfa775dffb")?
+    assert t.hash(chain, false)? == parse_felt("0x3e71a64e6287daad3e2a364e35b9f6fa582326ba5247e1362572036c6ba858f")?
+    assert t.hash(chain, true)? == parse_felt("0x4963e21a82cf545853d569e7d80c6174f56e5778eba47a4022df8043faa012")?
+    let template = t.template(chain, true)?
+    assert template.hash(t.tx.nonce, t.calldata)? == t.hash(chain, true)?
+    t.proof = [0x01020304]
+    let json = t.broadcast_json([felt(12), felt(13)], true)?
+    let body = std.json.Cursor.new(json)
+    assert body.field("version")?.as_str()? == "0x100000000000000000000000000000003"
+    assert body.field("signature")?.index(1)?.as_str()? == "0xd"
+    assert body.field("nonce_data_availability_mode")?.as_str()? == "L2"
+    assert body.field("fee_data_availability_mode")?.as_str()? == "L1"
+    assert body.field("proof")?.as_str()? == "AQIDBA=="
+    assert body.field("proof_facts")?.index(2)?.as_str()? == "0xb"
+    let l2 = body.field("resource_bounds")?.field("l2_gas")?
+    assert l2.field("max_price_per_unit")?.as_str()? == "0xffffffffffffffffffffffffffffffff"
+    t.proof_facts.clear()
+    assert t.hash(chain, false)? == parse_felt("0x54d6fb9a4a7af8f06183f07bc2dcb8fa6f96f43b4435f2aadf1a2b147ddd2c5")?
+    assert t.hash(chain, true)? == parse_felt("0x731cb6430f25a53a999592269a92625d280233228d928433196f6221678612f")?
+    assert !t.broadcast_json([], false)?.contains("proof_facts")
+}
+
+test "deploy derives sender before hashing, declare commits to the class in its wire payload" {
+    let chain = short_string("SN_SEPOLIA")?
+    let d = DeployAccountV3 {
+        tx: full_v3(), class_hash: felt(123), contract_address_salt: felt(42), constructor_calldata: [felt(12), felt(34)],
+    }
+    assert d.address()? == parse_felt("0x3832abc5f56392553cb7d6a45434831489c638d8282a800f61164ac2b4fede0")?
+    assert d.hash(chain, false)? == parse_felt("0x73937977597f4352e2cdf5c7894e75d52e7847c66a9fda4258e4a630e3147f9")?
+    assert d.hash_with_table(PedersenTable.new(), chain, true)? == parse_felt("0x338f96afa114522037893cac038dd780dc856b62ced8541e5d8f53ff2f984d6")?
+    let deploy_json = d.broadcast_json([], false)?
+    let deploy = std.json.Cursor.new(deploy_json)
+    assert deploy.field("type")?.as_str()? == "DEPLOY_ACCOUNT"
+    assert deploy.field("contract_address_salt")?.as_str()? == "0x2a"
+    assert deploy.get_field("sender_address")?.is_none()
+    let declare = DeclareV3 {
+        tx: full_v3(), sender_address: felt(123), account_deployment_data: [felt(8)], contract_class: trivial_class(),
+        compiled_class_hash: parse_felt("0x6ee46561691e785d643a8296b9bf08008e432df405a1a4beb6ed784541b571c")?,
+    }
+    assert declare.hash(chain, false)? == parse_felt("0x7ab748f7e9ab3e2f4bbde9b195bdacd3133660a2105ccacb00b504341d13bc")?
+    assert declare.hash(chain, true)? == parse_felt("0x3eebed6d4073f0e0e501e75b86c48062d9f7b770437bbeaddf04eba4fd88338")?
+    let declare_json = declare.broadcast_json([], true)?
+    let body = std.json.Cursor.new(declare_json)
+    assert body.field("contract_class")?.field("abi")?.as_str()? == declare.contract_class.abi
+    assert body.field("type")?.as_str()? == "DECLARE"
+}
+
+test "legacy multicall offsets and modern inline calldata include empty calls" {
+    let calls: Vec<Call> = [
+        Call { to: felt(11), selector: felt(12), calldata: [felt(13), felt(14)] },
+        Call { to: felt(21), selector: felt(22), calldata: [] },
+        Call { to: felt(31), selector: felt(32), calldata: [felt(33)] },
+    ]
+    let legacy = encode_calls(calls, .Legacy)?
+    let modern = encode_calls(calls, .New)?
+    let offsets = [3u64, 11, 12, 0, 2, 21, 22, 2, 0, 31, 32, 2, 1, 3, 13, 14, 33]
+    let inline_words = [3u64, 11, 12, 2, 13, 14, 21, 22, 0, 31, 32, 1, 33]
+    assert legacy.len() == offsets.len()
+    assert modern.len() == inline_words.len()
+    for i in 0u64..legacy.len() { assert legacy[i] == felt(offsets[i]) }
+    for i in 0u64..modern.len() { assert modern[i] == felt(inline_words[i]) }
+    assert encode_calls([], .New)?.len() == 1
+    assert encode_calls([], .Legacy)?.len() == 2
+    calls[0].to = ADDR_BOUND
+    assert (try encode_calls(calls, .New)) is .Err(.InvalidAddress)
+}
+
+test "noncanonical transaction values are rejected before hashing or encoding" {
+    let bad = Felt { a: 1, d: PRIME_HI }
+    let t = full_invoke()
+    assert (try t.hash(bad, false)) is .Err(.InvalidFelt)
+    assert (try t.broadcast_json([bad], false)) is .Err(.InvalidFelt)
+    t.sender_address = ADDR_BOUND
+    assert (try t.hash(felt(1), true)) is .Err(.InvalidAddress)
+    t.sender_address = felt(1)
+    t.calldata.push(bad)
+    assert (try t.hash(felt(1), true)) is .Err(.InvalidFelt)
+    assert (try t.broadcast_json([], true)) is .Err(.InvalidFelt)
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn invoke_hash_no_alloc(t: InvokeV3, chain: Felt) -> Felt fails { AccountError } {
+    t.hash(chain, false)?
+}
+
+test "external signer receives the same query flag and hash as the envelope" {
+    let chain = short_string("SN_SEPOLIA")?
+    let calls: Vec<Call> = [Call.new(felt(5), "transfer", [felt(2), felt(1), felt(0)])?]
+    let t = InvokeV3.from_calls(full_v3(), felt(7), calls, .New)?
+    let signed = t.sign_with(chain, false) { request =>
+        assert request.kind == .Invoke && !request.query_only
+        assert request.chain_id == chain && request.sender_address == felt(7)
+        assert request.nonce == felt(77)
+        .Some([felt(1), felt(2), felt(3)])
+    }?
+    assert signed.transaction_hash == invoke_hash_no_alloc(t, chain)?
+    assert signed.json == t.broadcast_json([felt(1), felt(2), felt(3)], false)?
+    assert (try t.sign_with(chain, true, { _ => .None })) is .Err(.Rejected)
+    let invalid = Felt { a: 1, d: PRIME_HI }
+    assert (try t.sign_with(chain, false, { _ => .Some([invalid]) })) is .Err(.InvalidFelt)
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn invoke_series_no_alloc(t: InvokeV3, chain: Felt, nonce: Felt) -> Felt fails { AccountError } {
+    t.series(chain, false)?.hash(nonce)?
+}
+
+test "an invoke series fixes calldata and all other fields except nonce" {
+    let chain = short_string("SN_SEPOLIA")?
+    let t = full_invoke()
+    let series = t.series(chain, false)?
+    for n in 0u64..8 {
+        t.tx.nonce = felt(n)
+        assert t.hash(chain, false)? == series.hash(felt(n))?
+    }
+    assert invoke_series_no_alloc(t, chain, t.tx.nonce)? == t.hash(chain, false)?
+    t.calldata.clear()
+    assert t.hash(chain, false)? != series.hash(t.tx.nonce)?
+    assert (try series.hash(Felt { a: 1, d: PRIME_HI })) is .Err(.InvalidFelt)
+}
+
+test "Sierra compiler ABI is flattened in schema order, independently of input key order" {
+    let raw = r#"{"sierra_program":["0x1","0x5","0x0","0x2","0x6","0x2","0x1","0xff","0x0","0x4","0x0"],"entry_points_by_type":{"CONSTRUCTOR":[],"L1_HANDLER":[],"EXTERNAL":[]},"abi":[{"kind":"enum","name":"trivial::trivial::Trivial::Event","variants":[],"type":"event"}],"contract_class_version":"0.1.0"}"#
+    let c = FlattenedSierraClass.from_artifact(raw)?
+    assert c.abi == trivial_class().abi
+    assert c.class_hash()? == trivial_class().class_hash()?
+    assert (try FlattenedSierraClass.from_json(raw)) is .Err(.InvalidClass)
+    assert (try FlattenedSierraClass.from_artifact(raw.replace("enum", "future"))) is .Err(.InvalidClass)
+    assert (try FlattenedSierraClass.from_artifact(raw.replace("event", "unknown"))) is .Err(.InvalidClass)
+    let abi = ""
+    abi_string(mut abi, "café 😀\n")
+    assert abi == r#""caf\u00e9 \ud83d\ude00\n""#
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn append_invoke_no_alloc(t: InvokeV3, mut out: str) fails { AccountError } {
+    t.append_broadcast_json([felt(1), felt(2)], false, mut out)?
+}
+
+test "reused transaction buffer and bounded proof packing cover every padding length" {
+    let t = full_invoke()
+    let out = std.text.with_capacity(8192)
+    for size in [1u64, 2, 3, 191, 192, 193, 194, 195, 384, 385] {
+        let expected = std.bytes.Bytes.new()
+        t.proof.clear()
+        for i in 0u64..size {
+            let word = (0x01020304 + i).to_u32()
+            t.proof.push(word)
+            expected.push_u32_be(word)
+        }
+        out.clear()
+        append_invoke_no_alloc(t, mut out)?
+        let proof = std.json.Cursor.new(out).field("proof")?.as_str()?
+        assert proof == std.enc.base64_str(expected, .Standard)
+    }
+    out.clear()
+    out.push("prefix")
+    t.calldata.push(Felt { a: 1, d: PRIME_HI })
+    assert (try append_invoke_no_alloc(t, mut out)) is .Err(.InvalidFelt)
+    assert out == "prefix"
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn append_classes_no_alloc(d: DeclareV3, deploy: DeployAccountV3, mut out: str) fails { AccountError } {
+    d.append_broadcast_json([], true, mut out)?
+    out.push(",")
+    deploy.append_broadcast_json([], false, mut out)?
+}
+
+test "declaration and deployment append to one buffer and preserve the original ABI bytes" {
+    let d = DeclareV3 {
+        tx: full_v3(), sender_address: felt(10), compiled_class_hash: felt(11), contract_class: trivial_class(),
+    }
+    d.contract_class.abi.push("\n\"é😀\"")
+    let deploy = DeployAccountV3 {
+        tx: full_v3(), class_hash: felt(10), contract_address_salt: felt(12), constructor_calldata: [felt(123)],
+    }
+    let out = std.text.with_capacity(8192)
+    out.push("[")
+    append_classes_no_alloc(d, deploy, mut out)?
+    out.push("]")
+    let body = std.json.Cursor.new(out)
+    assert body.index(0)?.field("contract_class")?.field("abi")?.as_str()? == d.contract_class.abi
+    assert body.index(1)?.field("type")?.as_str()? == "DEPLOY_ACCOUNT"
+    d.contract_class.entry_points_by_type.external.push(SierraEntryPoint {
+        selector: Felt { a: 1, d: PRIME_HI }, function_idx: 0,
+    })
+    let before = out.len()
+    assert (try d.append_broadcast_json([], false, mut out)) is .Err(.InvalidFelt)
+    assert out.len() == before
+}

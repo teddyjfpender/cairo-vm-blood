@@ -1,0 +1,120 @@
+namespace starknet
+
+test "outbound batches become known only after the right network acknowledges the matching flight" {
+    let net = test_relay_network()
+    let limits = LinkLimits { linger_ms: 0, known_ms: 40, max_items: 3, max_bytes: 9 }
+    let link = RelayLink.new(net, limits)?
+    let wire: Vec<u8> = []
+    let ack = net.encode(.Ack)?
+    let msg = RelayItemView { kind: .Invoke, payload: "abc" }
+    assert link.poll(0, mut wire)? == .Idle
+    assert link.offer(felt(1), msg, 0)? == .Queued
+    assert link.offer(felt(1), msg, 0)? == .Pending
+    let .Push(a) = link.poll(0, mut wire)? else { fail RelayError.Kind }
+    assert !link.known(felt(1), 0)
+    assert a.count == 1 && a.bytes == wire.len()
+    assert net.inspect(.Request, wire)?.len() == 1
+    assert link.offer(felt(2), msg, 1)? == .Queued
+    let .Push(b) = link.poll(1, mut wire)? else { fail RelayError.Kind }
+    assert a.bytes == b.bytes && a != b && link.in_flight() == 2
+    assert link.offer(felt(3), msg, 1)? == .Queued
+    assert link.offer(felt(4), msg, 1)? == .Busy
+    assert link.poll(2, mut wire)? == .WaitUntil(a.deadline)
+    let foreign = test_relay_network()
+    foreign.chain[7] ^= 1
+    assert (try link.ack(a, foreign.encode(.Ack)?, 2)) is .Err(.Chain)
+    assert link.ack(b, ack, 3)? is .Some(outcome) && outcome.delivered == 1
+    assert link.ack(b, ack, 4)? is .None
+    assert link.offer(felt(2), msg, 4)? == .Known
+    assert link.offer(felt(1), msg, 4)? == .Pending
+    assert link.len() == 2 && link.payload_bytes() == 6
+    assert link.known(felt(2), 42) && !link.known(felt(2), 43)
+    assert link.ack(a, ack, 44)? is .Some(outcome) && outcome.delivered == 1
+}
+
+test "timeouts and refusals reuse slots and preserve per-item attempt limits" {
+    let net = test_relay_network()
+    let link = RelayLink.new(net, LinkLimits { linger_ms: 10, attempts: 2, timeout_ms: 20 })?
+    let buf: Vec<u8> = []
+    let msg = RelayItemView { kind: .DeployAccount, payload: "abc" }
+    assert link.offer(felt(1), msg, 0)? == .Queued
+    assert link.poll(9, mut buf)? == .WaitUntil(10)
+    let .Push(ticket) = link.poll(10, mut buf)? else { fail RelayError.Kind }
+    assert link.expire(29).retried == 0 && link.expire(30).retried == 1
+    assert link.poll(31, mut buf)? == .WaitUntil(80)
+    assert link.offer(felt(2), msg, 35)? == .Queued
+    let .Push(retry) = link.poll(80, mut buf)? else { fail RelayError.Kind }
+    assert retry.count == 2 && net.inspect(.Request, buf)?.len() == 2
+    assert link.ack(ticket, net.encode(.Ack)?, 82)? is .None
+    assert link.refuse(retry, 83) == .Some(LinkOutcome { dropped: 1, retried: 1 })
+    assert link.len() == 1 && link.poll(100, mut buf)? == .WaitUntil(183)
+    let .Push(last) = link.poll(183, mut buf)? else { fail RelayError.Kind }
+    assert link.ack(last, net.encode(.Ack)?, last.deadline)? == .Some(LinkOutcome { dropped: 1 })
+    assert link.len() == 0 && link.payload_bytes() == 0 && !link.known(felt(2), 300)
+    assert link.offer(felt(3), msg, 500)? == .Queued
+    assert link.slots.len() == 2
+}
+
+test "full pushes bypass linger and integer token buckets refill without losing fractions" {
+    let net = test_relay_network()
+    let link = RelayLink.new(net, LinkLimits {
+        items_per_second: 3, item_burst: 64, bytes_per_second: 1000, byte_burst: 100,
+        pushes_per_second: 10, push_burst: 1
+    })?
+    let data: Vec<u8> = []
+    let msg = RelayItemView { kind: .Invoke, payload: "a" }
+    for n in 0u64..65 { assert link.offer(felt(n), msg, 0)? == .Queued }
+    let .Push(a) = link.poll(0, mut data)? else { fail RelayError.Kind }
+    assert a.count == 64 && a.bytes == 478 && net.inspect(.Request, data)?.len() == 64
+    assert link.ack(a, net.encode(.Ack)?, 1)? == .Some(LinkOutcome { delivered: 64 })
+    for now in 1u64..334 { assert link.poll(now, mut data)? == .WaitUntil(334) }
+    assert link.poll(334, mut data)? is .Push(last) && last.count == 1
+    assert link.offer(felt(88), RelayItemView { kind: .Declare, payload: "b" }, 335)? == .Announce
+}
+
+test "strict relay pacing bounds the actual Push and includes the header in byte credits" {
+    let net = test_relay_network()
+    let one = RelayItemView { kind: .Invoke, payload: "a" }
+    let two = RelayItemView { kind: .Invoke, payload: "ab" }
+    let wire: Vec<u8> = []
+    let link = RelayLink.new(net, LinkLimits {
+        strict_bursts: true, linger_ms: 0, bytes_per_second: 100, byte_burst: 100
+    })?
+    assert link.offer(felt(1), two, 0)? == .Announce && link.len() == 0
+    for i in 1u64..4 { assert link.offer(felt(i), one, 0)? == .Queued }
+    assert link.poll(0, mut wire)? is .Push(a) && a.count == 1 && a.bytes == 100
+    assert link.poll(999, mut wire)? == .WaitUntil(1000)
+    assert link.poll(1000, mut wire)? is .Push(b) && b.count == 1 && b.bytes == 100
+    assert net.inspect(.Request, wire)?.len() == 1
+    let invalid = try RelayLink.new(net, LinkLimits { strict_bursts: true, bytes_per_second: 1, byte_burst: 99 })
+    assert invalid is .Err(.ItemSize)
+}
+
+test "strict item bursts split batches and ignore a disabled byte bucket" {
+    let net = test_relay_network()
+    let msg = RelayItemView { kind: .Invoke, payload: "abc" }
+    let wire: Vec<u8> = []
+    let link = RelayLink.new(net, LinkLimits {
+        strict_bursts: true, item_burst: 2, items_per_second: 5, byte_burst: 1
+    })?
+    for n in 0u64..4 { assert link.offer(felt(n), msg, 0)? == .Queued }
+    assert link.poll(0, mut wire)? is .Push(a) && a.count == 2
+    assert link.poll(201, mut wire)? == .WaitUntil(400)
+    assert link.poll(400, mut wire)? is .Push(b) && b.count == 2
+}
+
+test "an acknowledgment from a previous connection cannot complete an identical new flight" {
+    let net = test_relay_network()
+    let a = RelayLink.new(net, LinkLimits { connection_id: 12, linger_ms: 0 })?
+    let b = RelayLink.new(net, LinkLimits { connection_id: 13, linger_ms: 0 })?
+    let msg = RelayItemView { kind: .Invoke, payload: "a" }
+    let wire: Vec<u8> = []
+    assert a.offer(felt(1), msg, 0)? == .Queued
+    assert b.offer(felt(1), msg, 0)? == .Queued
+    let .Push(old) = a.poll(0, mut wire)? else { fail RelayError.Kind }
+    let .Push(current) = b.poll(0, mut wire)? else { fail RelayError.Kind }
+    let ack = net.encode(.Ack)?
+    assert old.connection_id() == 12 && current.connection_id() == 13
+    assert b.ack(old, ack, 1)? is .None && b.refuse(old, 1) is .None
+    assert b.in_flight() == 1 && b.ack(current, ack, 1)? is .Some(outcome) && outcome.delivered == 1
+}

@@ -1,0 +1,159 @@
+// Native seeded properties. Reproduce a failure with the reported --seed.
+namespace starknet
+
+priv fn random_felt(mut gen: std.rand.Rng) -> Felt {
+    Felt { a: gen.next(), b: gen.next(), c: gen.next(), d: gen.below(1u64 << 59) }
+}
+
+test "wide quantities and Cairo bytes round trip without unused words" (seed: u64) {
+    let gen = std.rand.seeded(seed)
+    let x = random_felt(mut gen)
+    let amount = U256 {
+        low: U128 { low: gen.next(), high: gen.next() },
+        high: U128 { low: gen.next(), high: gen.next() }
+    }
+    assert parse_felt(hex(x))? == x && parse_decimal(decimal(x))? == x
+    assert U256.from_hex(amount.hex())? == amount && U256.from_decimal(amount.decimal())? == amount
+    let bytes = std.rand.stream_bytes(gen.next(), gen.below(2049))
+    let out = Calldata.new()
+    out.push_u256(amount)
+    out.push_bytes(bytes)
+    out.push(x)?
+    let words = out.finish()
+    let reader = CairoReader.new(words)
+    assert reader.read_u256()? == amount
+    assert reader.read_bytes()? == bytes
+    assert reader.read()? == x
+    reader.finish()?
+}
+
+test "canonical database rows survive changes of width and malformed rows never decode ambiguously" (seed: u64) {
+    let gen = std.rand.seeded(seed)
+    let data: Vec<Felt> = []
+    let n = gen.below(65)
+    for _ in 0u64..n {
+        if gen.below(2) == 0 { data.push(random_felt(mut gen)) }
+        else { data.push(felt(gen.below(65536))) }
+    }
+    let sender = random_felt(mut gen)
+    let invoke = InvokeV3 { sender_address: sender, tx: example_tx(gen.next()), calldata: move data }
+    let tx = StoredTransaction {
+        hash: random_felt(mut gen), contract_address: sender, arrived_at: gen.next(),
+        charge_fee: gen.below(2) == 0, signature: [random_felt(mut gen), random_felt(mut gen)],
+        payload: .Invoke(move invoke)
+    }
+    let pair = tx.encode()?
+    let row = pair.decode()?
+    assert row.hash == tx.hash && row.signature == tx.signature
+    let again = row.encode()?
+    assert again.key == pair.key && again.value == pair.value
+    let pos = gen.below(pair.value.len())
+    match gen.below(3) {
+        0 => pair.value.truncate(pos)
+        1 => pair.value.push_byte(gen.next().to_u8())
+        _ => pair.value[pos] ^= 1u8 << gen.below(8).to_u8()
+    }
+    if (try pair.decode()) is .Ok(other) {
+        let reencoded = other.encode()?
+        assert reencoded.key == pair.key && reencoded.value == pair.value
+    }
+}
+
+test "PVTX owned and borrowed decoders agree on mutated frames" (seed: u64) {
+    let gen = std.rand.seeded(seed)
+    let net = test_relay_network()
+    let kind: RelayKind = if gen.below(2) == 0 { .Push } else { .Response }
+    let group = RelayGroup.new(kind)?
+    let count = gen.below(8) + 1
+    for _ in 0u64..count {
+        let tag: RelayTxKind = if gen.below(2) == 0 { .Invoke } else { .DeployAccount }
+        group.push(tag, std.rand.stream_bytes(gen.next(), gen.below(128) + 1))?
+    }
+    let wire = net.encode_group(group)?
+    let pos = gen.below(wire.len())
+    match gen.below(4) {
+        0 => wire.truncate(pos)
+        1 => wire.push_byte(gen.next().to_u8())
+        2 => wire[pos] ^= 1u8 << gen.below(8).to_u8()
+        _ => wire[gen.below(RELAY_HEADER)] ^= 128
+    }
+    let view_result = try net.inspect(kind.direction(), wire)
+    let owned = try net.decode(kind.direction(), wire)
+    if view_result is .Ok(frame) {
+        assert owned is .Ok(body) && net.encode(body)? == wire
+        if frame.kind() == .Push || frame.kind() == .Response {
+            assert net.encode_group(frame.own_items()?)? == wire
+        }
+    } else { assert owned.is_err() }
+}
+
+priv fn verify_link_queue(link: RelayLink, list: LinkList, mut occupied: Vec<bool>) -> (u64, u64) {
+    let at = list.first
+    let last = NO_SLOT
+    let count = 0u64
+    let size = 0u64
+    while at != NO_SLOT {
+        assert at < link.slots.len() && !occupied[at]
+        occupied[at] = true
+        assert seen_find(link.live, seen_id(link.slots[at].hash)).is_some()
+        assert !link.slots[at].payload.is_empty()
+        count += 1
+        size += link.slots[at].payload.len()
+        last = at
+        at = link.slots[at].next
+    }
+    assert last == list.last
+    (count, size)
+}
+
+test "each relay slot belongs to exactly one queue, flight or free list after mixed completions" (seed: u64) {
+    let gen = std.rand.seeded(seed)
+    let net = test_relay_network()
+    let ack = net.encode(.Ack)?
+    let l = RelayLink.new(net, LinkLimits {
+        max_items: 1 + gen.below(32), max_bytes: 512, attempts: 1 + gen.below(4),
+        flights: 1 + gen.below(2), known_entries: gen.below(16), known_ms: 100, timeout_ms: 30,
+        linger_ms: gen.below(15), pushes_per_second: 100, bytes_per_second: 8192, byte_burst: 256
+    })?
+    let now = 0u64
+    let wire: Vec<u8> = []
+    let marks: Vec<bool> = []
+    for _ in 0u64..256 {
+        now += gen.below(15)
+        let _ = l.expire(now)
+        let event = gen.below(10)
+        if event < 6 {
+            let payload = std.rand.stream_bytes(gen.next(), 1 + gen.below(48))
+            let item = RelayItemView { kind: .Invoke, payload }
+            let _ = l.offer(felt(gen.below(32)), item, now)?
+        } else if event < 8 {
+            if l.poll(now, mut wire)? is .Push(sent) {
+                assert sent.count == net.inspect(.Request, wire)?.len() && wire.len() == sent.bytes
+            }
+        } else if l.in_flight() > 0 {
+            let ticket = l.flights[gen.below(l.in_flight())].ticket
+            if event == 8 { assert l.ack(ticket, ack, now)? is .Some(outcome) && outcome.delivered == ticket.count }
+            else { assert l.refuse(ticket, now) is .Some(outcome) && outcome.dropped + outcome.retried == ticket.count }
+            assert l.refuse(ticket, now) is .None
+        }
+        marks.clear()
+        for _ in 0u64..l.slots.len() { marks.push(false) }
+        let (count, bytes) = verify_link_queue(l, l.queue, mut marks)
+        for f in l.flights {
+            let (n, size) = verify_link_queue(l, f.entries, mut marks)
+            assert n == f.ticket.count && size + 5*n + RELAY_HEADER + 2 == f.ticket.bytes
+            count += n
+            bytes += size
+        }
+        assert count == l.len() && bytes == l.payload_bytes()
+        assert count <= l.limits.max_items && bytes <= l.limits.max_bytes && l.in_flight() <= l.limits.flights
+        let free = l.free
+        while free != NO_SLOT {
+            assert !marks[free] && l.slots[free].payload.is_empty()
+            marks[free] = true
+            count += 1
+            free = l.slots[free].next
+        }
+        assert count == l.slots.len() && count <= l.limits.max_items
+    }
+}

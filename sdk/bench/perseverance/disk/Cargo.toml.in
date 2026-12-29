@@ -1,0 +1,25 @@
+[workspace]
+
+[package]
+name = "perseverance-disk-peer"
+edition = "2021"
+version = "0.1.0"
+publish = false
+
+[dependencies]
+anyhow = "1.0"
+bincode = "1.3"
+mc-db = { path = "@REF@/domains/state/mc-db" }
+mp-transactions = { path = "@REF@/protocol/types/mp-transactions", default-features = false }
+mp-convert = { path = "@REF@/protocol/types/mp-convert", default-features = false }
+serde = { version = "1.0", default-features = false, features = ["std"] }
+tempfile = "3.10.1"
+
+# apps/node/Cargo.toml [profile.production]
+[profile.release]
+codegen-units = 1
+lto = "fat"
+opt-level = 3
+panic = "unwind"
+rpath = false
+strip = "symbols"

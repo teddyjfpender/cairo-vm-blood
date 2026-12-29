@@ -1,0 +1,62 @@
+namespace quickstart
+
+// For an application, provide AccountProvider.Http or your transport at the
+// boundary. The functions consuming the service need no network capability.
+pub fn balance(token: starknet.Felt, owner: starknet.Felt) -> starknet.U256
+    needs { starknet.AccountProvider }
+    fails { starknet.RpcError, starknet.AccountError, starknet.CodecError } {
+    let block = starknet.Starknet.pin_latest()?
+    let erc20 = starknet.Erc20 { address: token }
+    erc20.balance_of(block, owner)?
+}
+
+priv layer Offline: starknet.AccountProvider {
+    fn send(request: starknet.RpcRequest) -> starknet.RpcResult fails { starknet.RpcError } {
+        let result = match request.method() {
+            "starknet_blockHashAndNumber" => r#"{"block_hash":"0xabc","block_number":42}"#
+            "starknet_call" => {
+                assert request.parameters().contains(r#""block_hash":"0xabc""#)
+                r#"["0x2a","0x0"]"#
+            }
+            "starknet_getEvents" => {
+                if request.parameters().contains("second") { r#"{"events":[]}"# }
+                else { r#"{"events":[],"continuation_token":"second"}"# }
+            }
+            "starknet_getTransactionReceipt" => {
+                if request.parameters().contains("0x33") {
+                    return request.decode(1, r#"{"jsonrpc":"2.0","id":1,"error":{"code":29,"message":"unknown"}}"#)?
+                }
+                r#"{"type":"INVOKE","transaction_hash":"0x7","actual_fee":{"amount":"0x4","unit":"WEI"},"finality_status":"ACCEPTED_ON_L2","execution_status":"REVERTED","revert_reason":"insufficient funds","execution_resources":{"l1_gas":1,"l1_data_gas":2,"l2_gas":3},"events":[],"messages_sent":[]}"#
+            }
+            _ => { fail .Network }
+        }
+        request.decode(1, "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":$result}")?
+    }
+}
+
+pub fn demo_balance() -> starknet.U256 fails { starknet.RpcError, starknet.AccountError, starknet.CodecError } {
+    provide { Offline } { balance(starknet.felt(7), starknet.felt(9))? }
+}
+
+test "read a token balance and prepare an approval for the exact returned amount" {
+    let amount = demo_balance()?
+    assert amount.decimal() == "42"
+    let token = starknet.Erc20 { address: starknet.felt(7) }
+    let approval = token.approve(starknet.felt(5), amount)?
+    assert approval.calldata[0] == starknet.felt(5)
+    assert approval.calldata[1] == starknet.felt(42) && approval.calldata[2] == starknet.felt(0)
+}
+
+test "iterate to the final event page, poll once and distinguish a revert from a missing receipt" {
+    provide { Offline } {
+        let pager = starknet.EventPager.new(starknet.EventFilter {}, 10, 2)?
+        assert pager.fetch()? is .Some(first) && first.continuation_token == .Some("second")
+        assert pager.fetch()? is .Some(second) && second.continuation_token.is_none()
+        assert pager.fetch()? is .None
+        assert starknet.Starknet.confirmed(starknet.felt(7), .L1)? is .None
+        let receipt = starknet.Starknet.confirmed(starknet.felt(7), .L2)?
+        assert receipt is .Some(r) && r.status.execution == .Some(.Reverted)
+        assert starknet.Starknet.confirmed(starknet.felt(0x33), .L2)? is .None
+        assert (try starknet.Starknet.confirmed(starknet.felt(9), .L2)) is .Err(.InvalidResult)
+    }
+}

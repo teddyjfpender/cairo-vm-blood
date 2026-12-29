@@ -1,0 +1,74 @@
+namespace starknet
+
+priv fn empty_proof() -> StorageProof {
+    StorageProof {
+        classes_proof: StorageProofNodes { nodes: [] },
+        contracts_proof: ContractsProof { nodes: StorageProofNodes { nodes: [] }, contract_leaves_data: [] },
+        contracts_storage_proofs: [],
+        global_roots: GlobalRoots { contracts_tree_root: felt(0), classes_tree_root: felt(0), block_hash: felt(42) }
+    }
+}
+
+test "proof checks require both trusted roots and all nodes on the requested path" {
+    assert short_string("STARKNET_STATE_V0")? == STATE_PREFIX
+    assert short_string("CONTRACT_CLASS_LEAF_V0")? == CLASS_LEAF_PREFIX
+    let p = empty_proof()
+    let anchor = StateAnchor { block_hash: felt(42), state_root: felt(0) }
+    let table = PedersenTable.new()
+    p.check_root(anchor)?
+    assert p.contract(anchor, table, felt(45), 0)? is .None
+    p.check_class(anchor, felt(45), felt(0))?
+    assert (try p.check_class(anchor, felt(45), felt(123))) is .Err(.WrongLeaf)
+    anchor.block_hash = felt(1)
+    assert (try p.check_root(anchor)) is .Err(.WrongBlock)
+    anchor.block_hash = felt(42)
+    p.global_roots.contracts_tree_root = felt(99)
+    assert (try p.check_root(anchor)) is .Err(.WrongRoot)
+    anchor.state_root = p.global_roots.commitment()?
+    assert (try p.contract(anchor, table, felt(12), 0)) is .Err(.MissingNode)
+    assert (try p.contract(anchor, table, Felt { a: 0, d: 1u64 << 59 }, 0)) is .Err(.InvalidKey)
+}
+
+test "compressed edges bind the child and path before reporting an absent key" {
+    let table = PedersenTable.new()
+    let p = empty_proof()
+    let class = felt(7)
+    let nonce = felt(9)
+    let storage = addf(table.hash(felt(77), felt(10)), felt(251))
+    let leaf = table.hash(table.hash(table.hash(class, storage), nonce), felt(0))
+    let root = addf(table.hash(leaf, felt(4)), felt(251))
+    p.global_roots.contracts_tree_root = root
+    let anchor = StateAnchor { block_hash: felt(42), state_root: p.global_roots.commitment()? }
+    p.contracts_proof.nodes.nodes.push(StorageProofNode {
+        node_hash: root, node: .Edge { path: felt(4), length: 251, child: leaf }
+    })
+    assert (try p.contract(anchor, table, felt(4), 0)) is .Err(.MissingLeaf)
+    assert p.contract(anchor, table, felt(8), 0)? is .None
+    p.contracts_proof.contract_leaves_data.push(ContractLeafData {
+        nonce, class_hash: class, storage_root: .Some(storage)
+    })
+    let .Some(c) = p.contract(anchor, table, felt(4), 0)? else { fail StateProofError.MissingLeaf }
+    assert c.nonce() == nonce && c.address() == felt(4) && c.class_hash() == class
+    assert (try p.storage_at(c, table, 0, felt(10))) is .Err(.MissingNode)
+    p.contracts_storage_proofs.push(StorageProofNodes { nodes: [
+        StorageProofNode { node_hash: storage, node: .Edge { path: felt(10), length: 251, child: felt(77) } }
+    ] })
+    assert p.storage_at(c, table, 0, felt(10))? == felt(77)
+    assert p.storage_at(c, table, 0, felt(8))? == felt(0)
+    p.contracts_proof.contract_leaves_data[0].nonce = felt(3)
+    assert (try p.contract(anchor, table, felt(4), 0)) is .Err(.WrongLeaf)
+    p.contracts_storage_proofs[0].nodes[0].node = .Edge { path: felt(11), length: 251, child: felt(77) }
+    assert (try p.storage_at(c, table, 0, felt(10))) is .Err(.InvalidNode)
+}
+
+test "proof paths reject a truncated fork and excessive lengths without arithmetic underflow" {
+    let child = addf(poseidon_hash(felt(42), felt(3)), felt(251))
+    let root = poseidon_hash(child, child)
+    let nodes = StorageProofNodes { nodes: [StorageProofNode {
+        node_hash: root, node: .Binary { left: child, right: child }
+    }] }
+    assert (try walk_patricia(nodes, root, felt(3), .None)) is .Err(.MissingNode)
+    nodes.nodes.push(StorageProofNode { node_hash: child, node: .Edge { path: felt(3), length: 251, child: felt(42) } })
+    if felt_lt(child, root) { nodes.nodes.swap(0, 1) }
+    assert (try walk_patricia(nodes, root, felt(3), .None)) is .Err(.InvalidNode)
+}

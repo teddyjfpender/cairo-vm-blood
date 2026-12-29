@@ -1,0 +1,66 @@
+// Deterministic precomputed input. Digesting, identity calculation and
+// tracking wall time are outside this cache-only workload.
+namespace sdkbench
+
+priv struct SeenEvent {
+    digest: starknet.RelayDigest
+    id: starknet.Felt
+    action: Option<starknet.RelayVerdict>
+}
+
+priv fn seen_event(cap: u64, i: u64) -> SeenEvent {
+    let lane = i % 12
+    let id = i / 12 + 1
+    if lane == 10 { id = if id > cap / 2 { id - cap / 2 } else { 1 } }
+    if lane == 11 { id = 1 }
+    let variant: u64 = match lane { 2 | 4 | 5 | 9 => 1, 6 | 7 | 8 => 2, _ => 0 }
+    let action: Option<starknet.RelayVerdict> = match lane {
+        0 => .Some(.Pending), 1 => .Some(.Admitted), 2 => .Some(.Transient),
+        5 => .Some(.Unattributed), 6 => .Some(.Intrinsic), 7 => .Some(.Local),
+        _ => .None
+    }
+    let digest = starknet.RelayDigest { a: 0, b: 0, c: 0, d: (id * 4 + variant).swap_bytes() }
+    SeenEvent { digest, id: starknet.felt(id), action }
+}
+
+priv fn cache_cycle(cap: u64, events: [SeenEvent], verify: bool) -> u64
+    needs { std.sys.Stdio } fails { BenchError, std.sys.IoError } {
+    let cache = starknet.RelaySeen.new(cap, 4096, 3)
+    let output: Vec<u8> = []
+    if verify { output.reserve_u8(events.len() + 16) }
+    let sum = 0u64
+    for i in 0u64..events.len().black_box() {
+        let digest = events[i].digest
+        let id = events[i].id
+        let code: u64 = match cache.bytes_seen(digest, i) {
+            .Missing => 0
+            .Known => 1
+            .Admitted(hash) => {
+                if hash != id { fail BenchError.Mismatch }
+                2
+            }
+        }
+        if cache.identity_seen(id, i) { code += 4 }
+        if events[i].action is .Some(verdict) { cache.record(digest, .Some(id), verdict, i) }
+        sum += code
+        if verify { output.push_byte(code.to_u8()) }
+    }
+    let (bytes, identities) = cache.sizes()
+    if verify {
+        output.push_u64_le(bytes)
+        output.push_u64_le(identities)
+        std.sys.Stdio.write_out(output)?
+    }
+    sum + bytes + identities
+}
+
+priv fn seen(run: Run, cap: u64, n: u64) needs { std.sys.Stdio }
+    fails { BenchError, std.sys.IoError } {
+    if cap == 0 || cap > 1048576 || n == 0 || n > 1048576 { fail BenchError.Arguments }
+    let events = Vec.with_capacity<SeenEvent>(n)
+    for i in 0u64..n { events.push(seen_event(cap, i)) }
+    let sum = 0u64
+    let start = std.perf.now_ns()
+    for _ in 0u64..run.count { sum += cache_cycle(cap, events, run.verify)? }
+    report(run, start, sum)?
+}

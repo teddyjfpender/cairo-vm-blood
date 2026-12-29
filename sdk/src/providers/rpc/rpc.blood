@@ -1,0 +1,330 @@
+namespace starknet
+
+/// The RPC codec has no network or filesystem effects. A request can be sent
+/// over any carrier, individually or as part of a batch.
+@derive(Copy)
+pub struct Rpc {}
+
+pub const RPC_MAX_BATCH: u64 = 4096
+pub const RPC_MAX_REQUEST_BYTES: u64 = 16 * 1024 * 1024
+pub const RPC_MAX_RESPONSE_BYTES: u64 = 64 * 1024 * 1024
+priv const RPC_MAX_ITEMS: u64 = 262144
+priv const RPC_MAX_KEYS: u64 = 1024
+
+@derive(Show, Eq)
+pub struct RpcFault {
+    pub id: u64
+    pub code: i64
+    pub message: str
+    /// Raw JSON, including the distinction between an absent member and null.
+    pub data: Option<str>
+}
+
+@derive(Show, Eq)
+pub enum RpcError {
+    InvalidArgument { name: str }
+    Limit
+    Malformed { offset: u64 }
+    DuplicateField { name: str }
+    InvalidEnvelope
+    InvalidResult
+    UnexpectedId { id: u64 }
+    DuplicateId { id: u64 }
+    MissingId { id: u64 }
+    Remote { fault: RpcFault }
+    Network
+    ConnectionClosed
+    Timeout
+    HttpProtocol
+    HttpStatus { code: u64 }
+}
+
+pub struct RpcRequest {
+    priv name: str
+    priv params: str
+}
+
+pub struct RpcResult {
+    pub id: u64
+    priv raw: str
+}
+
+/// A batch assigns contiguous IDs. Decoding uses direct indexing and returns
+/// replies in submission order, even if the server executes in parallel.
+pub struct RpcBatch {
+    priv first_id: u64
+    priv count: u64
+    priv body: str
+}
+
+pub fn RpcRequest.method(request: RpcRequest) -> view str { request.name }
+
+pub fn RpcRequest.parameters(request: RpcRequest) -> view str { request.params }
+
+pub fn RpcResult.json(value: RpcResult) -> view str { value.raw }
+
+pub fn RpcResult.cursor(value: RpcResult) -> std.json.Cursor {
+    std.json.Cursor.new(value.raw)
+}
+
+priv const RPC_ID_PREFIX: str = "{\"jsonrpc\":\"2.0\",\"id\":"
+priv const RPC_METHOD_PREFIX: str = ",\"method\":\""
+priv const RPC_PARAMS_PREFIX: str = "\",\"params\":"
+
+priv fn rpc_size(request: RpcRequest, id: u64) -> u64 {
+    let digits = 1u64
+    let rest = id
+    while rest >= 10 {
+        rest /= 10
+        digits += 1
+    }
+    RPC_ID_PREFIX.len() + digits + RPC_METHOD_PREFIX.len() + request.name.len() +
+        RPC_PARAMS_PREFIX.len() + request.params.len() + 1
+}
+
+priv fn rpc_append(mut out: str, request: RpcRequest, id: u64) {
+    out.push(RPC_ID_PREFIX)
+    std.text.push_u64(mut out, id)
+    out.push(RPC_METHOD_PREFIX)
+    out.push(request.name)
+    out.push(RPC_PARAMS_PREFIX)
+    out.push(request.params)
+    out.push("}")
+}
+
+/// Append one JSON request to an existing buffer. Callers can reuse capacity
+/// between writes or add a transport-specific prefix.
+pub fn RpcRequest.encode_into(request: RpcRequest, id: u64, mut out: str) fails { RpcError } {
+    if rpc_size(request, id) > RPC_MAX_REQUEST_BYTES { fail .Limit }
+    rpc_append(mut out, request, id)
+}
+
+/// Encode one request. IDs are unsigned JSON integers, never floats or strings.
+pub fn RpcRequest.encode(request: RpcRequest, id: u64) -> str fails { RpcError } {
+    let size = rpc_size(request, id)
+    if size > RPC_MAX_REQUEST_BYTES { fail .Limit }
+    let text = std.text.with_capacity(size)
+    rpc_append(mut text, request, id)
+    text
+}
+
+pub fn RpcBatch.new(first_id: u64) -> RpcBatch {
+    RpcBatch { first_id, count: 0, body: "[" }
+}
+
+/// Start a new batch with fresh IDs while reusing the previous buffer.
+pub fn RpcBatch.reset(mut batch: RpcBatch, first_id: u64) {
+    std.text.clear(mut batch.body)
+    batch.body.push("[")
+    batch.first_id = first_id
+    batch.count = 0
+}
+
+pub fn RpcBatch.len(batch: RpcBatch) -> u64 { batch.count }
+
+pub fn RpcBatch.is_empty(batch: RpcBatch) -> bool { batch.count == 0 }
+
+/// A failed push leaves the batch unchanged, including the next ID.
+pub fn RpcBatch.push(mut batch: RpcBatch, request: RpcRequest) -> u64 fails { RpcError } {
+    if batch.count >= RPC_MAX_BATCH || batch.first_id > std.u64.MAX - batch.count { fail .Limit }
+    let id = batch.first_id + batch.count
+    // Reserve room for the comma and closing bracket before modifying the body.
+    let size = rpc_size(request, id)
+    let comma: u64 = if batch.count == 0 { 0 } else { 1 }
+    if batch.body.len() + comma + size + 1 > RPC_MAX_REQUEST_BYTES { fail .Limit }
+    if comma != 0 { batch.body.push(",") }
+    rpc_append(mut batch.body, request, id)
+    batch.count += 1
+    id
+}
+
+pub fn RpcBatch.encode_into(batch: RpcBatch, mut out: str) fails { RpcError } {
+    if batch.is_empty() { fail .InvalidArgument("batch") }
+    out.push(batch.body)
+    out.push("]")
+}
+
+pub fn RpcBatch.encode(batch: RpcBatch) -> str fails { RpcError } {
+    let text = std.text.with_capacity(batch.body.len() + 1)
+    batch.encode_into(mut text)?
+    text
+}
+
+// Walk strict JSON without a DOM. Only keys along the active path are retained.
+// Compare decoded keys so that escaped spellings cannot alias a member. Sorting
+// large objects keeps worst-case work bounded without a hash table or RNG.
+priv fn rpc_validate_value(mut p: std.json.Pull, mut keys: Vec<str>, depth: u64)
+    fails { std.json.Bad, RpcError } {
+    if depth > std.json.MAX_DEPTH { fail .Limit }
+    match p.peek_kind()? {
+        .Array => {
+            p.enter_array()?
+            while p.next_elem_kind()? is .Some(_) {
+                rpc_validate_value(mut p, mut keys, depth + 1)?
+            }
+        }
+        .Object => {
+            let base = keys.len()
+            p.enter_object()?
+            while p.next_field_key()? is .Some(raw) {
+                if raw.len() > 4096 || keys.len() - base >= RPC_MAX_KEYS { fail .Limit }
+                let key = std.json.key_str(raw)?
+                keys.push(move key)
+                rpc_validate_value(mut p, mut keys, depth + 1)?
+            }
+            let end = keys.len()
+            if end - base > 1 {
+                let fields = keys.items.slice_mut(base, end)
+                fields.sort_unstable()
+                for i in 1..fields.len() {
+                    if fields[i - 1] == fields[i] { fail .DuplicateField(fields[i].clone()) }
+                }
+            }
+            keys.truncate(base)
+        }
+        _ => p.skip_value()?
+    }
+}
+
+/// Reusable scratch for high-volume RPC consumers. Result slices always
+/// borrow the input bytes and remain valid across calls on the same decoder.
+pub struct RpcDecoder { priv keys: Vec<str> }
+
+pub fn RpcDecoder.new() -> RpcDecoder {
+    RpcDecoder { keys: Vec.with_capacity(16) }
+}
+
+priv fn rpc_validate_json(mut keys: Vec<str>, bytes: [u8], limit: u64) fails { RpcError } {
+    if bytes.len() > limit { fail .Limit }
+    errdefer keys.clear()
+    let p = std.json.Pull.with_surrogates(bytes, .Reject)
+    rpc_validate_value(mut p, mut keys, 0) catch {
+        std.json.Bad { .. } => fail .Malformed(p.offset())
+        _ => ?
+    }
+    if !p.at_end() { fail .Malformed(p.offset()) }
+}
+
+priv fn rpc_document(bytes: [u8], limit: u64) -> std.json.Cursor fails { RpcError } {
+    let keys: Vec<str> = []
+    rpc_validate_json(mut keys, bytes, limit)?
+    std.json.Cursor.new(bytes)
+}
+
+priv fn rpc_raw(c: std.json.Cursor) -> str fails { RpcError } {
+    let raw = c.raw() catch { std.json.Bad { .. } => fail .InvalidResult }
+    std.text.from_utf8_slice(raw) catch { std.Malformed { .. } => fail .InvalidResult }
+}
+
+priv fn rpc_fault(id: u64, c: std.json.Cursor) -> RpcFault fails { std.json.Bad, RpcError } {
+    let code = c.field("code")?.as_i64()?
+    let message = c.field("message")?.as_str()?
+    let data: Option<str> = .None
+    if c.get_field("data")? is .Some(item) { data = .Some(rpc_raw(item)?) }
+    RpcFault { id, code, message: move message, data: move data }
+}
+
+// Validate all field names, then locate the result or error in one pass over
+// the outer envelope. next_field() leaves the cursor at the exact value end.
+// The returned slice borrows only the caller's buffer, never a temporary.
+priv fn rpc_envelope(bytes: [u8]) -> (u64, bool, [u8]) fails { std.json.Bad, RpcError } {
+    let object = std.json.Cursor.new(bytes)
+    let version = false
+    let id: Option<u64> = .None
+    let result = false
+    let error = false
+    let start = 0u64
+    let end = 0u64
+    while object.next_field()? is .Some(field) {
+        if field.key_eq("id") { id = .Some(field.value.as_u64()?) }
+        else if field.key_eq("jsonrpc") { version = field.value.as_str()? == "2.0" }
+        else if field.key_eq("result") || field.key_eq("error") {
+            if field.key_eq("error") { error = true } else { result = true }
+            let len = field.value.raw()?.len()
+            end = object.offset()
+            if end < len || end > bytes.len() { fail .InvalidEnvelope }
+            start = end - len
+        } else if field.key_eq("method") || field.key_eq("params") { fail .InvalidEnvelope }
+    }
+    if !version || result == error { fail .InvalidEnvelope }
+    let .Some(actual) = id else { fail .InvalidEnvelope }
+    (actual, error, bytes[start..end])
+}
+
+/// Borrow the validated result from a response buffer, without copying the
+/// payload. No slice escapes on a malformed reply or mismatched ID.
+pub fn RpcRequest.result_bytes(_request: RpcRequest, id: u64, bytes: [u8]) -> [u8] from { bytes } fails { RpcError } {
+    let keys: Vec<str> = []
+    rpc_validate_json(mut keys, bytes, RPC_MAX_RESPONSE_BYTES)?
+    rpc_validated_payload(id, bytes)?
+}
+
+pub fn RpcDecoder.result_bytes(mut decoder: RpcDecoder, id: u64, bytes: [u8])
+    -> [u8] from { bytes } fails { RpcError } {
+    rpc_validate_json(mut decoder.keys, bytes, RPC_MAX_RESPONSE_BYTES)?
+    rpc_validated_payload(id, bytes)?
+}
+
+priv fn rpc_validated_payload(id: u64, bytes: [u8]) -> [u8] fails { RpcError } {
+    let (actual, error, payload) = rpc_envelope(bytes) catch {
+        std.json.Bad { .. } => fail .InvalidEnvelope
+        _ => ?
+    }
+    if actual != id { fail .UnexpectedId(actual) }
+    if !error { return payload }
+    let fault = rpc_fault(id, std.json.Cursor.new(payload)) catch {
+        std.json.Bad { .. } => fail .InvalidEnvelope
+        _ => ?
+    }
+    fail .Remote(move fault)
+}
+
+priv fn rpc_result(id: u64, payload: [u8]) -> RpcResult fails { RpcError } {
+    let raw = std.text.from_utf8_slice(payload) catch { std.Malformed { .. } => fail .InvalidResult }
+    RpcResult { id, raw: move raw }
+}
+
+pub fn RpcRequest.decode_bytes(request: RpcRequest, id: u64, bytes: [u8]) -> RpcResult fails { RpcError } {
+    rpc_result(id, request.result_bytes(id, bytes)?)?
+}
+
+pub fn RpcRequest.decode(request: RpcRequest, id: u64, json: str) -> RpcResult fails { RpcError } {
+    request.decode_bytes(id, json)?
+}
+
+priv fn rpc_batch_replies(batch: RpcBatch, mut doc: std.json.Cursor) -> Vec<Result<RpcResult, RpcFault>>
+    fails { std.json.Bad, RpcError } {
+    let slots: Vec<Option<Result<RpcResult, RpcFault>>> = Vec.filled(batch.count, .None)
+    while doc.next_elem()? is .Some(item) {
+        let (id, error, payload) = rpc_envelope(item.raw()?)?
+        if id < batch.first_id || id - batch.first_id >= batch.count { fail .UnexpectedId(id) }
+        let index = id - batch.first_id
+        if slots[index].is_some() { fail .DuplicateId(id) }
+        if error {
+            slots[index] = .Some(.Err(rpc_fault(id, std.json.Cursor.new(payload))?))
+        } else {
+            slots[index] = .Some(.Ok(rpc_result(id, payload)?))
+        }
+    }
+    let out: Vec<Result<RpcResult, RpcFault>> = Vec.with_capacity(batch.count)
+    for i in 0..batch.count {
+        let reply = std.mem.replace(mut slots[i], .None)
+        let .Some(value) = move reply else { fail .MissingId(batch.first_id + i) }
+        out.push(move value)
+    }
+    out
+}
+
+pub fn RpcBatch.decode_bytes(batch: RpcBatch, bytes: [u8]) -> Vec<Result<RpcResult, RpcFault>>
+    fails { RpcError } {
+    if batch.is_empty() { fail .InvalidArgument("batch") }
+    let doc = rpc_document(bytes, RPC_MAX_RESPONSE_BYTES)?
+    rpc_batch_replies(batch, mut doc) catch {
+        std.json.Bad { .. } => fail .InvalidEnvelope
+        _ => ?
+    }
+}
+
+pub fn RpcBatch.decode(batch: RpcBatch, json: str) -> Vec<Result<RpcResult, RpcFault>> fails { RpcError } {
+    batch.decode_bytes(json)?
+}

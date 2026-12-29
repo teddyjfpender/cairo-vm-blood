@@ -1,0 +1,142 @@
+// Offline differential checks. Inputs are public test vectors only.
+namespace acctinterop
+
+priv fn output(words: [starknet.Felt]) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let row = ""
+    for i in 0u64..words.len() {
+        if i != 0 { row.push(" ") }
+        starknet.push_hex(mut row, words[i])
+    }
+    row.push("\n")
+    std.sys.Stdio.write_out(row)?
+}
+
+priv fn check_signatures() needs { std.sys.Fs, std.sys.Stdio }
+    fails { std.sys.IoError, std.Malformed, starknet.CodecError, starknet.SignatureError, starknet.AccountError } {
+    let table = starknet.PedersenTable.new()
+    let cases = std.sys.Fs.read_text("signatures.txt")?
+    for row in cases.lines() {
+        if row.is_empty() { continue }
+        let pair = row.split(" ")
+        let secret = starknet.parse_felt(pair[0])?
+        let message = starknet.parse_felt(pair[1])?
+        let input = starknet.felt_bytes(secret)
+        let key = starknet.StarkSigningKey.from_bytes(mut input)?
+        defer starknet.StarkSigningKey.wipe(move key)
+        let pk = key.public_key()
+        let sig = key.sign(message)?
+        assert starknet.stark_verify(pk, message, sig)?
+        let words = [pk, message, sig.r, sig.s]
+        let addr = table.contract_address(pk, message, words, starknet.felt(0))
+        output([
+            pk, sig.r, sig.s, starknet.poseidon_hash(pk, message), starknet.poseidon_hash_many(words),
+            table.hash(pk, message), table.hash_many(words), starknet.blake2s_hash_many(words), addr,
+            table.storage_address("balanceOf", words)?, starknet.selector("transfer")?,
+        ])?
+    }
+}
+
+priv fn check_classes() needs { std.sys.Fs, std.sys.Stdio }
+    fails { std.sys.IoError, std.Malformed, starknet.AccountError } {
+    let cases = std.sys.Fs.read_text("classes.txt")?
+    for name in cases.lines() {
+        if name.is_empty() { continue }
+        let flattened = std.sys.Fs.read_text("$name.flat.json")?
+        let casm = std.sys.Fs.read_text("$name.casm.json")?
+        let class = starknet.FlattenedSierraClass.from_json(flattened)?
+        let artifact = std.sys.Fs.read_text("$name.sierra.json")?
+        let imported = starknet.FlattenedSierraClass.from_artifact(artifact)?
+        assert imported.abi == class.abi
+        assert imported.class_hash()? == class.class_hash()?
+        let compiled = starknet.CompiledClass.from_json(casm)?
+        output([class.class_hash()?, compiled.class_hash(.Poseidon)?, compiled.class_hash(.Blake2s)?])?
+    }
+}
+
+priv fn common() -> starknet.TxV3 {
+    starknet.TxV3 {
+        nonce: starknet.felt(77), tip: 987, paymaster_data: [starknet.felt(1234)],
+        nonce_data_availability_mode: .L2,
+        resource_bounds: starknet.ResourceBoundsMapping {
+            l1_gas: starknet.ResourceBounds { max_amount: 1234,
+                max_price_per_unit: starknet.U128 { low: 73244, high: 1u64 << 36 } },
+            l2_gas: starknet.ResourceBounds { max_amount: 5678,
+                max_price_per_unit: starknet.U128 { low: std.u64.MAX, high: std.u64.MAX } },
+            l1_data_gas: starknet.ResourceBounds.new(9999, 123),
+        },
+    }
+}
+
+priv fn output_transaction(t: starknet.SignedTransaction) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let hash = starknet.hex(t.transaction_hash)
+    std.sys.Stdio.write_out("tx $hash ")?
+    std.sys.Stdio.write_out(t.json)?
+    std.sys.Stdio.write_out("\n")?
+}
+
+priv fn check_transactions() needs { std.sys.Fs, std.sys.Stdio }
+    fails { std.sys.IoError, std.Malformed, starknet.CodecError, starknet.AccountError, starknet.SignatureError } {
+    let class = starknet.FlattenedSierraClass.from_json(std.sys.Fs.read_text("trivial.flat.json")?)?
+    let compiled = starknet.CompiledClass.from_json(std.sys.Fs.read_text("trivial.casm.json")?)?
+    let chain = starknet.short_string("SN_SEPOLIA")?
+    let input = starknet.felt_bytes(starknet.felt(1))
+    let key = starknet.StarkSigningKey.from_bytes(mut input)?
+    defer starknet.StarkSigningKey.wipe(move key)
+    let deploy = starknet.DeployAccountV3 {
+        tx: common(), class_hash: starknet.felt(123), contract_address_salt: starknet.felt(42),
+        constructor_calldata: [starknet.felt(12), starknet.felt(34)],
+    }
+    let declare = starknet.DeclareV3 {
+        tx: common(), sender_address: starknet.felt(123), contract_class: move class,
+        compiled_class_hash: compiled.class_hash(.Blake2s)?, account_deployment_data: [starknet.felt(8)],
+    }
+    for query in [false, true] {
+        output_transaction(deploy.sign_with(chain, query) { r => key.account_signature(r) }?)?
+        output_transaction(declare.sign_with(chain, query) { r => key.account_signature(r) }?)?
+        let invoke = starknet.InvokeV3 {
+            tx: common(), sender_address: starknet.felt(123), calldata: [starknet.felt(12), starknet.felt(34)],
+            account_deployment_data: [starknet.felt(8)],
+        }
+        output_transaction(invoke.sign_with(chain, query) { r => key.account_signature(r) }?)?
+        invoke.proof_facts = [starknet.felt(9), starknet.felt(10), starknet.felt(11)]
+        invoke.proof = [0x01234567, 0x89abcdef]
+        output_transaction(invoke.sign_with(chain, query) { r => key.account_signature(r) }?)?
+    }
+}
+
+priv fn check_storage() needs { std.sys.Fs } fails { std.sys.IoError, starknet.CodecError,
+    starknet.RpcError, starknet.StateProofError, std.Malformed } {
+    let packet = std.sys.Fs.read_text("state.json")?
+    let anchor = starknet.StateAnchor {
+        block_hash: starknet.felt(0x1234),
+        state_root: starknet.parse_felt(std.sys.Fs.read_text("state_root.txt")?)?
+    }
+    let high = starknet.Felt { a: 5, d: 1u64 << 58 }
+    let request = starknet.Rpc.get_storage_proof(.Hash(anchor.block_hash), starknet.StorageProofRequest {
+        class_hashes: [starknet.felt(0x99), starknet.felt(0x98)],
+        contract_addresses: [starknet.felt(0x7777)],
+        contracts_storage_keys: [starknet.ContractStorageKeys {
+            contract_address: starknet.felt(0x7777), storage_keys: [starknet.felt(4), starknet.felt(5), high]
+        }]
+    })?
+    let proof = request.decode(1, packet)?.storage_proof()?
+    let table = starknet.PedersenTable.new()
+    proof.check_class(anchor, starknet.felt(0x99), starknet.felt(0xbeef))?
+    proof.check_class(anchor, starknet.felt(0x98), starknet.felt(0))?
+    let .Some(c) = proof.contract(anchor, table, starknet.felt(0x7777), 0)? else { fail starknet.StateProofError.WrongLeaf }
+    assert c.nonce() == starknet.felt(9) && c.class_hash() == starknet.felt(0x99)
+    assert proof.contract(anchor, table, starknet.felt(0x7), 0)? is .None
+    assert proof.storage_at(c, table, 0, starknet.felt(4))? == starknet.felt(0x11)
+    assert proof.storage_at(c, table, 0, starknet.felt(5))? == starknet.felt(0)
+    assert proof.storage_at(c, table, 0, high)? == starknet.felt(0x22)
+}
+
+pub fn main() fails { std.sys.IoError, std.Malformed, starknet.CodecError, starknet.AccountError,
+    starknet.SignatureError, starknet.RpcError, starknet.StateProofError } {
+    provide { std.sys.Host } {
+        check_signatures()?
+        check_classes()?
+        check_storage()?
+        check_transactions()?
+    }
+}

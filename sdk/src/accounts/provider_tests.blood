@@ -1,0 +1,156 @@
+namespace starknet
+
+priv const ACCOUNT_TEST_ESTIMATE: str = r#"{"jsonrpc":"2.0","id":1,"result":[{"l1_gas_consumed":"0x1","l1_gas_price":"0x10000000000000001","l2_gas_consumed":"0x3","l2_gas_price":"0x2","l1_data_gas_consumed":"0x0","l1_data_gas_price":"0x3","overall_fee":"0x10000000000000007","unit":"FRI"}]}"#
+
+// No network access. The same account code runs with any AccountProvider.
+priv layer AccountProvider.Fixture(no_nonce: bool, expected_hash: Felt): AccountProvider {
+    fn send(request: RpcRequest) -> RpcResult fails { RpcError } {
+        let name = request.method()
+        if name == "starknet_chainId" {
+            return request.decode(1, r#"{"jsonrpc":"2.0","id":1,"result":"0x456"}"#)?
+        }
+        if name == "starknet_getNonce" {
+            assert !no_nonce
+            assert request.parameters().contains("0x123")
+            return request.decode(1, r#"{"jsonrpc":"2.0","id":1,"result":"0xa"}"#)?
+        }
+        if name == "starknet_estimateFee" {
+            assert request.parameters().contains("SKIP_VALIDATE")
+            assert request.parameters().contains("0x100000000000000000000000000000003")
+            assert request.parameters().contains("\"signature\":[]")
+            return request.decode(1, ACCOUNT_TEST_ESTIMATE)?
+        }
+        if name == "starknet_addInvokeTransaction" {
+            assert request.parameters().contains("\"version\":\"0x3\"")
+            assert request.parameters().contains("\"signature\":[\"0x99\"]")
+            let hash = hex(expected_hash)
+            return request.decode(1, "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"transaction_hash\":\"$hash\"}}")?
+        }
+        fail .InvalidArgument(name.to_owned())
+    }
+}
+
+test "checked fee margins round up, preserve 128 bits and reject unsupported fee units" {
+    let estimates = Rpc.chain_id().decode(1, ACCOUNT_TEST_ESTIMATE)?.fees()?
+    let f = estimates[0]
+    let policy = FeePolicy {}
+    let b = f.resource_bounds(policy)?
+    assert b.l1_gas.max_price_per_unit == U128 { low: 0x8000000000000002, high: 1 }
+    assert b.l1_gas.max_amount == 2
+    assert b.l2_gas == ResourceBounds.new(5, 3)
+    assert b.l1_data_gas == ResourceBounds.new(0, 5)
+    let limits = b.clone()
+    limits.l2_gas.max_amount = 4
+    policy.limits = .Some(move limits)
+    assert (try f.resource_bounds(policy)) is .Err(.FeeLimit)
+    estimates[0].unit = .Wei
+    assert (try estimates[0].resource_bounds(policy)) is .Err(.InvalidEstimate)
+    estimates[0].unit = .Fri
+    estimates[0].l1_gas_consumed = std.u64.MAX
+    assert (try estimates[0].resource_bounds(policy)) is .Err(.FeeOverflow)
+    let max = U128 { low: std.u64.MAX, high: std.u64.MAX }
+    assert (try fee_margin(max, 1)) is .Err(.FeeOverflow)
+    assert fee_margin(max, 0)? == max
+    assert fee_margin(U128 { low: 1 }, 1)? == U128 { low: 2 }
+}
+
+test "prepare invoke estimates query bounds then verifies submitted transaction hash" {
+    let account = Account { address: felt(0x123), chain_id: felt(0x456) }
+    let calls: Vec<Call> = [Call.new(felt(0x100), "transfer", [felt(0x200), felt(1), felt(0)])?]
+    provide { AccountProvider.Fixture(false, felt(0)) } {
+        account.check_chain()?
+        let t = account.prepare_invoke(calls, PrepareOptions { tip: 4 })?
+        assert t.tx.nonce == felt(10)
+        assert t.tx.tip == 4
+        assert t.tx.resource_bounds.l2_gas.max_amount == 5
+        let hash = t.hash(account.chain_id, false)?
+        provide { AccountProvider.Fixture(true, hash) } {
+            let result = account.submit_invoke(t) { request =>
+                assert request.transaction_hash == hash
+                assert !request.query_only
+                .Some([felt(0x99)])
+            }?
+            assert result.transaction_hash == hash
+        }
+        let mismatch: Option<Submission> = try account.submit_invoke(t, { _ => .Some([felt(0x99)]) })
+        assert mismatch.is_none()
+        let denied: Option<Submission> = try account.submit_invoke(t, { _ => .None })
+        assert denied.is_none()
+    }
+}
+
+test "nonce overrides avoid the nonce lookup for all account preparation paths" {
+    provide { AccountProvider.Fixture(true, felt(0)) } {
+        let account = Account { address: felt(0x123), chain_id: felt(0x456) }
+        let options = PrepareOptions { nonce: .Some(felt(5)) }
+        let t = account.prepare_invoke([], options)?
+        assert t.tx.nonce == felt(5)
+        let declaration = account.prepare_declare(trivial_class(), felt(12), options)?
+        assert declaration.tx.nonce == felt(5)
+        let deploy = DeployAccountV3.prepare(felt(88), felt(22), [felt(33)], PrepareOptions {})?
+        assert deploy.tx.nonce == felt(0)
+        assert deploy.tx.resource_bounds.l1_gas.max_amount == 2
+    }
+}
+
+test "UDC prediction and deployContract call agree on class, salt, uniqueness and arguments" {
+    let d = UdcDeployment {
+        udc: NEW_UDC, class_hash: felt(1), salt: felt(2), unique: true,
+        constructor_calldata: [felt(4), felt(5)],
+    }
+    let call = d.call()?
+    assert call.to == NEW_UDC
+    assert call.selector == selector("deployContract")?
+    assert call.calldata == [felt(1), felt(2), felt(1), felt(2), felt(4), felt(5)]
+    assert d.address(felt(22))? == udc_address(felt(2), felt(1), d.constructor_calldata, .Unique(felt(22), NEW_UDC))?
+    d.unique = false
+    assert d.address(felt(22))? == d.address(felt(23))?
+    assert d.call()?.calldata[2] == felt(0)
+}
+
+priv layer AccountProvider.SubmissionFixture(method: str, hash: Felt, key: str, value: Felt): AccountProvider {
+    fn send(request: RpcRequest) -> RpcResult fails { RpcError } {
+        assert request.method() == method
+        let id = hex(hash)
+        let extra = hex(value)
+        request.decode(2, "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"transaction_hash\":\"$id\",\"$key\":\"$extra\"}}")?
+    }
+}
+
+test "checked submissions bind deployment address and Sierra class hash to the signed request" {
+    let account = Account { address: felt(123), chain_id: felt(55) }
+    let deploy = DeployAccountV3 {
+        tx: full_v3(), class_hash: felt(123), contract_address_salt: felt(42), constructor_calldata: [felt(12), felt(34)],
+    }
+    let expected = deploy.sign_request(account.chain_id, false)?
+    provide { AccountProvider.SubmissionFixture("starknet_addDeployAccountTransaction", expected.transaction_hash,
+                                                "contract_address", expected.sender_address) } {
+        let submitted = deploy.submit(account.chain_id) { req =>
+            assert req.class_hash == .Some(felt(123))
+            .Some([felt(1), felt(2)])
+        }?
+        assert submitted.contract_address == .Some(expected.sender_address)
+    }
+    let declare = DeclareV3 {
+        tx: full_v3(), sender_address: account.address, contract_class: trivial_class(), compiled_class_hash: felt(88),
+    }
+    let class_hash = declare.contract_class.class_hash()?
+    let tx_hash = declare.hash(account.chain_id, false)?
+    provide { AccountProvider.SubmissionFixture("starknet_addDeclareTransaction", tx_hash, "class_hash", class_hash) } {
+        let submitted = account.submit_declare(declare) { req =>
+            assert req.class_hash == .Some(class_hash)
+            .Some([felt(3)])
+        }?
+        assert submitted.class_hash == .Some(class_hash)
+    }
+    provide { AccountProvider.SubmissionFixture("starknet_addDeclareTransaction", tx_hash, "class_hash", felt(0)) } {
+        let mismatch = try {
+            let _ = account.submit_declare(declare, { _ => .Some([felt(3)]) })?
+            false
+        } catch {
+            AccountError.HashMismatch => true
+            _ => ?
+        }
+        assert mismatch
+    }
+}

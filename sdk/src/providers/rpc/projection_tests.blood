@@ -1,0 +1,115 @@
+namespace starknet
+
+test "RPC transaction reads preserve modern bounds, signatures and version-specific fields" {
+    let bound = ResourceBounds { max_amount: 79, max_price_per_unit: U128 { low: 80, high: 81 } }
+    let common = TxV3 {
+        nonce: felt(7)
+        resource_bounds: ResourceBoundsMapping { l1_gas: bound, l2_gas: bound, l1_data_gas: bound }
+        tip: 19
+        paymaster_data: [felt(6)]
+        fee_data_availability_mode: .L2
+    }
+    let invoke = InvokeV3 {
+        tx: common.clone(), sender_address: felt(4), calldata: [felt(3)], proof_facts: [felt(2)]
+    }
+    let submitted = invoke.broadcast_json([felt(9)], false)?
+    let wire = submitted.replace("{\"type\"", "{\"transaction_hash\":\"0xabc\",\"type\"")
+    let tx = rpc_fixture(wire)?.transaction()?
+    assert tx.transaction_hash == felt(2748) && tx.signature[0] == felt(9)
+    assert tx.content is .InvokeV3 { tx: call, resources: .All } && call.tx.resource_bounds.l2_gas == bound &&
+        call.tx.fee_data_availability_mode == .L2 && call.tx.tip == 19 && call.proof_facts[0] == felt(2)
+    let chain = short_string("SN_SEPOLIA")?
+    assert tx.content.hash(chain, false)? == invoke.hash(chain, false)?
+    let body = std.json.Cursor.new(wire)
+    let data_bound = rpc_raw(body.field("resource_bounds")?.field("l1_data_gas")?)?
+    let historical = wire.replace(",\"l1_data_gas\":$data_bound", "")
+    let older = rpc_fixture(historical)?.transaction()?
+    assert older.content is .InvokeV3 { tx: call, resources: .L1AndL2 } &&
+        call.tx.resource_bounds.l1_data_gas == ResourceBounds.new(0, 0)
+    let deployment = DeployAccountV3 {
+        tx: move common, class_hash: felt(11), contract_address_salt: felt(10), constructor_calldata: []
+    }
+    let deploy_wire = deployment.broadcast_json([], false)?.replace("{\"type\"", "{\"transaction_hash\":\"0xd\",\"type\"")
+    assert rpc_fixture(deploy_wire)?.transaction()?.content is .DeployAccountV3 { tx: d, .. } && d.contract_address_salt == felt(10)
+    let declare_wire = wire.replace("INVOKE", "DECLARE").replace("\"calldata\":[\"0x3\"]", "\"class_hash\":\"0xa\",\"compiled_class_hash\":\"0xb\"")
+    assert rpc_fixture(declare_wire)?.transaction()?.content is .DeclareV3 { compiled_class_hash, .. } && compiled_class_hash == felt(11)
+    let msg = "{\"jsonrpc\":\"2.0\",\"method\":\"starknet_subscriptionNewTransaction\",\"params\":{\"subscription_id\":\"a\",\"result\":${wire.replace("\"type\":", "\"finality_status\":\"RECEIVED\",\"type\":")}}}"
+    let (stream, finality) = RpcNotification.decode(msg)?.transaction()?
+    assert stream.transaction_hash == tx.transaction_hash && finality == .Received
+}
+
+test "RPC legacy transaction schemas keep INVOKE, DECLARE, DEPLOY and L1 handler distinctions" {
+    let v0 = r#"{"type":"INVOKE","version":"0x0","transaction_hash":"0x9","contract_address":"0x1","entry_point_selector":"0x2","calldata":["0x3"],"signature":[],"max_fee":"0x4"}"#
+    assert rpc_fixture(v0)?.transaction()?.content is .InvokeV0 { entry_point_selector, .. } && entry_point_selector == felt(2)
+    let v1 = r#"{"type":"INVOKE","version":"0x1","transaction_hash":"0x9","sender_address":"0x1","nonce":"0x2","calldata":["0x3"],"signature":[],"max_fee":"0x4"}"#
+    assert rpc_fixture(v1)?.transaction()?.content is .InvokeV1 { nonce, .. } && nonce == felt(2)
+    let bad = rpc_fixture(v1.replace("\"version\":\"0x1\"", "\"version\":\"0x2\""))?
+    assert (try bad.transaction()) is .Err(.InvalidResult)
+    let declared = r#"{"type":"DECLARE","version":"0x2","transaction_hash":"0x9","sender_address":"0x1","nonce":"0x2","signature":[],"max_fee":"0x4","class_hash":"0x5","compiled_class_hash":"0x6"}"#
+    assert rpc_fixture(declared)?.transaction()?.content is .DeclareV2 { compiled_class_hash, .. } && compiled_class_hash == felt(6)
+    let deploy = r#"{"type":"DEPLOY","version":"0x0","transaction_hash":"0x9","class_hash":"0x1","contract_address_salt":"0x2","constructor_calldata":[]}"#
+    assert rpc_fixture(deploy)?.transaction()?.content is .DeployV0 { class_hash, .. } && class_hash == felt(1)
+    let deploy_account = r#"{"type":"DEPLOY_ACCOUNT","version":"0x1","transaction_hash":"0x9","class_hash":"0x1","contract_address_salt":"0x2","constructor_calldata":[],"nonce":"0x7","signature":[],"max_fee":"0x8"}"#
+    assert rpc_fixture(deploy_account)?.transaction()?.content is .DeployAccountV1 { nonce, .. } && nonce == felt(7)
+    let handler = r#"{"type":"L1_HANDLER","version":"0x0","transaction_hash":"0x9","contract_address":"0x1","entry_point_selector":"0x2","calldata":["0x3"],"nonce":"0xff"}"#
+    assert rpc_fixture(handler)?.transaction()?.content is .L1HandlerV0 { nonce, .. } && nonce == felt(255)
+    let statuses = rpc_fixture(r#"[{"transaction_hash":"0x9","finality_status":"ACCEPTED_ON_L2","execution_status":"REVERTED","failure_reason":"low fee"}]"#)?.messages_status()?
+    assert statuses[0].transaction_hash == felt(9) && statuses[0].status.reason == .Some("low fee")
+}
+
+test "RPC block transaction and receipt pairs take the hash from the receipt" {
+    let body = r#"{"type":"INVOKE","version":"0x1","sender_address":"0x1","nonce":"0x2","calldata":[],"signature":[],"max_fee":"0x4"}"#
+    let receipt = r#"{"type":"INVOKE","transaction_hash":"0x7","actual_fee":{"amount":"0x4","unit":"WEI"},"finality_status":"ACCEPTED_ON_L1","execution_status":"SUCCEEDED","execution_resources":{"l1_gas":1,"l1_data_gas":2,"l2_gas":3},"events":[],"messages_sent":[]}"#
+    let pair = "{\"transaction\":$body,\"receipt\":$receipt}"
+    let block = rpc_fixture("{\"transactions\":[$pair]}")?
+    let (tx, row) = Transaction.from_pair(block.transactions()?.index(0)?)?
+    assert tx.transaction_hash == row.transaction_hash && tx.version == felt(1)
+    let mismatch = rpc_fixture(pair.replace("\"version\":", "\"transaction_hash\":\"0x8\",\"version\":"))?
+    assert (try Transaction.from_pair(mismatch.cursor())) is .Err(.InvalidResult)
+}
+
+test "RPC trace readers support successful calls, reverts, simulation rows and block trace wrappers" {
+    let gas = r#"{"l1_gas":1,"l1_data_gas":2,"l2_gas":3}"#
+    let invocation = r#"{"contract_address":"0x1","entry_point_selector":"0x2","caller_address":"0x0","class_hash":"0x3","entry_point_type":"EXTERNAL","call_type":"CALL","calldata":["0x4"],"result":["0x5"],"calls":[],"events":[],"messages":[],"execution_resources":{"l1_gas":5,"l2_gas":7},"is_reverted":false}"#
+    let raw = "{\"type\":\"INVOKE\",\"execute_invocation\":$invocation,\"execution_resources\":$gas,\"state_diff\":{}}"
+    let result = rpc_fixture(raw)?
+    let trace = result.trace()?
+    assert trace.kind == .Invoke && trace.execution_resources.l1_data_gas == 2
+    assert trace.validate()?.is_none() && trace.fee_transfer()?.is_none()
+    assert trace.state_diff()?.is_some()
+    let execution = trace.execution()?
+    assert execution is .Some(call) && call.entry_point_selector == felt(2) && call.l2_gas == 7
+    assert execution is .Some(call) && call.calldata()?[0] == felt(4) && call.result()?[0] == felt(5)
+    assert execution is .Some(call) && call.calls()?.kind()? is .Array &&
+        call.events()?.kind()? is .Array && call.messages()?.kind()? is .Array
+    let wrapped = rpc_fixture("[{\"transaction_hash\":\"0x10\",\"trace_root\":$raw}]")?
+    assert TransactionTrace.from_cursor(wrapped.traces()?.index(0)?)?.transaction_hash == .Some(felt(16))
+    let row = rpc_fixture("{\"transaction_trace\":$raw}")?
+    assert TransactionTrace.from_cursor(row.cursor())?.kind == .Invoke
+    let reverted = rpc_fixture("{\"type\":\"L1_HANDLER\",\"function_invocation\":{\"revert_reason\":\"no\"},\"execution_resources\":$gas}")?
+    assert reverted.trace()?.revert_reason()? is .Some(reason) && reason == "no"
+    let declaration = rpc_fixture("{\"type\":\"DECLARE\",\"execution_resources\":$gas}")?
+    assert declaration.trace()?.execution()?.is_none()
+}
+
+test "RPC proof decoding indexes binary and edge nodes and rejects ambiguous proofs" {
+    let raw = r#"{"classes_proof":[{"node_hash":"0x4","node":{"left":"0x7","right":"0x8"}},{"node_hash":"0x2","node":{"path":"0xb","length":4,"child":"0x3"}}],"contracts_proof":{"nodes":[],"contract_leaves_data":[{"nonce":"0x1","class_hash":"0x2"}]},"contracts_storage_proofs":[[]],"global_roots":{"classes_tree_root":"0x4","contracts_tree_root":"0x6","block_hash":"0x9"}}"#
+    let proof = rpc_fixture(raw)?.storage_proof()?
+    assert proof.classes_proof.items()[0].node_hash == felt(2)
+    assert proof.classes_proof.lookup(felt(4)) is .Some(row) && row.node is .Binary { right, .. } && right == felt(8)
+    assert proof.classes_proof.lookup(felt(2)) is .Some(row) && row.node is .Edge { child, .. } && child == felt(3)
+    assert proof.classes_proof.lookup(felt(9)).is_none()
+    assert proof.contracts_storage_proofs.len() == 1 && proof.global_roots.block_hash == felt(9)
+    let duplicate = rpc_fixture(raw.replace("\"node_hash\":\"0x4\"", "\"node_hash\":\"0x2\""))?
+    assert (try duplicate.storage_proof()) is .Err(.InvalidResult)
+    let long_path = rpc_fixture(raw.replace("\"length\":4", "\"length\":3"))?
+    assert (try long_path.storage_proof()) is .Err(.InvalidResult)
+    let ambiguous = rpc_fixture(raw.replace("\"left\":", "\"path\":\"0x1\",\"left\":"))?
+    assert (try ambiguous.storage_proof()) is .Err(.InvalidResult)
+}
+
+test "RPC new heads report block identity without fabricating a block status" {
+    let notice = RpcNotification.decode(r#"{"jsonrpc":"2.0","method":"starknet_subscriptionNewHeads","params":{"subscription_id":"one","result":{"block_hash":"0x7","block_number":55}}}"#)?
+    assert notice.head()? == BlockHashAndNumber { block_hash: felt(7), block_number: 55 }
+    assert (try notice.transaction()) is .Err(.InvalidResult)
+}

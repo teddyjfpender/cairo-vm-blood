@@ -1,0 +1,126 @@
+namespace starknet
+
+priv fn ws_notice(s: WebSocketSession, move notice: RpcNotification) -> SessionEvent fails { SessionError } {
+    let .Some(stream) = s.routes.get_cloned(notice.subscription_id) else { fail .UnknownSubscription }
+    let .Some(entry) = s.streams.get_view(stream) else { fail .UnknownSubscription }
+    if !rpc_notice_matches(entry.kind, entry.status_hash, notice) { fail .MismatchedNotification }
+    .Notification(SubscriptionHandle { nonce: s.nonce, id: stream }, move notice)
+}
+
+priv fn ws_subscribed(mut s: WebSocketSession, handle: SubscriptionHandle, result: std.json.Cursor)
+    -> SessionEvent needs { std.sys.Random } fails { SessionError } {
+    let token = ws_rpc(try rpc_subscription_id(result))?
+    if s.routes.contains(token) { fail .DuplicateSubscription }
+    let .Some(entry) = s.streams.remove(handle.id) else { fail .UnknownHandle }
+    let cancelling = entry.state is .Cancelling
+    s.routes.insert(token.clone(), handle.id)
+    entry.token = move token
+    entry.state = .Active
+    s.streams.insert(handle.id, move entry)
+    if cancelling {
+        s.reserved_ids -= 1
+        ws_cancel_active(mut s, handle.id)?
+        return .Output
+    }
+    .Subscribed(handle)
+}
+
+priv fn ws_cancel_reply(mut s: WebSocketSession, handle: SubscriptionHandle, accepted: bool,
+    move fault: Option<RpcFault>) -> SessionEvent fails { SessionError } {
+    if !accepted {
+        let _ = s.streams.modify(handle.id) { mut item => item.state = .Active }
+        return .CancelRejected(handle, move fault)
+    }
+    let .Some(entry) = s.streams.remove(handle.id) else { fail .UnknownHandle }
+    let _ = s.routes.remove(entry.token)
+    .Cancelled(handle)
+}
+
+priv fn ws_dispatch(mut s: WebSocketSession, move text: str)
+    -> SessionEvent needs { std.sys.Random } fails { SessionError } {
+    ws_rpc(try rpc_validate_json(mut s.decoder.keys, text, s.limits.socket.message_bytes))?
+    if ws_rpc(try rpc_validated_notice(text))? is .Some(data) {
+        return ws_notice(s, rpc_own_notice(move data, move text))?
+    }
+    let (id, error, payload) = rpc_envelope(text) catch { _ => fail .Rpc(.InvalidEnvelope) }
+    let .Some(command) = s.pending.remove(id) else { fail .Rpc(.UnexpectedId(id)) }
+    let handle = SubscriptionHandle { nonce: s.nonce, id: command.stream }
+    let result = std.json.Cursor.new(payload)
+    if error {
+        let fault = rpc_fault(id, result) catch { _ => fail .Rpc(.InvalidEnvelope) }
+        if id == command.stream {
+            let .Some(entry) = s.streams.remove(id) else { fail .UnknownHandle }
+            if entry.state is .Cancelling { s.reserved_ids -= 1 }
+            return .Rejected(handle, move fault)
+        }
+        return ws_cancel_reply(mut s, handle, false, .Some(move fault))?
+    }
+    if id == command.stream { return ws_subscribed(mut s, handle, result)? }
+    let accepted = result.as_bool() catch { std.json.Bad { .. } => fail .Rpc(.InvalidResult) }
+    ws_cancel_reply(mut s, handle, accepted, .None)?
+}
+
+priv fn ws_peer_close(mut s: WebSocketSession, info: WebSocketClose)
+    needs { std.sys.Random } fails { SessionError } {
+    ws_end_streams(mut s)
+    if s.socket.state is .PeerClosing {
+        // A partially written frame must finish intact. An untouched frame
+        // can be dropped so that only the Close reply goes onto the wire.
+        if s.writing.offset == 0 { s.writing = WsWrite {} }
+        let mask = ws_wire(try WebSocketMask.fresh())?
+        let frame = ws_wire(try s.socket.close(info, move mask))?
+        ws_stage(mut s, .Close, move frame)?
+        s.state_deadline = s.now.saturating_add(s.limits.timeout_ms)
+    } else if s.writing.kind is .Pong && s.writing.offset == 0 {
+        s.writing = WsWrite {}
+    }
+}
+
+/// Consume one event, leaving the remaining bytes at offset for the next
+/// call. A queued control reply can coexist with a partially written frame.
+/// Once both slots are occupied, Output leaves offset unchanged.
+pub fn WebSocketSession.receive(mut s: WebSocketSession, data: [u8], mut offset: u64, now_ms: u64)
+    -> SessionEvent needs { std.sys.Random } fails { SessionError } {
+    ws_advance(mut s, now_ms)?
+    if offset > data.len() { fail .InvalidCount }
+    if !(s.deferred.kind is .Idle) || s.writing.kind is .Handshake || s.socket.state is .Closed {
+        return .Output
+    }
+    errdefer s.abort()
+    while offset < data.len() {
+        let frame = ws_wire(try s.socket.receive(data, mut offset))?
+        let .Some(event) = frame else { return .Input }
+        match move event {
+            .Open => {
+                s.next_ping = s.now.saturating_add(s.limits.heartbeat_ms)
+                return .Open
+            }
+            .Ping(payload) => {
+                let mask = ws_wire(try WebSocketMask.fresh())?
+                let pong = ws_wire(try s.socket.pong(payload, move mask))?
+                ws_stage(mut s, .Pong, move pong)?
+                return .Output
+            }
+            .Pong(payload) => {
+                let matched = s.pong_deadline.is_some() && payload.len() == 8 &&
+                    std.bytes.load_u64_be(payload, 0) == s.ping_serial
+                if matched {
+                    s.pong_deadline = .None
+                    s.next_ping = s.now.saturating_add(s.limits.heartbeat_ms)
+                }
+                return .Pong(matched)
+            }
+            .Close(info) => {
+                ws_peer_close(mut s, info)?
+                return .Close(move info)
+            }
+            .Text(text) => {
+                if s.socket.state is .Open { return ws_dispatch(mut s, move text)? }
+            }
+            .Binary(_) => {
+                if s.socket.state is .Open { fail .Binary }
+            }
+        }
+    }
+    .Input
+}

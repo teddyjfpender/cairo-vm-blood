@@ -1,0 +1,110 @@
+namespace bindgen
+
+priv fn event_constant(plan: Events, prefix: str, id: u64) -> str {
+    "${std.text.ascii_upper_str(prefix)}_EVENT_${plan.keys[id].label}_KEY"
+}
+
+priv fn event_call(table: Table, plan: Events, prefix: str, id: u64, forward: bool) -> str {
+    let node = table.types[plan.nodes[id].type_id]
+    let call = "${prefix}_event_$id(mut keys, mut data, mut budget"
+    if node.kind == .Choice {
+        call.push(if forward { ", .Some(selector)" } else { ", .None" })
+    }
+    call.push(if node.words == 0 { ")" } else { ")?" })
+    move call
+}
+
+priv fn event_value(table: Table, plan: Events, prefix: str, node: EventNode, index: u64) -> str {
+    let record = table.types[node.type_id]
+    let field = node.fields[index]
+    let type_id = record.members[index].id
+    match field.kind {
+        .Key => read_from(table, prefix, type_id, "keys")
+        .Data => read_from(table, prefix, type_id, "data")
+        .Nested | .Flat => event_call(table, plan, prefix, field.child, field.kind == .Flat && record.kind == .Choice)
+    }
+}
+
+priv fn event_reader(mut out: str, table: Table, plan: Events, prefix: str, id: u64) {
+    let node = plan.nodes[id]
+    let record = table.types[node.type_id]
+    let choice = record.kind == .Choice
+    out.push("priv fn ${prefix}_event_$id(mut keys: starknet.CairoReader, mut data: starknet.CairoReader,\n")
+    out.push("                     mut budget: u64")
+    if choice { out.push(", forwarded: Option<starknet.Felt>") }
+    out.push(") -> ${record.ty}")
+    if record.words != 0 { out.push(" fails { starknet.CodecError }") }
+    out.push(" {\n")
+    if choice {
+        out.push("    let selector = if forwarded is .Some(key) { key } else { keys.read()? }\n")
+        for route in node.cases {
+            let member = record.members[route.member]
+            let key = event_constant(plan, prefix, route.selector)
+            out.push("    if selector == $key {\n        return .${member.name}")
+            if table.types[member.id].kind != .Unit {
+                let value = event_value(table, plan, prefix, node, route.member)
+                out.push("($value)")
+            }
+            out.push("\n    }\n")
+        }
+        out.push("    fail .InvalidTag\n")
+    } else {
+        out.push("    ${record.ty} {\n")
+        for i in 0u64..node.fields.len() {
+            let value = event_value(table, plan, prefix, node, i)
+            out.push("        ${record.members[i].name}: $value,\n")
+        }
+        out.push("    }\n")
+    }
+    out.push("}\n\n")
+}
+
+priv fn event_api(mut out: str, table: Table, plan: Events, prefix: str, root: u64) {
+    let owner = table.owner
+    let node = plan.nodes[root]
+    let ty = table.types[node.type_id].ty
+    let call = event_call(table, plan, prefix, root, false)
+    out.push("/// Decode raw event words, checking both streams for trailing data.\n")
+    out.push("pub fn $owner.decode_event(raw_keys: [starknet.Felt], raw_data: [starknet.Felt])\n")
+    out.push("    -> $ty fails { starknet.CodecError } {\n")
+    out.push("    if raw_keys.len() > 262144 || raw_data.len() > 262144 - raw_keys.len() { fail .Length }\n")
+    out.push("    let keys = starknet.CairoReader.new(raw_keys)\n")
+    out.push("    let data = starknet.CairoReader.new(raw_data)\n")
+    out.push("    let budget = 1048576u64\n")
+    out.push("    let value = $call\n")
+    out.push("    keys.finish()?\n    data.finish()?\n    move value\n}\n\n")
+    out.push("/// Ignore other emitters. An invalid event from this address is an error.\n")
+    out.push("pub fn $owner.match_event(contract: $owner, source: starknet.Event)\n")
+    out.push("    -> Option<$ty> fails { starknet.CodecError } {\n")
+    check_address(mut out)
+    out.push("    if source.from_address != contract.address { return .None }\n")
+    out.push("    .Some($owner.decode_event(source.keys, source.data)?)\n}\n\n")
+    out.push("/// Filter on this emitter and all valid initial event selectors.\n")
+    out.push("pub fn $owner.event_filter(contract: $owner) -> starknet.EventFilter fails { starknet.CodecError } {\n")
+    check_address(mut out)
+    out.push("    starknet.EventFilter {\n        addresses: [contract.address],\n")
+    if !node.cases.is_empty() {
+        out.push("        keys: [[\n")
+        for route in node.cases {
+            let key = event_constant(plan, prefix, route.selector)
+            out.push("            $key,\n")
+        }
+        out.push("        ]],\n")
+    }
+    out.push("    }\n}\n\n")
+}
+
+priv fn emit_events(mut out: str, table: Table, prefix: str, plan: Events) fails { Error } {
+    let .Some(root) = plan.root else { return }
+    for i in 0u64..plan.keys.len() {
+        let name = event_constant(plan, prefix, i)
+        let selector = starknet.starknet_keccak(plan.keys[i].wire)
+        selector_constant(mut out, name, selector)
+    }
+    for i in 0u64..plan.nodes.len() {
+        event_reader(mut out, table, plan, prefix, i)
+        if out.len() > MAX_SOURCE { fail .Limit("8 MiB generated source") }
+    }
+    event_api(mut out, table, plan, prefix, root)
+    if out.len() > MAX_SOURCE { fail .Limit("8 MiB generated source") }
+}

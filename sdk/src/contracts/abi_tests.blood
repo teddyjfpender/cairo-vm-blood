@@ -1,0 +1,81 @@
+namespace starknet
+
+test "Cairo integers, booleans, options and spans round trip in ABI order" {
+    let data = Calldata.new()
+    let amount = U256 { low: U128 { low: 7 }, high: U128 { low: 9, high: 1 } }
+    data.push_bool(true)
+    data.push_u256(amount)
+    data.push_option(.Some(felt(3)))?
+    data.push_option(.None)?
+    data.push_array([felt(8), felt(13)])?
+    let words = data.finish()
+    assert words.len() == 9
+    assert words[1] == felt(7) && words[2] == Felt { a: 9, b: 1 }
+    assert words[3] == felt(0) && words[5] == felt(1)
+    let r = CairoReader.new(words)
+    assert r.read_bool()?
+    assert r.read_u256()? == amount
+    assert r.read_option()? == .Some(felt(3))
+    assert r.read_option()? == .None
+    let span = r.read_array()?
+    assert span.len() == 2 && span[1] == felt(13)
+    r.finish()?
+}
+
+test "i128 residues reject the gap between signed endpoints" {
+    let max = I128 { low: std.u64.MAX, high: std.i64.MAX }
+    let min = I128 { low: 0, high: std.i64.MIN }
+    let negative = I128 { low: std.u64.MAX, high: -1 }
+    assert negative.to_felt() == negf(felt(1))
+    for x in [max, min, negative, I128 { low: 0 }] {
+        assert x.to_felt().to_i128()? == x
+    }
+    assert (try addf(max.to_felt(), felt(1)).to_i128()) is .Err(.OutOfRange)
+    assert (try subf(min.to_felt(), felt(1)).to_i128()) is .Err(.OutOfRange)
+}
+
+test "ByteArray carries full words, zero bytes and UTF-8 across boundaries" {
+    let data = Calldata.new()
+    let input: Vec<u8> = []
+    for n in 0u64..256 {
+        data.clear()
+        data.push_bytes(input)
+        assert data.words.len() == n / 31 + 3
+        assert data.words[0] == felt(n / 31)
+        assert data.words[data.words.len() - 1] == felt(n % 31)
+        let r = CairoReader.new(data.words)
+        assert r.read_bytes()? == input
+        r.finish()?
+        input.push(n.to_u8())
+    }
+    data.clear()
+    let text = "123456789012345678901234567890π🍊"
+    data.push_string(text)
+    let r = CairoReader.new(data.words)
+    assert r.read_string()? == text
+    r.finish()?
+}
+
+test "cursor rolls back failed reads and rejects malformed lengths and tags" {
+    let bad = [felt(2), felt(255), felt(1)]
+    let r = CairoReader.new(bad)
+    assert (try r.read_bool()) is .Err(.InvalidTag)
+    assert (try r.read_option()) is .Err(.InvalidTag)
+    assert (try r.read_bytes()) is .Err(.Truncated)
+    assert r.remaining() == 3
+    assert (try r.finish()) is .Err(.TrailingData)
+    let malformed = [felt(0), felt(255), felt(1)]
+    let bytes = CairoReader.new(malformed)
+    assert (try bytes.read_string()) is .Err(.InvalidUtf8)
+    assert bytes.remaining() == 3
+    let overflow = [felt(std.u64.MAX), felt(0), felt(0)]
+    let huge = CairoReader.new(overflow)
+    assert (try huge.read_bytes()) is .Err(.Truncated)
+    assert (try huge.read_array()) is .Err(.Truncated)
+    let empty = [felt(0), felt(1), felt(0)]
+    let unused = CairoReader.new(empty)
+    assert (try unused.read_bytes()) is .Err(.NonCanonical)
+    let oversized = [felt(0), felt(0), felt(31)]
+    let wrong = CairoReader.new(oversized)
+    assert (try wrong.read_bytes()) is .Err(.Length)
+}

@@ -1,0 +1,76 @@
+// Stark ECDSA scalars use the curve order n, distinct from Cairo's
+// field prime p. The four Felt limbs below store canonical integers.
+namespace starknet
+
+priv const STARK_ORDER: Felt = Felt {
+    a: 0x1e66a241adc64d2f, b: 0xb781126dcae7b232, c: 0xffffffffffffffff, d: 0x0800000000000010,
+}
+
+// 2^512 mod n, for conversion to Montgomery form.
+priv const ORDER_R2: Felt = Felt {
+    a: 0x6021b3f1ea1c688d, b: 0x509cf64d14ce60b9, c: 0xbaf0ab4cf78bbabb, d: 0x07d9e57c2333766e,
+}
+
+@inline(always)
+priv fn select_word(mask: u64, x: Felt, y: Felt) -> Felt {
+    Felt {
+        a: std.crypto.ct_pick_u64(mask, x.a, y.a), b: std.crypto.ct_pick_u64(mask, x.b, y.b),
+        c: std.crypto.ct_pick_u64(mask, x.c, y.c), d: std.crypto.ct_pick_u64(mask, x.d, y.d),
+    }
+}
+
+@inline(always)
+priv fn subtract_word(x: Felt, y: Felt) -> (Felt, u64) {
+    let (a, k) = std.u64.sub_borrow(x.a, y.a, 0)
+    let (b, k) = std.u64.sub_borrow(x.b, y.b, k)
+    let (c, k) = std.u64.sub_borrow(x.c, y.c, k)
+    let (d, k) = std.u64.sub_borrow(x.d, y.d, k)
+    (Felt { a, b, c, d }, k)
+}
+
+// Precondition x < 2*modulus.
+@inline(always)
+priv fn subtract_if_ge(x: Felt, modulus: Felt) -> Felt {
+    let (difference, borrow) = subtract_word(x, modulus)
+    select_word(std.crypto.ct_mask_u64(borrow), x, difference)
+}
+
+// Standard word-wise Montgomery multiplication. m clears the low
+// word, so the following iteration receives (acc + x*y + m*n)/2^64.
+@inline(always)
+@overflow(wrap)
+priv fn order_row(acc: Felt, x: u64, y: Felt) -> Felt {
+    let (low, high) = product_row(acc, x, y)
+    let m = low * 0xbb6b3c4ce8bde631 // -1/n mod 2^64
+    let (_, correction) = product_row(felt(low), m, STARK_ORDER)
+    lane_add(high, correction)
+}
+
+priv fn order_mont(x: Felt, y: Felt) -> Felt {
+    let a = order_row(felt(0), x.a, y)
+    let b = order_row(a, x.b, y)
+    let c = order_row(b, x.c, y)
+    subtract_if_ge(order_row(c, x.d, y), STARK_ORDER)
+}
+
+priv fn order_mul(x: Felt, y: Felt) -> Felt {
+    order_mont(order_mont(x, ORDER_R2), y)
+}
+
+// Fermat inversion. Bits of the exponent depend only on n.
+priv fn order_inverse(x: Felt) -> Felt {
+    let (exponent, _) = subtract_word(STARK_ORDER, felt(2))
+    let base = order_mont(x, ORDER_R2)
+    let acc = base
+    for i in 0u64..251 {
+        acc = order_mont(acc, acc)
+        if stark_bit(exponent, 250 - i) != 0 { acc = order_mont(acc, base) }
+    }
+    order_mont(acc, felt(1))
+}
+
+priv fn valid_scalar(x: Felt) -> bool {
+    let (_, borrow) = subtract_word(x, STARK_ORDER)
+    let zero = std.crypto.ct_is_zero_u64(x.a | x.b | x.c | x.d)
+    (borrow & (zero ^ 1)) == 1
+}

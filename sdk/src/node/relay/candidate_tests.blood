@@ -1,0 +1,100 @@
+namespace starknet
+
+test "typed Invoke ingress accepts tagged and port JSON with the same hash and checks the peer kind" {
+    let decoder = RpcDecoder.new()
+    let tx = InvokeV3 {
+        tx: example_tx(7), sender_address: felt(123), account_deployment_data: [felt(4)],
+        calldata: [felt(9), felt(45)]
+    }
+    let sig = [felt(5), felt(9)]
+    let json = tx.broadcast_json(sig, false)?
+    let expected = tx.hash(MAINNET, false)?
+    let port = std.text.replace(json, "\"type\":\"INVOKE\",", "")
+    assert port.len() < json.len()
+    let empty = std.text.replace(port, "\"tip\":", "\"proof\":[],\"proof_facts\":null,\"tip\":")
+    let nulls = std.text.replace(port, "\"tip\":", "\"proof\":null,\"proof_facts\":[],\"tip\":")
+    for data in [json.clone(), port.clone(), move empty, move nulls] {
+        let item = RelayItemView { kind: .Invoke, payload: data }
+        let c = decoder.candidate(item, MAINNET, 18)?
+        assert c.sierra() is .None && c.row().hash == expected
+        let row = c.into_row([])?
+        assert row.arrived_at == 18 && row.contract_address == felt(123)
+        assert row.signature.len() == 2 && row.signature[0] == felt(5)
+        assert row.payload is .Invoke(v) && v.broadcast_json(row.signature, false)? == json
+        check_store_row(row)?
+    }
+    let bad = RelayItemView { kind: .DeployAccount, payload: json }
+    let wrong: Option<RelayCandidate> = try decoder.candidate(bad, MAINNET, 18)
+    assert wrong.is_none()
+    for text in [
+        tx.broadcast_json(sig, true)?,
+        std.text.replace(json, "\"version\":", "\"version\":\"0x3\",\"version\":"),
+        std.text.replace(json, "\"tip\":", "\"proof\":\"AA==\",\"tip\":"),
+        std.text.replace(json, "\"tip\":", "\"proof_facts\":[\"0x1\"],\"tip\":"),
+        std.text.replace(json, "\"tip\":", "\"proof\":[1],\"tip\":"),
+        std.text.replace(json, "\"version\":\"0x3\",", ""),
+        std.text.replace(json, "\"max_amount\"", "\"amount\"")
+    ] {
+        let item = RelayItemView { kind: .Invoke, payload: text }
+        let rejected: Option<RelayCandidate> = try decoder.candidate(item, MAINNET, 18)
+        assert rejected.is_none()
+    }
+    let again = decoder.candidate(RelayItemView { kind: .Invoke, payload: port }, SEPOLIA, 40)?
+    assert again.row().hash != expected
+    assert (try again.into_row([0u8])) is .Err(.Unsupported)
+}
+
+test "DeployAccount ingress derives the sender and declaration conversion takes an explicit host class" {
+    let decoder = RpcDecoder.new()
+    let sig = [felt(1), felt(2)]
+    let deploy = DeployAccountV3 {
+        tx: example_tx(1234), contract_address_salt: felt(98),
+        class_hash: felt(12), constructor_calldata: [felt(1)]
+    }
+    let body = deploy.broadcast_json(sig, false)?
+    let a = decoder.candidate(RelayItemView { kind: .DeployAccount, payload: body }, MAINNET, 55)?
+    let row = a.into_row([])?
+    assert row.hash == deploy.hash(MAINNET, false)? && row.contract_address == deploy.address()?
+    check_store_row(row)?
+    let declare = DeclareV3 {
+        tx: example_tx(42), sender_address: felt(13), compiled_class_hash: felt(15),
+        contract_class: trivial_class(), account_deployment_data: [felt(9)]
+    }
+    let text = declare.broadcast_json(sig, false)?
+    let item = RelayItemView { kind: .Declare, payload: text }
+    let candidate = decoder.candidate(item, MAINNET, 12)?
+    assert candidate.row().hash == declare.hash(MAINNET, false)?
+    assert candidate.sierra() is .Some(class) && class.abi == declare.contract_class.abi
+    assert (try candidate.into_row([])) is .Err(.Unsupported)
+    let next = decoder.candidate(item, MAINNET, 12)?
+    let stored = next.into_row([1u8, 2, 3])?
+    assert stored.payload is .Declare(d) && d.class_hash == declare.contract_class.class_hash()?
+    check_store_row(stored)?
+}
+
+test "the Declare port defaults absent and null ABIs without relaxing standalone JSON parsing" {
+    let decoder = RpcDecoder.new()
+    let cls = trivial_class()
+    cls.abi = ""
+    let declare = DeclareV3 {
+        tx: example_tx(42), sender_address: felt(13), compiled_class_hash: felt(15), contract_class: move cls
+    }
+    let expected = declare.hash(SEPOLIA, false)?
+    let text = declare.broadcast_json([], false)?
+    for replacement in ["", ",\"abi\":null", ",\"abi\":\"\""] {
+        let body = std.text.replace(text, ",\"abi\":\"\"", replacement)
+        assert body != text || replacement == ",\"abi\":\"\""
+        let item = RelayItemView { kind: .Declare, payload: body }
+        let c = decoder.candidate(item, SEPOLIA, 12)?
+        assert c.row().hash == expected
+        assert c.sierra() is .Some(value) && value.abi.is_empty()
+        let json = std.json.Cursor.new(body)
+        let .Some(root) = json.next_doc()? else { fail AccountError.InvalidClass }
+        let raw = rpc_raw(root.field("contract_class")?)?
+        assert (try FlattenedSierraClass.from_json(raw)).is_ok() == (body == text)
+    }
+    let bad = std.text.replace(text, ",\"abi\":\"\"", ",\"abi\":[]")
+    let rejected: Option<RelayCandidate> = try decoder.candidate(
+        RelayItemView { kind: .Declare, payload: bad }, SEPOLIA, 20)
+    assert rejected.is_none()
+}

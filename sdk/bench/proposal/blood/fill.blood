@@ -1,0 +1,70 @@
+// Script only execution outcomes. All offer selection, duplicate checks,
+// refusals, rollback, progress accounting and framing use the public builder.
+namespace proposalbench
+
+priv fn outcome(i: u64, n: u64, mixed: bool) -> block_builder.Outcome {
+    if !mixed { return .Included }
+    if i == n - n / 8 { return .BlockFull }
+    if i % 8 == 2 { return .Rejected(.Nonce) }
+    if i % 8 == 5 { return .Rejected(.Transaction) }
+    .Included
+}
+
+priv fn fill(run: Run, txs: [proposal.Transaction], cap: u64, mixed: bool) needs { std.sys.Stdio }
+    fails { BenchError, proposal.Error, block_builder.Error, proposal_stream.StreamError, std.sys.IoError } {
+    let limits = LIMITS
+    limits.max_payload_bytes = cap
+    let prepared = Vec.with_capacity<starknet.Felt>(txs.len())
+    for i in 0u64..txs.len() { prepared.push(starknet.felt(i + 1)) }
+    ordered(run, txs, prepared, limits, mixed, false)?
+}
+
+priv fn ordered(run: Run, txs: [proposal.Transaction], prepared: [starknet.Felt],
+                limits: proposal.Limits, mixed: bool, package: bool) needs { std.sys.Stdio }
+    fails { BenchError, proposal.Error, block_builder.Error, proposal_stream.StreamError, std.sys.IoError } {
+    let deadline = std.perf.now_ns() + 3600000000000
+    let work = 0u64
+    let start = std.perf.now_ns()
+    for _ in 0u64..run.loops {
+        let b = block_builder.Builder.new(1, limits, deadline)?
+        let n = txs.len().black_box()
+        for i in 0u64..n {
+            let hash = prepared[i]
+            let decision = b.offer(std.perf.now_ns(), .Pool(hash), hash, .Typed(txs[i]))?
+            match decision {
+                .Execute(t) => {
+                    let result = outcome(i, n, mixed)
+                    b.resolve(t, result)?
+                    if result == .BlockFull { break }
+                }
+                .Skipped(_) => {}
+                .Stopped(_) => { fail BenchError.Mismatch }
+            }
+        }
+        let _ = b.seal()?
+        let verify = run.verify.black_box()
+        if package {
+            if b.count().to_u64() != n { fail BenchError.Mismatch }
+            if verify {
+                for i in 0u64..n {
+                    if b.included()[i].hash != prepared[i] { fail BenchError.Mismatch }
+                }
+            }
+            work += package_frame(b, verify)?
+            continue
+        }
+        let bytes = b.bytes()?
+        work += bytes.len().black_box()
+        if verify {
+            if b.count() != proposal.validate(bytes, limits)? { fail BenchError.Mismatch }
+            let index = 0u64
+            for included in b.included() {
+                while index < prepared.len() && prepared[index] != included.hash { index += 1 }
+                if index >= prepared.len() { fail BenchError.Mismatch }
+                index += 1
+            }
+            std.sys.Stdio.write_out(bytes)?
+        }
+    }
+    report(run, start, work)?
+}

@@ -1,0 +1,48 @@
+namespace proposal
+
+/// Stable peer-facing decode categories shared with the v1 codec. Local
+/// builder and cross-frame errors have their own names.
+pub fn Error.code(e: Error) -> str {
+    match e {
+        .BadMagic => "unknown_magic"
+        .BadVersion => "unsupported_version"
+        .Truncated => "truncated"
+        .Trailing => "trailing_bytes"
+        .LengthMismatch => "length_mismatch"
+        .UnknownTag => "unknown_tag"
+        .NonCanonicalFelt => "non_canonical_felt"
+        .BadOption => "bad_option_tag"
+        .BadEnum => "bad_enum"
+        .EmptyProofFacts | .InvalidHeight | .BlockHashEntry => "inconsistent_field"
+        .FeeMode => "fee_mode"
+        .ProofFacts => "proof_facts"
+        .NotAscii => "not_ascii"
+        .NotUtf8 => "not_utf8"
+        .Transactions | .PayloadBytes | .ClassBytes | .DeclaredClasses | .MigratedClasses => "limit_exceeded"
+        .Unsorted => "unsorted"
+        .Duplicate => "duplicate"
+        .Overlap => "overlap"
+        .MissingClass => "missing_class"
+        .UnexpectedClass => "unexpected_class"
+        .Unsupported => "unsupported"
+        .WrongSender => "wrong_sender"
+        .InvalidRollback => "invalid_rollback"
+        .HeightMismatch => "height_mismatch"
+        .TransactionCountMismatch => "transaction_count_mismatch"
+        .PayloadCommitmentMismatch => "payload_commitment_mismatch"
+        .ClassesIdMismatch => "classes_id_mismatch"
+        .CandidateIdMismatch => "candidate_id_mismatch"
+    }
+}
+
+/// Detail for the "limit_exceeded" code.
+pub fn Error.limit(e: Error) -> Option<str> {
+    match e {
+        .Transactions => .Some("transactions")
+        .PayloadBytes => .Some("payload_bytes")
+        .ClassBytes => .Some("class_bytes")
+        .DeclaredClasses => .Some("declared_classes")
+        .MigratedClasses => .Some("migrated_classes")
+        _ => .None
+    }
+}

@@ -1,0 +1,148 @@
+namespace proposal_stream
+
+// Opaque bodies exercise the stream contract independently of the transaction
+// codec. Entry lengths include the one-byte tag and four-byte body length.
+priv fn fixture(lengths: [u64]) -> std.bytes.Bytes {
+    let size = 19u64
+    for n in lengths { size += n }
+    let bytes = std.bytes.Bytes.with_capacity(size)
+    bytes.push_str("SNCV/PAYLOAD\0\x00\x01")
+    bytes.push_u32_be(lengths.len().to_u32())
+    for n in lengths {
+        assert n >= 5
+        bytes.push_byte(1)
+        bytes.push_u32_be((n - 5).to_u32())
+        bytes.resize(bytes.len() + n - 5, 42)
+    }
+    bytes
+}
+
+@budget(max_heap_allocs: 0)
+priv fn split_check(frame: [u8], limits: Limits, expected: [u64]) -> Summary fails { StreamError } {
+    let split = Split.new(frame, limits)?
+    let index = 0u32
+    let at = HEADER_BYTES
+    let summary = split.summary()
+    assert summary.batches.to_u64() == expected.len()
+    while split.peek() is .Some(part) {
+        assert part.index == index
+        assert part.bytes.len() == expected[index.to_u64()]
+        let end = at + part.bytes.len()
+        assert std.bytes.eq(part.bytes, frame[at..end])
+        assert split.peek() is .Some(again) && again.index == index && std.bytes.eq(again.bytes, part.bytes)
+        assert split.batch(index) is .Some(retry) && std.bytes.eq(retry.bytes, part.bytes)
+        at = end
+        index += 1
+        split.advance()?
+    }
+    assert (try split.advance()) is .Err(.Closed)
+    assert at == frame.len() && index == summary.batches && split.batch(index).is_none()
+    split.finish()?
+}
+
+@budget(max_heap_allocs: 0)
+priv fn reuse(mut rx: Receiver, frame: [u8], limits: Limits) fails { StreamError } {
+    rx.reset()
+    let split = Split.new(frame, limits)?
+    while split.peek() is .Some(part) {
+        rx.push(part.index, part.bytes)?
+        split.advance()?
+    }
+    rx.finish(split.finish()?)?
+    assert std.bytes.eq(rx.payload()?, frame)
+}
+
+priv fn roundtrip(lengths: [u64], expected: [u64]) fails { StreamError } {
+    let limits = Limits {}
+    let frame = fixture(lengths)
+    let summary = split_check(frame, limits, expected)?
+    assert summary.count.to_u64() == lengths.len()
+    assert summary.payload_len.to_u64() == frame.len()
+    let rx = Receiver.with_capacity(limits, frame.len())?
+    reuse(mut rx, frame, limits)?
+    assert (try rx.finish(summary)) is .Err(.Closed)
+    reuse(mut rx, frame, limits)?
+    let claimed = Receiver.into_payload(move rx)?
+    assert std.bytes.eq(claimed, frame)
+}
+
+test "canonical packing, retransmission and reuse across exact and oversized boundaries" {
+    let m = MAX_PART_BYTES
+    roundtrip([], [])?
+    roundtrip([129, 129], [258])?
+    roundtrip([m], [m])?
+    roundtrip([m - 5, 5, 8], [m, 8])?
+    roundtrip([m - 5, 6, 129], [m - 5, 135])?
+    roundtrip([9, m * 2 + 17, 6], [9, m, m, 23])?
+    roundtrip([m + 37, m - 37], [m, m])?
+    roundtrip([MAX_PAYLOAD_BYTES - HEADER_BYTES], [m, m, m, m, m, m / 2 - HEADER_BYTES])?
+}
+
+test "split validates framing, counts, manifest limits and explicit dev storage placement" {
+    let frame = fixture([105, 129])
+    let limits = Limits {}
+    let dev = Limits { allow_dev_storage: true }
+    for n in 0..frame.len() {
+        assert (try Split.new(frame.view_of()[0..n], limits)).is_err()
+    }
+    assert (try Split.new(frame, Limits { max_payload_bytes: 18 })) is .Err(.Limits)
+    assert (try Split.new(frame, Limits { max_payload_bytes: MAX_PAYLOAD_BYTES + 1 })) is .Err(.Limits)
+    assert (try Split.new(frame, Limits { max_payload_bytes: frame.len() - 1 })) is .Err(.PayloadSize)
+    assert (try Split.new(frame, Limits { max_txs: 1 })) is .Err(.Count)
+    frame.set(0, 'Z')
+    assert (try Split.new(frame, limits)) is .Err(.Header)
+    frame.set(0, 'S')
+    frame.set(18, 1)
+    assert (try Split.new(frame, limits)) is .Err(.Count)
+    frame.set(18, 2)
+    frame.set(20, 0xff)
+    assert (try Split.new(frame, limits)) is .Err(.Entry)
+    frame.set(20, 0)
+    frame.set(14, 2)
+    assert (try Split.new(frame, dev)) is .Err(.Header)
+    frame.set(19, 0x20)
+    assert (try Split.new(frame, limits)) is .Err(.DevStorage)
+    let rx = Receiver.with_capacity(dev, frame.len())?
+    reuse(mut rx, frame, dev)?
+    frame.set(124, 0x20)
+    assert (try Split.new(frame, dev)) is .Err(.DevStorage)
+    frame.set(19, 1)
+    frame.set(14, 1)
+    assert (try Split.new(frame, dev)) is .Err(.DevStorage)
+    frame.set(124, 1)
+    reuse(mut rx, frame, dev)?
+}
+
+test "ordered reassembly is atomic and refuses partial tails even if Fin omits them" {
+    let rx = Receiver.new(Limits {})?
+    assert (try rx.payload()) is .Err(.Incomplete)
+    assert (try rx.push(1, [1])) is .Err(.Sequence)
+    assert (try rx.push(0, [])) is .Err(.BatchSize)
+    assert (try rx.push(0, [1, 0, 0, 0, 1])) is .Err(.Alignment)
+    assert (try rx.push(0, [1, 255, 255, 255, 255])) is .Err(.PayloadSize)
+    assert rx.next_index() == 0 && rx.received_bytes() == 0 && rx.ready().is_none()
+    let frame = fixture([20, MAX_PART_BYTES + 7])
+    let data = frame.view_of()[HEADER_BYTES..frame.len()]
+    assert (try rx.push(0, data)) is .Err(.BatchSize)
+    rx.push(0, data[0..MAX_PART_BYTES])?
+    assert rx.ready() is .Some(group) && group.first == 0 && group.count == 1 && group.bytes.len() == 20
+    let wrong = Summary { payload_len: (HEADER_BYTES + MAX_PART_BYTES).to_u32(), count: 1, batches: 1 }
+    assert (try rx.finish(wrong)) is .Err(.Incomplete)
+    assert rx.offer(1, data[MAX_PART_BYTES..data.len()])? == .Busy
+    assert rx.next_index() == 1
+    rx.drain()
+    assert rx.ready().is_none()
+    assert rx.offer(1, data[MAX_PART_BYTES..data.len()])? == .Accepted
+    assert rx.ready() is .Some(group) && group.first == 1 && group.count == 1 &&
+        std.bytes.eq(group.bytes, data[20..data.len()])
+    assert (try rx.finish(wrong)) is .Err(.Batches)
+    wrong.batches = 2
+    assert (try rx.finish(wrong)) is .Err(.PayloadSize)
+    wrong.payload_len = frame.len().to_u32()
+    assert (try rx.finish(wrong)) is .Err(.Count)
+    wrong.count = 2
+    rx.finish(wrong)?
+    assert std.bytes.eq(rx.payload()?, frame)
+    assert (try rx.push(2, [0])) is .Err(.Closed)
+    assert (try rx.offer(2, [0])) is .Err(.Closed)
+}

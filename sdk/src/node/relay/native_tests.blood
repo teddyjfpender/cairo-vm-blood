@@ -1,0 +1,24 @@
+namespace starknet
+
+test "PVID credit acknowledgements are genesis bound and distinct from PVTX" {
+    let n = NativeNetwork { genesis: [0x11u8; 48], record_bytes: 8 }
+    let foreign = NativeNetwork { genesis: [0x12u8; 48], record_bytes: 8 }
+    assert n.maximum() == 115 && n.protocol_name().ends_with("/pvid-tx/1")
+    let parent = [0x22u8; 48]
+    let data: Vec<u8> = []
+    n.push_into(parent, "12345678", mut data)?
+    assert data.len() == n.maximum()
+    assert std.enc.hex_str(data[..11]) == "505654472f505553480001"
+    let packet = n.inspect(data)?
+    assert std.bytes.eq(packet.parent, parent)
+    assert std.bytes.eq(packet.records, "12345678")
+    assert (try foreign.inspect(data)) is .Err(.Genesis)
+    assert (try n.inspect(data[..107])) is .Err(.Truncated)
+    assert (try n.push_into(parent, "123456789", mut data)) is .Err(.Oversize)
+    assert data.len() == 115
+    let ack = n.ack()
+    assert std.enc.hex_str(ack[..10]) == "505654472f41434b0001"
+    n.check_ack(ack)?
+    assert (try foreign.check_ack(ack)) is .Err(.Genesis)
+    assert (try n.check_ack(data)) is .Err(.Length)
+}

@@ -1,0 +1,35 @@
+namespace starknet
+
+test "sorted Pedersen proof matches the seven-leaf starknet.js fixture" {
+    let leaves = [felt(1), felt(2), felt(3), felt(4), felt(5), felt(6), felt(7)]
+    let tree = MerkleTree.new(leaves, .Pedersen)?
+    assert tree.root() == parse_felt("0x7f748c75e5bdb7ae28013f076b8ab650c4e01d3530c6e5ab665f9f1accbe7d4")?
+    assert tree.depth() == 3 && tree.leaves().len() == 7
+    let path = tree.proof(2)?
+    assert path[0] == felt(4)
+    assert path[1] == parse_felt("0x5bb9440e27889a364bcb678b1f679ecd1347acdedcbf36e83494f857cc58026")?
+    assert path[2] == parse_felt("0x8c0e46dd2df9aaf3a8ebfbc25408a582ad7fa7171f0698ddbbc5130b4b4e60")?
+    assert tree.verify(felt(3), path)
+    assert tree.root() == PedersenTable.new().tree(leaves)?.root()
+    assert merkle_root(mut leaves, .Pedersen)? == tree.root()
+}
+
+test "sorted Poseidon proofs cover padded levels and duplicate inputs" {
+    let leaves: Vec<Felt> = []
+    let proof: Vec<Felt> = []
+    assert (try MerkleTree.new(leaves, .Poseidon)) is .Err(.Empty)
+    assert (try MerkleTree.new([felt(0)], .Poseidon)) is .Err(.ZeroLeaf)
+    for i in 0u64..12 {
+        leaves.push(felt(1 + i % 5))
+        let tree = MerkleTree.new(leaves, .Poseidon)?
+        for j in 0u64..leaves.len() {
+            tree.proof_into(j, mut proof)?
+            assert tree.verify(leaves[j], proof)
+            assert !tree.verify(felt(0), proof)
+            if proof.len() > 0 { assert !tree.verify(leaves[j], proof[1..]) }
+        }
+        let temp = leaves.clone()
+        assert merkle_root(mut temp, .Poseidon)? == tree.root()
+        assert (try tree.proof(i + 1)) is .Err(.InvalidIndex)
+    }
+}

@@ -1,0 +1,94 @@
+namespace starknet
+
+/// Margins are basis points above the estimate, rounded up. A limit
+/// rejects the entire estimate if any adjusted amount or price exceeds it.
+pub struct FeePolicy {
+    pub amount_margin_bps: u32 = 5000
+    pub price_margin_bps: u32 = 5000
+    pub limits: Option<ResourceBoundsMapping> = .None
+}
+
+// Divide (carry * 2^64 + limb) by 10000, passing on the remainder.
+priv fn fee_div(limb: u64, carry: u64) -> (u64, u64) requires carry < 10000 {
+    let hi = (carry << 32) | (limb >> 32)
+    let lo = ((hi % 10000) << 32) | (limb & 0xffffffff)
+    (((hi / 10000) << 32) | (lo / 10000), lo % 10000)
+}
+
+// Keep every bit of the 128-bit price. The intermediate product fits in
+// three u64 limbs, including the offset for rounding toward +infinity.
+priv fn fee_margin(value: U128, bps: u32) -> U128 fails { AccountError } {
+    if bps == 0 { return value }
+    let (low, high) = product_row(felt(9999), 10000 + bps.to_u64(), value.to_felt())
+    if high.b >= 10000 { fail .FeeOverflow }
+    let (b, rem) = fee_div(high.a, high.b)
+    let (a, _) = fee_div(low, rem)
+    U128 { low: a, high: b }
+}
+
+priv fn adjusted_bound(amount: u64, price: U128, policy: FeePolicy) -> ResourceBounds fails { AccountError } {
+    let adjusted = fee_margin(U128 { low: amount }, policy.amount_margin_bps)?
+    if adjusted.high != 0 { fail .FeeOverflow }
+    ResourceBounds {
+        max_amount: adjusted.low, max_price_per_unit: fee_margin(price, policy.price_margin_bps)?,
+    }
+}
+
+priv fn allowed_bound(value: ResourceBounds, limit: ResourceBounds) -> bool {
+    let price = value.max_price_per_unit
+    let max = limit.max_price_per_unit
+    value.max_amount <= limit.max_amount &&
+        (price.high < max.high || (price.high == max.high && price.low <= max.low))
+}
+
+pub fn FeeEstimate.resource_bounds(f: FeeEstimate, policy: FeePolicy) -> ResourceBoundsMapping fails { AccountError } {
+    if f.unit != .Fri { fail .InvalidEstimate }
+    let bounds = ResourceBoundsMapping {
+        l1_gas: adjusted_bound(f.l1_gas_consumed, f.l1_gas_price, policy)?,
+        l2_gas: adjusted_bound(f.l2_gas_consumed, f.l2_gas_price, policy)?,
+        l1_data_gas: adjusted_bound(f.l1_data_gas_consumed, f.l1_data_gas_price, policy)?,
+    }
+    if policy.limits is .Some(limit) {
+        if !allowed_bound(bounds.l1_gas, limit.l1_gas) || !allowed_bound(bounds.l2_gas, limit.l2_gas) ||
+            !allowed_bound(bounds.l1_data_gas, limit.l1_data_gas) { fail .FeeLimit }
+    }
+    bounds
+}
+
+/// Zero bounds for a query transaction. Call apply_estimate before signing
+/// for execution, or provide explicit bounds via a TxV3 literal.
+pub fn TxV3.draft(nonce: Felt, tip: u64) -> TxV3 fails { AccountError } {
+    if !canonical(nonce) { fail .InvalidFelt }
+    let zero = ResourceBounds.new(0, 0)
+    let bounds = ResourceBoundsMapping { l1_gas: zero, l2_gas: zero, l1_data_gas: zero }
+    TxV3 { nonce, tip, resource_bounds: move bounds }
+}
+
+pub fn TxV3.apply_estimate(mut tx: TxV3, response: RpcResult, policy: FeePolicy) fails { AccountError, RpcError } {
+    let estimates = response.fees()?
+    if estimates.len() != 1 { fail .InvalidEstimate }
+    tx.resource_bounds = estimates[0].resource_bounds(policy)?
+}
+
+// Write the query version directly inside the estimateFee request. The
+// typed RPC writer shares validation and size limits with submission.
+pub fn InvokeV3.estimate_request(t: InvokeV3, block: BlockId, signature: [Felt], skip_validate: bool)
+    -> RpcRequest fails { AccountError, RpcError } {
+    let params = rpc_estimate_start()
+    rpc_append_invoke(t, signature, true, mut params)?
+    rpc_estimate_finish(move params, skip_validate, block)?
+}
+
+pub fn DeclareV3.estimate_request(t: DeclareV3, block: BlockId, signature: [Felt], skip_validate: bool)
+    -> RpcRequest fails { AccountError, RpcError } {
+    let params = rpc_estimate_start()
+    rpc_append_declare(t, signature, true, mut params)?
+    rpc_estimate_finish(move params, skip_validate, block)?
+}
+
+pub fn DeployAccountV3.estimate_request(t: DeployAccountV3, block: BlockId, signature: [Felt], skip_validate: bool)
+    -> RpcRequest fails { AccountError, RpcError } {
+    let params = rpc_estimate_start()
+    rpc_append_deploy_account(t, signature, true, mut params)?
+    rpc_estimate_finish(move params, skip_validate, block)?
+}

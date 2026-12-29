@@ -1,0 +1,57 @@
+namespace starknet
+
+test "CASM class hash matches the cairo2.6 trivial artifact for both algorithms" {
+    let c = CompiledClass {
+        bytecode: [], bytecode_segment_lengths: .Some(.Leaf(0)),
+        entry_points_by_type: CompiledEntryPoints {},
+    }
+    assert c.class_hash(.Poseidon)? == parse_felt("0x317d3ac2cf840e487b6d0014a75f0cf507dff0bc143c710388e323487089bfa")?
+    assert c.class_hash(.Blake2s)? == parse_felt("0x6ee46561691e785d643a8296b9bf08008e432df405a1a4beb6ed784541b571c")?
+}
+
+test "CASM segments require exact coverage, canonical words and short ASCII builtins" {
+    let raw = "{\"bytecode\":[\"0x1\",\"0x2\",\"0x3\"],\"bytecode_segment_lengths\":[1,[1,1]],\"entry_points_by_type\":{\"EXTERNAL\":[{\"selector\":\"0x1\",\"offset\":2,\"builtins\":[\"range_check\"]}],\"L1_HANDLER\":[],\"CONSTRUCTOR\":[]}}"
+    let c = CompiledClass.from_json(raw)?
+    let a = blake2s_hash_single(felt(1))
+    let b = blake2s_hash_single(felt(2))
+    let d = blake2s_hash_single(felt(3))
+    let sub = addf(felt(1), blake2s_hash_many([felt(1), b, felt(1), d]))
+    let root = addf(felt(1), blake2s_hash_many([felt(1), a, felt(2), sub]))
+    let external = blake2s_hash_many([felt(1), felt(2), blake2s_hash_single(short_string("range_check")?)])
+    let empty = blake2s_hash_many([])
+    assert c.class_hash(.Blake2s)? == blake2s_hash_many([CASM_PREFIX, external, empty, empty, root])
+    c.bytecode_segment_lengths = .Some(.Leaf(1))
+    assert (try c.class_hash(.Blake2s)) is .Err(.InvalidClass)
+    c.bytecode_segment_lengths = .Some(.Leaf(std.u64.MAX))
+    assert (try c.class_hash(.Poseidon)) is .Err(.InvalidClass)
+    c.bytecode_segment_lengths = .None
+    c.entry_points_by_type.external[0].builtins.push("é")
+    assert (try c.class_hash(.Poseidon)) is .Err(.InvalidClass)
+    assert (try CompiledClass.from_json(raw.replace("0x1", "0x!"))) is .Err(.InvalidClass)
+    assert (try CompiledClass.from_json(raw.replace("\"bytecode\":", "\"bytecode\":[],\"bytecode\":"))) is .Err(.InvalidClass)
+    assert (try CompiledClass.from_json(raw.replace("[1,[1,1]]", "[-1]"))) is .Err(.InvalidClass)
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn compiled_hash_no_alloc(c: CompiledClass, algorithm: ClassHashAlgorithm) -> Felt fails { AccountError } {
+    c.class_hash(algorithm)?
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn sierra_hash_no_alloc(c: FlattenedSierraClass) -> Felt fails { AccountError } {
+    c.class_hash()?
+}
+
+test "class hashing borrows bytecode, entry points and ABI without heap allocations" {
+    let c = CompiledClass {
+        bytecode: [felt(1), felt(2), felt(3)], bytecode_segment_lengths: .Some(.Branch([.Leaf(1), .Leaf(2)])),
+        entry_points_by_type: CompiledEntryPoints {
+            external: [CompiledEntryPoint { selector: felt(4), offset: 1, builtins: ["range_check"] }],
+        },
+    }
+    assert compiled_hash_no_alloc(c, .Poseidon)? == c.class_hash(.Poseidon)?
+    assert compiled_hash_no_alloc(c, .Blake2s)? == c.class_hash(.Blake2s)?
+    let s = trivial_class()
+    s.entry_points_by_type.external.push(SierraEntryPoint { selector: felt(4), function_idx: 1 })
+    assert sierra_hash_no_alloc(s)? == s.class_hash()?
+}

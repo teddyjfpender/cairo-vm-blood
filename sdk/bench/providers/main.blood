@@ -1,0 +1,82 @@
+// An external SDK consumer. Bind only an ephemeral loopback port and verify
+// the HTTP wire independently from the client's encoder. No node required.
+namespace rpcinterop
+
+priv fn wire(port: u16, persistent: bool, body: str) -> str {
+    let connection = if persistent { "keep-alive" } else { "close" }
+    "POST /rpc HTTP/1.1\r\nHost: 127.0.0.1:$port\r\nAccept: application/json\r\nContent-Type: application/json\r\nConnection: $connection\r\nContent-Length: ${body.len()}\r\n\r\n$body"
+}
+
+priv fn respond(fd: std.os.Fd, request: str, batch: bool) needs { std.sys.Net } fails { std.sys.IoError } {
+    let bytes = std.bytes.Bytes.new()
+    while bytes.len() < request.len() {
+        assert std.sys.Net.recv_upto(fd, mut bytes, 257)? > 0
+    }
+    assert (bytes.to_str() ?? "") == request
+    if batch {
+        let body = r#"[{"jsonrpc":"2.0","id":78,"result":"0x3"},{"jsonrpc":"2.0","id":77,"result":11}]"#
+        let size = std.text.fmt_hex_u64(body.len(), 1)
+        std.sys.Net.send(fd, "HTTP/1.1 200 OK\r\nConnection: close\r\nTransfer-Encoding: chunked\r\n\r\n")?
+        std.sys.Net.send(fd, "$size\r\n$body\r\n0\r\n\r\n")?
+    } else {
+        let body = r#"{"jsonrpc":"2.0","id":1,"result":9}"#
+        std.sys.Net.send(fd, "HTTP/1.1 200 OK\r\nContent-Length: ${body.len()}\r\n\r\n")?
+        std.sys.Net.send(fd, body)?
+    }
+}
+
+priv fn serve(listener: std.os.Fd, port: u16, persistent: bool)
+    needs { std.sys.Net } fails { std.sys.IoError } {
+    let single = wire(port, persistent, r#"{"jsonrpc":"2.0","id":1,"method":"starknet_blockNumber","params":[]}"#)
+    let batch = wire(port, persistent, r#"[{"jsonrpc":"2.0","id":77,"method":"starknet_blockNumber","params":[]},{"jsonrpc":"2.0","id":78,"method":"starknet_chainId","params":[]}]"#)
+    let first = std.sys.Net.accept(listener)?
+    defer std.sys.Net.close_quiet(move first)
+    respond(first, single, false)?
+    if persistent {
+        respond(first, batch, true)?
+    } else {
+        let second = std.sys.Net.accept(listener)?
+        defer std.sys.Net.close_quiet(move second)
+        respond(second, batch, true)?
+    }
+}
+
+priv fn exercise(port: u16, persistent: bool)
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll } fails { starknet.RpcError } {
+    let provider = starknet.HttpProvider.local(port)
+    provider.path = "/rpc"
+    provider.timeout_ms = 5000
+    let batch = starknet.RpcBatch.new(77)
+    assert batch.push(starknet.Rpc.block_number())? == 77
+    assert batch.push(starknet.Rpc.chain_id())? == 78
+    let replies = if persistent {
+        let connection = provider.connect()?
+        defer starknet.HttpConnection.close(move connection)
+        assert connection.send(starknet.Rpc.block_number())?.as_u64()? == 9
+        assert connection.reusable()
+        let response = connection.send_batch(batch)?
+        assert !connection.reusable()
+        response
+    } else {
+        assert provider.send(starknet.Rpc.block_number())?.as_u64()? == 9
+        provider.send_batch(batch)?
+    }
+    assert replies[0] is .Ok(r) && r.as_u64()? == 11
+    assert replies[1] is .Ok(r) && r.as_felt()? == starknet.felt(3)
+}
+
+priv fn run(persistent: bool) needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.tasks.Tasks }
+    fails { std.sys.IoError, starknet.RpcError } {
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 2 })?
+    defer std.sys.Net.close_quiet(move listener)
+    let port = std.sys.Net.local_port(listener)?
+    let _ = all { serve(listener, port, persistent)?, exercise(port, persistent)? }
+}
+
+pub fn main() fails { std.sys.IoError, starknet.RpcError } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        run(false)?
+        run(true)?
+        std.sys.Stdio.write_out("TCP loopback passed for one-shot and persistent RPC clients\n")?
+    }
+}

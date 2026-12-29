@@ -1,0 +1,358 @@
+namespace starknet
+
+/// Message codecs for a caller-managed WebSocket connection. A subscription
+/// belongs to the connection that issued its ID, even after a reconnect.
+@derive(Copy, Eq, Show)
+pub enum NotificationKind { NewHeads, Events, NewTransaction, TransactionStatus, NewTransactionReceipts, Reorg }
+
+pub struct EventSubscription {
+    pub addresses: Vec<Felt> = []
+    pub keys: Vec<Vec<Felt>> = []
+    pub block_id: Option<BlockId> = .None
+    pub finality: Option<FinalityStatus> = .None
+}
+
+pub struct TransactionSubscription {
+    pub senders: Vec<Felt> = []
+    pub statuses: Vec<FinalityStatus> = []
+    pub details: TransactionDetails = .Standard
+}
+
+pub struct SubscriptionRequest {
+    priv request: RpcRequest
+    priv kind: NotificationKind
+    priv status_hash: Option<Felt> = .None
+}
+
+pub struct Subscription {
+    priv id: str
+    priv kind: NotificationKind
+    priv status_hash: Option<Felt> = .None
+}
+
+pub struct RpcNotification {
+    pub subscription_id: str
+    pub kind: NotificationKind
+    priv message: str
+    priv start: u64
+    priv end: u64
+}
+
+@derive(Eq, Show)
+pub struct ReorgData {
+    pub starting: BlockHashAndNumber
+    pub ending: BlockHashAndNumber
+}
+
+priv fn rpc_subscription_key(mut params: str, name: str) {
+    if params.len() > 1 { params.push(",") }
+    params.push("\"")
+    params.push(name)
+    params.push("\":")
+}
+
+priv fn rpc_start_block(mut params: str, block: Option<BlockId>) fails { RpcError } {
+    if block is .Some(value) {
+        if value is .PreConfirmed { fail .InvalidArgument("block_id") }
+        rpc_subscription_key(mut params, "block_id")
+        rpc_block(mut params, value)?
+    }
+}
+
+priv fn rpc_l2_status(status: FinalityStatus, allow_early: bool) -> str fails { RpcError } {
+    match status {
+        .PreConfirmed => "\"PRE_CONFIRMED\""
+        .AcceptedOnL2 => "\"ACCEPTED_ON_L2\""
+        .Received if allow_early => "\"RECEIVED\""
+        .Candidate if allow_early => "\"CANDIDATE\""
+        _ => fail .InvalidArgument("finality_status")
+    }
+}
+
+pub fn Rpc.subscribe_new_heads(block: Option<BlockId>) -> SubscriptionRequest fails { RpcError } {
+    let params = "{"
+    rpc_start_block(mut params, block)?
+    SubscriptionRequest {
+        request: rpc_method("starknet_subscribeNewHeads", move params)?
+        kind: .NewHeads
+    }
+}
+
+pub fn Rpc.subscribe_events(filter: EventSubscription) -> SubscriptionRequest fails { RpcError } {
+    let params = "{"
+    if !filter.addresses.is_empty() {
+        rpc_subscription_key(mut params, "from_address")
+        rpc_addresses(mut params, filter.addresses)?
+    }
+    if !filter.keys.is_empty() {
+        rpc_subscription_key(mut params, "keys")
+        rpc_event_keys(mut params, filter.keys)?
+    }
+    rpc_start_block(mut params, filter.block_id)?
+    if filter.finality is .Some(status) {
+        rpc_subscription_key(mut params, "finality_status")
+        params.push(rpc_l2_status(status, false)?)
+    }
+    SubscriptionRequest {
+        request: rpc_method("starknet_subscribeEvents", move params)?
+        kind: .Events
+    }
+}
+
+pub fn Rpc.subscribe_transaction_status(hash: Felt) -> SubscriptionRequest fails { RpcError } {
+    SubscriptionRequest {
+        request: rpc_method("starknet_subscribeTransactionStatus", rpc_tx_params(hash)?)?
+        kind: .TransactionStatus
+        status_hash: .Some(hash)
+    }
+}
+
+priv fn rpc_transaction_subscription(filter: TransactionSubscription, receipts: bool)
+    -> SubscriptionRequest fails { RpcError } {
+    let params = "{"
+    if !filter.statuses.is_empty() {
+        if filter.statuses.len() > 4 { fail .InvalidArgument("finality_status") }
+        rpc_subscription_key(mut params, "finality_status")
+        params.push("[")
+        for i in 0..filter.statuses.len() {
+            if i > 0 { params.push(",") }
+            for j in 0..i {
+                if filter.statuses[j] == filter.statuses[i] { fail .InvalidArgument("finality_status") }
+            }
+            params.push(rpc_l2_status(filter.statuses[i], !receipts)?)
+        }
+        params.push("]")
+    }
+    if !filter.senders.is_empty() {
+        rpc_subscription_key(mut params, "sender_address")
+        rpc_push_felts(mut params, filter.senders, .Address)?
+    }
+    if filter.details is .IncludeProofFacts {
+        if receipts { fail .InvalidArgument("tags") }
+        rpc_subscription_key(mut params, "tags")
+        params.push("[\"INCLUDE_PROOF_FACTS\"]")
+    }
+    if receipts {
+        SubscriptionRequest {
+            request: rpc_method("starknet_subscribeNewTransactionReceipts", move params)?
+            kind: .NewTransactionReceipts
+        }
+    } else {
+        SubscriptionRequest {
+            request: rpc_method("starknet_subscribeNewTransactions", move params)?
+            kind: .NewTransaction
+        }
+    }
+}
+
+pub fn Rpc.subscribe_new_transactions(filter: TransactionSubscription) -> SubscriptionRequest fails { RpcError } {
+    rpc_transaction_subscription(filter, false)?
+}
+
+pub fn Rpc.subscribe_new_transaction_receipts(filter: TransactionSubscription) -> SubscriptionRequest fails { RpcError } {
+    rpc_transaction_subscription(filter, true)?
+}
+
+pub fn SubscriptionRequest.encode(request: SubscriptionRequest, id: u64) -> str fails { RpcError } {
+    request.request.encode(id)?
+}
+
+priv fn rpc_token_bytes(raw: [u8]) -> str fails { RpcError } {
+    // Each decoded byte can take up to six bytes as a JSON Unicode escape.
+    if raw.is_empty() || raw.len() > 4096 * 6 { fail .InvalidResult }
+    let value = std.json.key_str(raw) catch { std.json.Bad { .. } => fail .InvalidResult }
+    if value.is_empty() || value.len() > 4096 { fail .InvalidResult }
+    value
+}
+
+priv fn rpc_subscription_id(c: std.json.Cursor) -> str fails { RpcError } {
+    let raw = c.as_str_raw() catch { std.json.Bad { .. } => fail .InvalidResult }
+    rpc_token_bytes(raw)?
+}
+
+pub fn SubscriptionRequest.decode(request: SubscriptionRequest, id: u64, json: str) -> Subscription fails { RpcError } {
+    let result = request.request.result_bytes(id, json)?
+    let token = rpc_subscription_id(std.json.Cursor.new(result))?
+    Subscription { id: move token, kind: request.kind, status_hash: request.status_hash }
+}
+
+pub fn Subscription.id(subscription: Subscription) -> view str { subscription.id }
+
+priv fn rpc_unsubscribe(id: str) -> RpcRequest fails { RpcError } {
+    let params = "{\"subscription_id\":"
+    params.push(std.json.encode(id))
+    rpc_method("starknet_unsubscribe", move params)?
+}
+
+pub fn Subscription.unsubscribe(subscription: Subscription) -> RpcRequest fails { RpcError } {
+    rpc_unsubscribe(subscription.id)?
+}
+
+// The strict JSON walk already checked nesting, UTF-8 and duplicate names.
+// Locate result once in the original document. A session can transfer the
+// complete WebSocket message into a notice without copying its payload.
+priv struct RpcNoticeLayout {
+    kind: NotificationKind
+    token: str
+    start: u64
+    end: u64
+}
+
+priv fn rpc_notification_kind(raw: [u8]) -> NotificationKind fails { RpcError } {
+    if std.json.key_eq(raw, "starknet_subscriptionNewHeads") { return .NewHeads }
+    if std.json.key_eq(raw, "starknet_subscriptionEvents") { return .Events }
+    if std.json.key_eq(raw, "starknet_subscriptionTransactionStatus") { return .TransactionStatus }
+    if std.json.key_eq(raw, "starknet_subscriptionNewTransaction") { return .NewTransaction }
+    if std.json.key_eq(raw, "starknet_subscriptionNewTransactionReceipts") { return .NewTransactionReceipts }
+    if std.json.key_eq(raw, "starknet_subscriptionReorg") { return .Reorg }
+    fail .InvalidEnvelope
+}
+
+priv fn rpc_notice_layout(json: str) -> Option<RpcNoticeLayout> fails { std.json.Bad, RpcError } {
+    let p = std.json.Pull.new(json)
+    p.enter_object()?
+    let version = false
+    let method: Option<NotificationKind> = .None
+    let token = ""
+    let start = 0u64
+    let end = 0u64
+    while p.next_field_key()? is .Some(key) {
+        if std.json.key_eq(key, "id") || std.json.key_eq(key, "result") || std.json.key_eq(key, "error") {
+            // A possible response. rpc_envelope checks every response field.
+            return .None
+        }
+        if std.json.key_eq(key, "jsonrpc") {
+            version = std.json.key_eq(p.read_str_raw()?, "2.0")
+        } else if std.json.key_eq(key, "method") {
+            method = .Some(rpc_notification_kind(p.read_str_raw()?)?)
+        } else if std.json.key_eq(key, "params") {
+            p.enter_object()?
+            while p.next_field_key()? is .Some(name) {
+                if std.json.key_eq(name, "subscription_id") {
+                    token = rpc_token_bytes(p.read_str_raw()?)?
+                } else if std.json.key_eq(name, "result") {
+                    if !(p.peek_kind()? is .Object) { fail .InvalidResult }
+                    let n = p.read_raw()?.len()
+                    end = p.offset()
+                    if end < n || end > json.len() { fail .InvalidEnvelope }
+                    start = end - n
+                } else { p.skip_value()? }
+            }
+        } else { p.skip_value()? }
+    }
+    let .Some(kind) = method else { fail .InvalidEnvelope }
+    if !version || token.is_empty() || end <= start { fail .InvalidEnvelope }
+    .Some(RpcNoticeLayout { kind, token: move token, start, end })
+}
+
+priv fn rpc_validated_notice(json: str) -> Option<RpcNoticeLayout> fails { RpcError } {
+    rpc_notice_layout(json) catch {
+        std.json.Bad { .. } => fail .InvalidEnvelope
+        _ => ?
+    }
+}
+
+priv fn rpc_own_notice(move data: RpcNoticeLayout, move message: str) -> RpcNotification {
+    RpcNotification {
+        kind: data.kind, start: data.start, end: data.end,
+        subscription_id: move data.token, message: move message
+    }
+}
+
+/// Decode once and route by subscription_id when sharing a WebSocket.
+pub fn RpcNotification.decode(json: str) -> RpcNotification fails { RpcError } {
+    let keys: Vec<str> = []
+    rpc_validate_json(mut keys, json, RPC_MAX_RESPONSE_BYTES)?
+    let .Some(data) = rpc_validated_notice(json)? else { fail .InvalidEnvelope }
+    let raw: view str = json[data.start..data.end]
+    let message = raw.to_owned()
+    RpcNotification {
+        kind: data.kind, start: 0, end: message.len(),
+        subscription_id: move data.token, message: move message
+    }
+}
+
+/// Transfer the original JSON message and borrow its result on demand.
+pub fn RpcNotification.decode_owned(move json: str) -> RpcNotification fails { RpcError } {
+    let keys: Vec<str> = []
+    rpc_validate_json(mut keys, json, RPC_MAX_RESPONSE_BYTES)?
+    let .Some(data) = rpc_validated_notice(json)? else { fail .InvalidEnvelope }
+    rpc_own_notice(move data, move json)
+}
+
+
+priv fn rpc_notice_matches(kind: NotificationKind, status_hash: Option<Felt>, notice: RpcNotification) -> bool {
+    if notice.kind is .Reorg { return true }
+    if notice.kind != kind { return false }
+    if status_hash is .Some(expected) {
+        let hash = try rpc_tx_felt(notice.cursor(), "transaction_hash")
+        return hash is .Ok(value) && value == expected
+    }
+    true
+}
+
+pub fn Subscription.matches(subscription: Subscription, notice: RpcNotification) -> bool {
+    notice.subscription_id == subscription.id && rpc_notice_matches(subscription.kind, subscription.status_hash, notice)
+}
+
+/// Single-subscription convenience. Mismatched notifications are an error,
+/// including events sent under another subscription's ID.
+pub fn Subscription.receive(subscription: Subscription, json: str) -> RpcNotification fails { RpcError } {
+    let notice = RpcNotification.decode(json)?
+    if !subscription.matches(notice) { fail .InvalidEnvelope }
+    notice
+}
+
+/// The result object alone, including its original escaping and whitespace.
+pub fn RpcNotification.json(n: RpcNotification) -> view str {
+    n.message[n.start..n.end]
+}
+
+pub fn RpcNotification.cursor(n: RpcNotification) -> std.json.Cursor {
+    std.json.Cursor.new(n.json())
+}
+
+pub fn RpcNotification.event(n: RpcNotification) -> (EmittedEvent, FinalityStatus) fails { RpcError } {
+    if !(n.kind is .Events) { fail .InvalidResult }
+    let c = n.cursor()
+    let finality = rpc_finality(rpc_as_str(rpc_get(c, "finality_status")?)?)?
+    if finality is .Received | .Candidate { fail .InvalidResult }
+    let remaining = RPC_MAX_ITEMS
+    (rpc_emitted(c, mut remaining)?, finality)
+}
+
+pub fn RpcNotification.receipt(n: RpcNotification) -> TransactionReceipt fails { RpcError } {
+    if !(n.kind is .NewTransactionReceipts) { fail .InvalidResult }
+    rpc_receipt(n.cursor())?
+}
+
+pub fn RpcNotification.status(n: RpcNotification) -> (Felt, TransactionStatus) fails { RpcError } {
+    if !(n.kind is .TransactionStatus) { fail .InvalidResult }
+    let c = n.cursor()
+    (rpc_as_felt(rpc_get(c, "transaction_hash")?)?, rpc_status(rpc_get(c, "status")?, false)?)
+}
+
+pub fn RpcNotification.reorg(n: RpcNotification) -> ReorgData fails { RpcError } {
+    if !(n.kind is .Reorg) { fail .InvalidResult }
+    let c = n.cursor()
+    let starting = BlockHashAndNumber {
+        block_hash: rpc_as_felt(rpc_get(c, "starting_block_hash")?)?
+        block_number: rpc_as_u64(rpc_get(c, "starting_block_number")?)?
+    }
+    let ending = BlockHashAndNumber {
+        block_hash: rpc_as_felt(rpc_get(c, "ending_block_hash")?)?
+        block_number: rpc_as_u64(rpc_get(c, "ending_block_number")?)?
+    }
+    if ending.block_number < starting.block_number { fail .InvalidResult }
+    ReorgData { starting, ending }
+}
+
+/// New-head notifications omit the block status used in full block replies.
+pub fn RpcNotification.head(n: RpcNotification) -> BlockHashAndNumber fails { RpcError } {
+    if !(n.kind is .NewHeads) { fail .InvalidResult }
+    let c = n.cursor()
+    BlockHashAndNumber {
+        block_hash: rpc_tx_felt(c, "block_hash")?
+        block_number: rpc_as_u64(rpc_get(c, "block_number")?)?
+    }
+}

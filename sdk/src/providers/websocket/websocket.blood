@@ -1,0 +1,392 @@
+namespace starknet
+
+/// RFC 6455 client framing over caller-owned transport bytes. No extension
+/// or subprotocol is negotiated. A new connection requires a fresh client.
+@derive(Copy, Eq, Show)
+pub enum WebSocketState { Handshake, Open, Closing, PeerClosing, Closed, Failed }
+
+@derive(Copy, Eq, Show)
+pub enum WebSocketError {
+    Endpoint, Handshake, WrongState, Protocol, InvalidUtf8, Limit, Truncated, Random
+}
+
+@derive(Copy, Eq, Show)
+pub struct WebSocketLimits {
+    pub message_bytes: u64 = RPC_MAX_RESPONSE_BYTES
+    pub fragments: u64 = 4096
+}
+
+@derive(Eq, Show)
+pub struct WebSocketClose {
+    pub code: Option<u16> = .None
+    pub reason: str = ""
+}
+
+@derive(Eq, Show)
+pub enum WebSocketEvent {
+    Open
+    Text { text: str }
+    Binary { payload: Vec<u8> }
+    Ping { payload: Vec<u8> }
+    Pong { payload: Vec<u8> }
+    Close { info: WebSocketClose }
+}
+
+pub struct WebSocketClient {
+    priv state: WebSocketState = .Handshake
+    priv limits: WebSocketLimits
+    priv request: str
+    priv accept: str
+    priv head: std.bytes.Bytes
+    priv header: [u8; 10] = [0; 10]
+    priv header_len: u64 = 0
+    priv in_frame: bool = false
+    priv remaining: u64 = 0
+    priv kind: u8 = 0
+    priv fragments: u64 = 0
+    priv message: std.bytes.Bytes
+    priv control: std.bytes.Bytes
+    priv sending: u8 = 0
+    priv sent_bytes: u64 = 0
+    priv sent_fragments: u64 = 0
+}
+
+/// One client frame consumes a fresh, unpredictable mask. Applications with
+/// their own source of randomness can provide it with from_bytes().
+pub linear struct WebSocketMask { priv bytes: [u8; 4] }
+
+pub fn WebSocketMask.from_bytes(bytes: [u8; 4]) -> WebSocketMask {
+    WebSocketMask { bytes }
+}
+
+pub fn WebSocketMask.fresh() -> WebSocketMask needs { std.sys.Random } fails { WebSocketError } {
+    let data = std.sys.Random.bytes(4) catch { std.os.Errno { .. } => fail .Random }
+    if data.len() != 4 { fail .Random }
+    WebSocketMask { bytes: [data[0], data[1], data[2], data[3]] }
+}
+
+priv fn rpc_ws_endpoint(host: str, path: str) fails { WebSocketError } {
+    if host.is_empty() || host.len() > 1024 || !path.starts_with("/") || path.len() > 8192 { fail .Endpoint }
+    for i in 0..host.len() {
+        let b = host.byte(i)
+        if !std.text.is_ascii_alnum(b) && b != '-' && b != '.' && b != ':' && b != '[' && b != ']' {
+            fail .Endpoint
+        }
+    }
+    for i in 0..path.len() {
+        let b = path.byte(i)
+        if b < 33 || b > 126 || b == '#' { fail .Endpoint }
+    }
+}
+
+/// host is the HTTP Host header (including a non-default port). Supply a
+/// newly generated 16-byte nonce for every opening handshake.
+pub fn WebSocketClient.new(host: str, path: str, nonce: [u8; 16], limits: WebSocketLimits)
+    -> WebSocketClient fails { WebSocketError } {
+    rpc_ws_endpoint(host, path)?
+    if limits.message_bytes == 0 || limits.message_bytes > RPC_MAX_RESPONSE_BYTES ||
+        limits.fragments == 0 || limits.fragments > 65536 { fail .Limit }
+    let key = std.enc.base64_str(nonce, .Standard)
+    let request = "GET $path HTTP/1.1\r\nHost: $host\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: $key\r\nSec-WebSocket-Version: 13\r\n\r\n"
+    let digest = std.crypto.sha1("${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11")
+    WebSocketClient {
+        limits, request: move request, accept: std.enc.base64_str(digest, .Standard),
+        head: std.bytes.Bytes.with_capacity(512),
+        message: std.bytes.Bytes.new(), control: std.bytes.Bytes.new()
+    }
+}
+
+priv fn rpc_ws_nonce() -> [u8; 16] needs { std.sys.Random } fails { WebSocketError } {
+    let data = std.sys.Random.bytes(16) catch { std.os.Errno { .. } => fail .Random }
+    if data.len() != 16 { fail .Random }
+    let nonce = [0u8; 16]
+    for i in 0..16 { nonce[i] = data[i] }
+    nonce
+}
+
+pub fn WebSocketClient.fresh(host: str, path: str, limits: WebSocketLimits)
+    -> WebSocketClient needs { std.sys.Random } fails { WebSocketError } {
+    WebSocketClient.new(host, path, rpc_ws_nonce()?, limits)?
+}
+
+pub fn WebSocketClient.state(c: WebSocketClient) -> WebSocketState { c.state }
+
+pub fn WebSocketClient.request(c: WebSocketClient) -> view str { c.request }
+
+priv fn rpc_ws_accept(head: str, expected: str) fails { WebSocketError } {
+    let lines = head.split("\r\n")
+    if lines.is_empty() || !(lines[0] == "HTTP/1.1 101" || lines[0].starts_with("HTTP/1.1 101 ")) {
+        fail .Handshake
+    }
+    let connection = false
+    let upgrade = false
+    let accept = false
+    for i in 0..lines.len() {
+        let line = lines[i]
+        for j in 0..line.len() {
+            let b = line.byte(j)
+            if (b < 32 && b != '\t') || b >= 127 { fail .Handshake }
+        }
+        if i == 0 { continue }
+        let colon = line.find(":") catch { NotFound { .. } => fail .Handshake }
+        if colon == 0 { fail .Handshake }
+        for j in 0..colon { if !rpc_http_token(line.byte(j)) { fail .Handshake } }
+        let key = line[0..colon]
+        let value = line[colon + 1..line.len()].trim()
+        if std.text.eq_ignore_ascii_case(key, "connection") {
+            for token in value.split(",") {
+                let item = token.trim()
+                if std.text.eq_ignore_ascii_case(item, "upgrade") { connection = true }
+                if std.text.eq_ignore_ascii_case(item, "close") { fail .Handshake }
+            }
+        } else if std.text.eq_ignore_ascii_case(key, "upgrade") {
+            if upgrade || !std.text.eq_ignore_ascii_case(value, "websocket") { fail .Handshake }
+            upgrade = true
+        } else if std.text.eq_ignore_ascii_case(key, "sec-websocket-accept") {
+            if accept || value != expected { fail .Handshake }
+            accept = true
+        } else if std.text.eq_ignore_ascii_case(key, "sec-websocket-extensions") ||
+            std.text.eq_ignore_ascii_case(key, "sec-websocket-protocol") ||
+            std.text.eq_ignore_ascii_case(key, "content-length") ||
+            std.text.eq_ignore_ascii_case(key, "transfer-encoding") { fail .Handshake }
+    }
+    if !connection || !upgrade || !accept { fail .Handshake }
+}
+
+priv fn rpc_ws_open(mut c: WebSocketClient, data: [u8], mut offset: u64) -> bool fails { WebSocketError } {
+    while offset < data.len() {
+        if c.head.len() >= RPC_HTTP_HEADER { fail .Limit }
+        c.head.push_byte(data[offset])
+        offset += 1
+        let n = c.head.len()
+        if n >= 4 && c.head.byte(n - 4) == '\r' && c.head.byte(n - 3) == '\n' &&
+            c.head.byte(n - 2) == '\r' && c.head.byte(n - 1) == '\n' {
+            let head = c.head.to_str_range(0, n - 4) catch { std.Malformed { .. } => fail .Handshake }
+            rpc_ws_accept(head, c.accept)?
+            c.head = std.bytes.Bytes.new()
+            c.state = .Open
+            return true
+        }
+    }
+    false
+}
+
+priv fn rpc_ws_close_code(code: u16) -> bool {
+    (code >= 1000 && code <= 1003) || (code >= 1007 && code <= 1014) ||
+        (code >= 3000 && code < 5000)
+}
+
+priv fn rpc_ws_close_info(bytes: [u8]) -> WebSocketClose fails { WebSocketError } {
+    if bytes.is_empty() { return WebSocketClose {} }
+    if bytes.len() < 2 { fail .Protocol }
+    let code = std.bytes.load_u16_be(bytes, 0)
+    if !rpc_ws_close_code(code) { fail .Protocol }
+    let reason = std.text.from_utf8_slice(bytes[2..bytes.len()]) catch {
+        std.Malformed { .. } => fail .InvalidUtf8
+    }
+    WebSocketClose { code: .Some(code), reason: move reason }
+}
+
+priv fn rpc_ws_header(mut c: WebSocketClient, data: [u8], mut offset: u64) -> bool fails { WebSocketError } {
+    while c.header_len < 2 && offset < data.len() {
+        c.header[c.header_len] = data[offset]
+        c.header_len += 1
+        offset += 1
+    }
+    if c.header_len < 2 { return false }
+    let initial = c.header[0]
+    let final = (initial & 128) != 0
+    let opcode = initial & 15
+    let length = c.header[1]
+    // RSV1..3 and the server mask bit must be clear. No extension negotiated.
+    if (initial & 112) != 0 || (length & 128) != 0 { fail .Protocol }
+    if opcode > 2 && opcode != 8 && opcode != 9 && opcode != 10 { fail .Protocol }
+    if opcode >= 8 && (!final || length > 125) { fail .Protocol }
+    let size: u64 = if length < 126 { 2 } else if length == 126 { 4 } else { 10 }
+    while c.header_len < size && offset < data.len() {
+        c.header[c.header_len] = data[offset]
+        c.header_len += 1
+        offset += 1
+    }
+    if c.header_len < size { return false }
+    let n = if length < 126 {
+        length.to_u64()
+    } else if length == 126 {
+        std.bytes.load_u16_be(c.header, 2).to_u64()
+    } else {
+        std.bytes.load_u64_be(c.header, 2)
+    }
+    if (length == 126 && n < 126) || (length == 127 && (n < 65536 || n >> 63 != 0)) { fail .Protocol }
+    if opcode < 8 {
+        if opcode == 0 {
+            if c.kind == 0 { fail .Protocol }
+        } else {
+            if c.kind != 0 { fail .Protocol }
+            c.kind = opcode
+        }
+        if c.fragments >= c.limits.fragments || n > c.limits.message_bytes - c.message.len() { fail .Limit }
+        c.fragments += 1
+    }
+    c.remaining = n
+    c.in_frame = true
+    true
+}
+
+priv fn rpc_ws_message(mut c: WebSocketClient) -> Option<WebSocketEvent> fails { WebSocketError } {
+    c.header_len = 0
+    c.in_frame = false
+    let opcode = c.header[0] & 15
+    if opcode >= 8 {
+        let control = std.mem.replace(mut c.control, std.bytes.Bytes.new())
+        if opcode == 8 {
+            let info = rpc_ws_close_info(control)?
+            c.message = std.bytes.Bytes.new()
+            c.state = if c.state is .Closing { .Closed } else { .PeerClosing }
+            return .Some(.Close(move info))
+        }
+        let data = std.bytes.Bytes.into_vec(move control)
+        if opcode == 9 { return .Some(.Ping(move data)) }
+        return .Some(.Pong(move data))
+    }
+    if (c.header[0] & 128) == 0 { return .None }
+    let kind = c.kind
+    c.kind = 0
+    c.fragments = 0
+    let bytes = std.mem.replace(mut c.message, std.bytes.Bytes.new())
+    if kind == 2 { return .Some(.Binary(std.bytes.Bytes.into_vec(move bytes))) }
+    // UTF-8 code points may span fragments. Validate the complete message.
+    let text = std.bytes.Bytes.into_str(move bytes) catch { std.Malformed { .. } => fail .InvalidUtf8 }
+    .Some(.Text(move text))
+}
+
+/// Consume a chunk from offset, returning one event. Loop until None, then
+/// start at offset zero for the next chunk. A protocol failure is terminal.
+pub fn WebSocketClient.receive(mut c: WebSocketClient, data: [u8], mut offset: u64)
+    -> Option<WebSocketEvent> fails { WebSocketError } {
+    if offset > data.len() { fail .Protocol }
+    if offset == data.len() { return .None }
+    if c.state is .Closed | .Failed | .PeerClosing { fail .WrongState }
+    errdefer { c.state = .Failed }
+    if c.state is .Handshake {
+        if rpc_ws_open(mut c, data, mut offset)? { return .Some(.Open) }
+        return .None
+    }
+    while offset < data.len() {
+        if !c.in_frame && !rpc_ws_header(mut c, data, mut offset)? { return .None }
+        let count = std.num.min(c.remaining, data.len() - offset)
+        if (c.header[0] & 8) != 0 {
+            c.control.push_bytes(data[offset..offset + count])
+        } else {
+            c.message.push_bytes(data[offset..offset + count])
+        }
+        c.remaining -= count
+        offset += count
+        if c.remaining != 0 { return .None }
+        let event = rpc_ws_message(mut c)?
+        if event.is_some() { return event }
+    }
+    .None
+}
+
+/// Report end of the transport. A clean WebSocket close requires a Close
+/// frame in each direction. This call never treats truncated data as success.
+pub fn WebSocketClient.eof(mut c: WebSocketClient) fails { WebSocketError } {
+    if !(c.state is .Closed) {
+        c.state = .Failed
+        fail .Truncated
+    }
+}
+
+priv fn rpc_ws_frame(opcode: u8, final: bool, payload: [u8], mask: [u8; 4]) -> std.bytes.Bytes {
+    let n = payload.len()
+    let out = std.bytes.Bytes.with_capacity(n + 14)
+    out.push_byte(if final { opcode | 128 } else { opcode })
+    if n < 126 {
+        out.push_byte(128 | n.to_u8())
+    } else if n <= 65535 {
+        out.push_byte(254)
+        out.push_u16_be(n.to_u16())
+    } else {
+        out.push_byte(255)
+        out.push_u64_be(n)
+    }
+    out.push_bytes(mask)
+    let base = out.len()
+    out.resize(base + n, 0)
+    let data = out.slice_mut(base, base + n)
+    for i in 0..n { data[i] = payload[i] ^ mask[i & 3] }
+    out
+}
+
+priv fn rpc_ws_data(mut c: WebSocketClient, kind: u8, payload: [u8], final: bool, move mask: WebSocketMask)
+    -> std.bytes.Bytes fails { WebSocketError } {
+    let WebSocketMask { bytes } = mask
+    if !(c.state is .Open) || (c.sending != 0 && c.sending != kind) { fail .WrongState }
+    if c.sent_fragments >= c.limits.fragments || payload.len() > c.limits.message_bytes - c.sent_bytes {
+        fail .Limit
+    }
+    let opcode: u8 = if c.sending == 0 { kind } else { 0 }
+    let frame = rpc_ws_frame(opcode, final, payload, bytes)
+    if final {
+        c.sending = 0
+        c.sent_fragments = 0
+        c.sent_bytes = 0
+    } else {
+        c.sending = kind
+        c.sent_fragments += 1
+        c.sent_bytes += payload.len()
+    }
+    frame
+}
+
+/// Send complete JSON as one masked text frame.
+pub fn WebSocketClient.text(mut c: WebSocketClient, text: str, move mask: WebSocketMask)
+    -> std.bytes.Bytes fails { WebSocketError } {
+    rpc_ws_data(mut c, 1, text, true, move mask)?
+}
+
+/// Split a large text message on UTF-8 boundaries. The client selects the
+/// continuation opcode after the first non-final fragment.
+pub fn WebSocketClient.text_part(mut c: WebSocketClient, text: str, final: bool, move mask: WebSocketMask)
+    -> std.bytes.Bytes fails { WebSocketError } {
+    rpc_ws_data(mut c, 1, text, final, move mask)?
+}
+
+pub fn WebSocketClient.binary_part(mut c: WebSocketClient, data: [u8], final: bool, move mask: WebSocketMask)
+    -> std.bytes.Bytes fails { WebSocketError } {
+    rpc_ws_data(mut c, 2, data, final, move mask)?
+}
+
+pub fn WebSocketClient.ping(c: WebSocketClient, data: [u8], move mask: WebSocketMask)
+    -> std.bytes.Bytes fails { WebSocketError } {
+    let WebSocketMask { bytes } = mask
+    if !(c.state is .Open) { fail .WrongState }
+    if data.len() > 125 { fail .Limit }
+    rpc_ws_frame(9, true, data, bytes)
+}
+
+/// Echo the exact bytes of an incoming Ping event.
+pub fn WebSocketClient.pong(c: WebSocketClient, data: [u8], move mask: WebSocketMask)
+    -> std.bytes.Bytes fails { WebSocketError } {
+    let WebSocketMask { bytes } = mask
+    if !(c.state is .Open | .Closing) { fail .WrongState }
+    if data.len() > 125 { fail .Limit }
+    rpc_ws_frame(10, true, data, bytes)
+}
+
+/// Start closing, or echo the peer's Close when in PeerClosing. Once the
+/// returned frame is written, the caller owns any transport shutdown.
+pub fn WebSocketClient.close(mut c: WebSocketClient, info: WebSocketClose, move mask: WebSocketMask)
+    -> std.bytes.Bytes fails { WebSocketError } {
+    let WebSocketMask { bytes } = mask
+    if !(c.state is .Open | .PeerClosing) { fail .WrongState }
+    if info.reason.len() > 123 { fail .Limit }
+    let payload = std.bytes.Bytes.new()
+    if info.code is .Some(code) {
+        if !rpc_ws_close_code(code) { fail .Protocol }
+        payload.push_u16_be(code)
+        payload.push_str(info.reason)
+    } else if !info.reason.is_empty() { fail .Protocol }
+    c.state = if c.state is .PeerClosing { .Closed } else { .Closing }
+    rpc_ws_frame(8, true, payload, bytes)
+}

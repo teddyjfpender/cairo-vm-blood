@@ -1,0 +1,152 @@
+namespace starknet
+
+priv fn ws_stage(mut s: WebSocketSession, kind: WsWriteKind, move frame: std.bytes.Bytes)
+    fails { SessionError } {
+    let write = WsWrite { kind, frame: move frame, deadline: s.now.saturating_add(s.limits.timeout_ms) }
+    if s.writing.kind is .Idle {
+        s.writing = move write
+    } else {
+        if !(s.deferred.kind is .Idle) { fail .Busy }
+        s.deferred = move write
+    }
+}
+
+priv fn ws_pop_write(mut s: WebSocketSession) {
+    s.writing = std.mem.replace(mut s.deferred, WsWrite {})
+}
+
+/// Acknowledge bytes accepted by the transport. Response timers and ID
+/// correlation start only once the entire request has been written.
+pub fn WebSocketSession.written(mut s: WebSocketSession, count: u64, now_ms: u64) fails { SessionError } {
+    ws_advance(mut s, now_ms)?
+    if count == 0 || count > s.output().len() { fail .InvalidCount }
+    s.writing.offset += count
+    if s.writing.offset < s.writing.frame.len() { return }
+    let kind = s.writing.kind
+    ws_pop_write(mut s)
+    if !(s.socket.state is .Open) { return }
+    let deadline = s.now.saturating_add(s.limits.timeout_ms)
+    match kind {
+        .Subscribe(id) => s.pending.insert(id, WsPending { stream: id, deadline })
+        .Cancel(id, stream) => s.pending.insert(id, WsPending { stream, deadline })
+        .Ping => { s.pong_deadline = .Some(deadline) }
+        _ => {}
+    }
+}
+
+priv fn ws_can_write(s: WebSocketSession) fails { SessionError } {
+    if !(s.socket.state is .Open) { fail .NotOpen }
+    if !(s.writing.kind is .Idle) { fail .Busy }
+}
+
+// Keep enough ID space for cancellations awaiting the server token.
+// Assign each actual ID in wire order so deadlines stay ordered.
+priv fn ws_available_id(s: WebSocketSession) -> u64 fails { SessionError } {
+    let .Some(id) = s.next_id else { fail .IdExhausted }
+    if s.reserved_ids > std.u64.MAX - id { fail .IdExhausted }
+    id
+}
+
+priv fn ws_send_request(mut s: WebSocketSession, req: RpcRequest, cancel: Option<u64>)
+    -> u64 needs { std.sys.Random } fails { SessionError } {
+    let id = ws_available_id(s)?
+    if rpc_size(req, id) > s.limits.socket.message_bytes { fail .Wire(.Limit) }
+    let text = ws_rpc(try req.encode(id))?
+    let mask = ws_wire(try WebSocketMask.fresh())?
+    let frame = ws_wire(try s.socket.text(text, move mask))?
+    let kind: WsWriteKind = match cancel {
+        .Some(stream) => .Cancel(id, stream)
+        .None => .Subscribe(id)
+    }
+    ws_stage(mut s, kind, move frame)?
+    s.next_id = if id == std.u64.MAX { .None } else { .Some(id + 1) }
+    id
+}
+
+/// Stage a subscription frame. Busy and SubscriptionLimit leave the request
+/// retryable. At most one command per session waits on the writer.
+pub fn WebSocketSession.subscribe(mut s: WebSocketSession, request: SubscriptionRequest, now_ms: u64)
+    -> SubscriptionHandle needs { std.sys.Random } fails { SessionError } {
+    ws_advance(mut s, now_ms)?
+    ws_can_write(s)?
+    if s.len() >= s.limits.subscriptions { fail .SubscriptionLimit }
+    let id = ws_send_request(mut s, request.request, .None)?
+    s.streams.insert(id, WsStream { kind: request.kind, status_hash: request.status_hash })
+    SubscriptionHandle { nonce: s.nonce, id }
+}
+
+priv fn ws_cancel_active(mut s: WebSocketSession, stream: u64) needs { std.sys.Random } fails { SessionError } {
+    let .Some(entry) = s.streams.get_view(stream) else { fail .UnknownHandle }
+    let req = ws_rpc(try rpc_unsubscribe(entry.token))?
+    let _ = ws_send_request(mut s, req, .Some(stream))?
+    let _ = s.streams.modify(stream) { mut item => item.state = .Cancelling }
+}
+
+/// Retract an unwritten subscription immediately. Once bytes are on the
+/// wire, a pending cancellation waits for the token and sends unsubscribe
+/// automatically. Repeated cancellation never emits a second request.
+pub fn WebSocketSession.cancel(mut s: WebSocketSession, handle: SubscriptionHandle, now_ms: u64)
+    -> Cancellation needs { std.sys.Random } fails { SessionError } {
+    ws_advance(mut s, now_ms)?
+    if !(s.socket.state is .Open) { fail .NotOpen }
+    let .Some(state) = s.status(handle) else { fail .UnknownHandle }
+    match state {
+        .Cancelling => {}
+        .Pending => {
+            if s.writing.kind is .Subscribe(id) && id == handle.id && s.writing.offset == 0 {
+                ws_pop_write(mut s)
+                let _ = s.streams.remove(handle.id)
+                return .Complete
+            }
+            let _ = ws_available_id(s)?
+            s.reserved_ids += 1
+            let _ = s.streams.modify(handle.id) { mut item => item.state = .Cancelling }
+        }
+        .Active => {
+            ws_can_write(s)?
+            ws_cancel_active(mut s, handle.id)?
+        }
+    }
+    .Waiting
+}
+
+priv fn ws_send_ping(mut s: WebSocketSession) needs { std.sys.Random } fails { SessionError } {
+    ws_can_write(s)?
+    if s.pong_deadline.is_some() { fail .Busy }
+    if s.ping_serial == std.u64.MAX { fail .IdExhausted }
+    let payload = std.bytes.Bytes.with_capacity(8)
+    payload.push_u64_be(s.ping_serial + 1)
+    let mask = ws_wire(try WebSocketMask.fresh())?
+    let frame = ws_wire(try s.socket.ping(payload, move mask))?
+    ws_stage(mut s, .Ping, move frame)?
+    s.ping_serial += 1
+}
+
+/// Send a heartbeat with a distinct eight-byte payload. Only an exact Pong
+/// echo satisfies the deadline. At most one client Ping can be outstanding.
+pub fn WebSocketSession.ping(mut s: WebSocketSession, now_ms: u64)
+    needs { std.sys.Random } fails { SessionError } {
+    ws_advance(mut s, now_ms)?
+    ws_send_ping(mut s)?
+}
+
+/// Check deadlines without input and queue a heartbeat when due. Call this
+/// at deadline() even while the peer is silent or a write is stalled.
+pub fn WebSocketSession.tick(mut s: WebSocketSession, now_ms: u64)
+    needs { std.sys.Random } fails { SessionError } {
+    ws_advance(mut s, now_ms)?
+    if ws_heartbeat_ready(s) && s.now >= s.next_ping { ws_send_ping(mut s)? }
+}
+
+/// Close all subscriptions together. Drain output() and receive the peer's
+/// Close before ending the transport.
+pub fn WebSocketSession.close(mut s: WebSocketSession, info: WebSocketClose, now_ms: u64)
+    needs { std.sys.Random } fails { SessionError } {
+    ws_advance(mut s, now_ms)?
+    ws_can_write(s)?
+    let mask = ws_wire(try WebSocketMask.fresh())?
+    let frame = ws_wire(try s.socket.close(info, move mask))?
+    ws_stage(mut s, .Close, move frame)?
+    s.state_deadline = s.now.saturating_add(s.limits.timeout_ms)
+    ws_end_streams(mut s)
+}

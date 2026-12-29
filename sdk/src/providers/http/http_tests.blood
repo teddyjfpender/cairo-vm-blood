@@ -1,0 +1,160 @@
+namespace starknet
+
+priv fn rpc_http_post(provider: HttpProvider, body: str) -> std.bytes.Bytes fails { RpcError } {
+    rpc_http_validate(provider)?
+    let bytes = std.bytes.Bytes.new()
+    rpc_http_begin(mut bytes, provider, body.len(), false)
+    bytes.push_str(body)
+    bytes
+}
+
+priv fn rpc_http_fixture(text: str, limit: u64) -> str fails { RpcError } {
+    let bytes = std.bytes.Bytes.new()
+    let decoder = RpcHttpDecoder {}
+    bytes.push_str(text)
+    if !rpc_http_ready(mut decoder, mut bytes, true, limit)? { fail .HttpProtocol }
+    bytes.to_str_range(decoder.body, bytes.len()) catch { std.Malformed { .. } => fail .HttpProtocol }
+}
+
+test "RPC HTTP content length and path use wire bytes" {
+    let host = HttpProvider.local(5050)
+    host.path = "/rpc/v0_10?local=1"
+    let wire = rpc_http_post(host, "é")?.to_str()?
+    assert wire == "POST /rpc/v0_10?local=1 HTTP/1.1\r\nHost: 127.0.0.1:5050\r\nAccept: application/json\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: 2\r\n\r\né"
+    host.path = "/rpc\r\nUnexpected: header"
+    assert (try rpc_http_post(host, "{}")) is .Err(.InvalidArgument("path"))
+    host.path = "relative"
+    assert (try rpc_http_post(host, "{}")).is_err()
+    host.path = "/rpc"
+    host.timeout_ms = 0
+    assert (try rpc_http_post(host, "{}")).is_err()
+}
+
+test "RPC HTTP one-byte fragmentation works with length and chunked bodies" {
+    let wires: Vec<str> = [
+        "HTTP/1.1 200 OK\r\ncontent-length: 5\r\n\r\nhello",
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: Chunked\r\n\r\n2\r\nhe\r\n3\r\nllo\r\n0\r\n\r\n"
+    ]
+    for wire in wires {
+        let bytes = std.bytes.Bytes.new()
+        let decoder = RpcHttpDecoder {}
+        for i in 0..wire.len() {
+            bytes.push_byte(wire.byte(i))
+            let ready = rpc_http_ready(mut decoder, mut bytes, false, 5)?
+            assert ready == (i == wire.len() - 1)
+        }
+        assert bytes.to_str_range(decoder.body, bytes.len())? == "hello"
+    }
+    assert rpc_http_fixture("HTTP/1.0 200 OK\r\n\r\nclose", 5)? == "close"
+}
+
+test "RPC HTTP rejects conflicting framing, overflow, malformed sizes and truncated bodies" {
+    let bad: Vec<str> = [
+        "missing status",
+        "HTTP/1.1 200 OK\r\nbroken\r\n\r\ntext",
+        "HTTP/1.1 200 OK\r\nContent-Length : 1\r\n\r\nx",
+        "HTTP/1.1 200 OK\r\nContent-Length: +1\r\n\r\nx",
+        "HTTP/1.1 200 OK\r\nContent-Length: 1\r\nContent-Length: 1\r\n\r\nx",
+        "HTTP/1.1 200 OK\r\nContent-Length: 1\r\nTransfer-Encoding: chunked\r\n\r\nx",
+        "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\n\r\nx",
+        "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nx",
+        "HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\nxx",
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nq\r\nx\r\n0\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nx\r\n0\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n1\r\nx\r\n",
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\nextra"
+    ]
+    for wire in bad { assert (try rpc_http_fixture(wire, 512)) is .Err(.HttpProtocol) }
+    assert (try rpc_http_fixture("HTTP/1.1 429 Too Many Requests\r\n\r\n", 2)) is .Err(.HttpStatus(429))
+    assert (try rpc_http_fixture("HTTP/1.1 200 OK\r\nContent-Length: 33\r\n\r\n", 32)) is .Err(.Limit)
+    assert (try rpc_http_fixture("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nFFFFFFFFFFFFFFFF\r\n", 32)) is .Err(.Limit)
+    assert (try rpc_http_fixture("HTTP/1.1 200 OK\r\n\r\nhi", 1)) is .Err(.Limit)
+}
+
+test "RPC HTTP simulates socket short writes and reads with a bounded wait" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv } {
+        std.sim.Env.seed(17)
+        let (client, server) = std.sim.SimNet.pair()?
+        defer std.sys.Net.close_quiet(move server)
+        let connection = rpc_http_attach(HttpProvider.local(5050), move client, false)?
+        defer HttpConnection.close(move connection)
+        let req = Rpc.block_number()
+        let wire = rpc_http_post(HttpProvider.local(5050), req.encode(1)?)?
+        let body = r#"{"jsonrpc":"2.0","id":1,"result":12345}"#
+        let reply = "HTTP/1.1 200 OK\r\nContent-Length: ${body.len()}\r\n\r\n$body"
+        std.sys.Net.send(server, reply)?
+        std.sim.Env.set_net_faults(std.sim.NetFaults { short_io: true })
+        assert connection.send(req)?.as_u64()? == 12345
+        let sent = std.bytes.Bytes.new()
+        while sent.len() < wire.len() {
+            assert std.sys.Net.recv_upto(server, mut sent, 1024)? > 0
+        }
+        assert sent.to_str()? == wire.to_str()?
+    }
+}
+
+test "RPC HTTP timeout closes the socket and poll queue in simulated time" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv } {
+        std.sim.Env.seed(13)
+        let listen = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 1 })?
+        defer std.sys.Net.close_quiet(move listen)
+        let provider = HttpProvider.local(std.sys.Net.local_port(listen)?)
+        provider.timeout_ms = 5
+        assert (try provider.send(Rpc.block_number())) is .Err(.Timeout)
+        assert std.sim.NetCtrl.live_pollers().is_empty()
+        let server = std.sys.Net.accept(listen)?
+        std.sys.Net.close_quiet(move server)
+        assert std.sim.NetCtrl.open_socket_count() == 1
+    }
+}
+
+priv fn rpc_sim_reply(fd: std.os.Fd, body: str, close: bool) needs { std.sys.Net } fails { std.sys.IoError } {
+    let directive = if close { "close" } else { "keep-alive" }
+    std.sys.Net.send(fd, "HTTP/1.1 200 OK\r\nConnection: $directive\r\nContent-Length: ${body.len()}\r\n\r\n$body")?
+}
+
+test "RPC HTTP reuses a socket across remote faults and batches, then honors Connection close" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv } {
+        std.sim.Env.seed(23)
+        let listen = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 1 })?
+        defer std.sys.Net.close_quiet(move listen)
+        let provider = HttpProvider.local(std.sys.Net.local_port(listen)?)
+        let connection = provider.connect()?
+        defer HttpConnection.close(move connection)
+        let server = std.sys.Net.accept(listen)?
+        defer std.sys.Net.close_quiet(move server)
+        rpc_sim_reply(server, r#"{"id":1,"jsonrpc":"2.0","error":{"code":24,"message":"missing"}}"#, false)?
+        assert (try connection.send(Rpc.block_number())) is .Err(.Remote(e)) && e.code == 24
+        assert connection.reusable()
+        let batch = RpcBatch.new(22)
+        let _ = batch.push(Rpc.chain_id())?
+        rpc_sim_reply(server, r#"[{"id":22,"jsonrpc":"2.0","result":"0x7"}]"#, false)?
+        let responses = connection.send_batch(batch)?
+        assert responses[0] is .Ok(value) && value.as_felt()? == felt(7)
+        assert connection.reusable()
+        rpc_sim_reply(server, r#"{"id":2,"jsonrpc":"2.0","result":5}"#, true)?
+        assert connection.send(Rpc.block_number())?.as_u64()? == 5
+        assert !connection.reusable()
+        assert (try connection.send(Rpc.block_number())) is .Err(.ConnectionClosed)
+        let bytes = std.bytes.Bytes.new()
+        let _ = std.sys.Net.recv_upto(server, mut bytes, 4096)?
+        assert bytes.to_str()?.contains("Connection: keep-alive")
+    }
+}
+
+test "RPC HTTP does not replay an interrupted or mismatched write" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv } {
+        std.sim.Env.seed(29)
+        let (client, server) = std.sim.SimNet.pair()?
+        defer std.sys.Net.close_quiet(move server)
+        let connection = rpc_http_attach(HttpProvider.local(5050), move client, true)?
+        defer HttpConnection.close(move connection)
+        rpc_sim_reply(server, r#"{"id":2,"jsonrpc":"2.0","result":5}"#, false)?
+        assert (try connection.send(Rpc.block_number())) is .Err(.UnexpectedId(2))
+        assert !connection.reusable()
+        assert (try connection.send(Rpc.chain_id())) is .Err(.ConnectionClosed)
+        let bytes = std.bytes.Bytes.new()
+        let _ = std.sys.Net.recv_upto(server, mut bytes, 4096)?
+        assert !bytes.to_str()?.contains("starknet_chainId")
+    }
+}

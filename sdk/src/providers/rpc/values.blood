@@ -1,0 +1,279 @@
+namespace starknet
+
+@derive(Copy, Eq, Show)
+pub struct BlockHashAndNumber {
+    pub block_hash: Felt
+    pub block_number: u64
+}
+
+@derive(Eq, Show)
+pub struct SyncStatus {
+    pub starting: BlockHashAndNumber
+    pub current: BlockHashAndNumber
+    pub highest: BlockHashAndNumber
+}
+
+@derive(Copy, Eq, Show)
+pub struct StorageResult {
+    pub value: Felt
+    pub last_update_block: Option<u64>
+}
+
+@derive(Eq, Show)
+pub struct Submission {
+    pub transaction_hash: Felt
+    pub class_hash: Option<Felt>
+    pub contract_address: Option<Felt>
+}
+
+@derive(Copy, Eq, Show)
+pub enum PriceUnit { Wei, Fri }
+
+@derive(Eq, Show)
+pub struct FeeEstimate {
+    pub l1_gas_consumed: u64
+    pub l1_gas_price: U128
+    pub l2_gas_consumed: u64
+    pub l2_gas_price: U128
+    pub l1_data_gas_consumed: u64
+    pub l1_data_gas_price: U128
+    pub overall_fee: U128
+    pub unit: PriceUnit
+}
+
+priv fn rpc_get(c: std.json.Cursor, key: str) -> std.json.Cursor fails { RpcError } {
+    c.field(key) catch { std.json.Bad { .. } => fail .InvalidResult }
+}
+
+priv fn rpc_opt(c: std.json.Cursor, key: str) -> Option<std.json.Cursor> fails { RpcError } {
+    c.opt_field(key) catch { std.json.Bad { .. } => fail .InvalidResult }
+}
+
+priv fn rpc_kind(c: std.json.Cursor) -> std.json.Kind fails { RpcError } {
+    c.kind() catch { std.json.Bad { .. } => fail .InvalidResult }
+}
+
+priv fn rpc_as_str(c: std.json.Cursor) -> str fails { RpcError } {
+    c.as_str() catch { std.json.Bad { .. } => fail .InvalidResult }
+}
+
+priv fn rpc_opt_str(c: std.json.Cursor, key: str) -> Option<str> fails { RpcError } {
+    if rpc_opt(c, key)? is .Some(value) { return .Some(rpc_as_str(value)?) }
+    .None
+}
+
+priv fn rpc_as_u64(c: std.json.Cursor) -> u64 fails { RpcError } {
+    c.as_u64() catch { std.json.Bad { .. } => fail .InvalidResult }
+}
+
+priv fn rpc_opt_u64(c: std.json.Cursor, key: str) -> Option<u64> fails { RpcError } {
+    if rpc_opt(c, key)? is .Some(value) { return .Some(rpc_as_u64(value)?) }
+    .None
+}
+
+priv fn rpc_as_felt(c: std.json.Cursor) -> Felt fails { RpcError } {
+    let bytes = c.as_str_raw() catch { std.json.Bad { .. } => fail .InvalidResult }
+    // A felt has at most 66 ASCII bytes. JSON permits each one as \uXXXX.
+    if bytes.len() > 396 { fail .InvalidResult }
+    if (try parse_felt_bytes(bytes)) is .Ok(value) { return value }
+    let decoded = rpc_as_str(c)?
+    let value: Option<Felt> = try { parse_felt(decoded)? }
+    let .Some(word) = value else { fail .InvalidResult }
+    word
+}
+
+priv fn rpc_opt_felt(c: std.json.Cursor, key: str) -> Option<Felt> fails { RpcError } {
+    if rpc_opt(c, key)? is .Some(value) { return .Some(rpc_as_felt(value)?) }
+    .None
+}
+
+priv fn rpc_element(mut c: std.json.Cursor) -> Option<std.json.Cursor> fails { RpcError } {
+    c.next_elem() catch { std.json.Bad { .. } => fail .InvalidResult }
+}
+
+priv fn rpc_felts(c: std.json.Cursor, mut remaining: u64) -> Vec<Felt> fails { RpcError } {
+    let values: Vec<Felt> = []
+    rpc_append_felts(c, mut remaining, mut values)?
+    values
+}
+
+priv fn rpc_append_felts(c: std.json.Cursor, mut remaining: u64, mut values: Vec<Felt>) fails { RpcError } {
+    let initial = values.len()
+    errdefer values.truncate(initial)
+    let items = c
+    while rpc_element(mut items)? is .Some(item) {
+        if remaining == 0 { fail .Limit }
+        remaining -= 1
+        values.push(rpc_as_felt(item)?)
+    }
+}
+
+/// Append a successful contract reply directly to a caller-owned vector.
+/// A malformed field restores the original length.
+pub fn RpcDecoder.append_felts(mut decoder: RpcDecoder, id: u64, bytes: [u8], mut out: Vec<Felt>)
+    fails { RpcError } {
+    let payload = decoder.result_bytes(id, bytes)?
+    let remaining = RPC_MAX_ITEMS
+    rpc_append_felts(std.json.Cursor.new(payload), mut remaining, mut out)?
+}
+
+/// A numeric RPC result, such as block height or transaction count.
+pub fn RpcResult.as_u64(r: RpcResult) -> u64 fails { RpcError } { rpc_as_u64(r.cursor())? }
+
+pub fn RpcResult.as_str(r: RpcResult) -> str fails { RpcError } { rpc_as_str(r.cursor())? }
+
+pub fn RpcResult.as_felt(r: RpcResult) -> Felt fails { RpcError } { rpc_as_felt(r.cursor())? }
+
+/// Decode contract return data directly from hexadecimal string slices.
+pub fn RpcResult.as_felts(r: RpcResult) -> Vec<Felt> fails { RpcError } {
+    let remaining = RPC_MAX_ITEMS
+    rpc_felts(r.cursor(), mut remaining)?
+}
+
+pub fn RpcResult.block_hash_and_number(r: RpcResult) -> BlockHashAndNumber fails { RpcError } {
+    let c = r.cursor()
+    BlockHashAndNumber {
+        block_hash: rpc_as_felt(rpc_get(c, "block_hash")?)?
+        block_number: rpc_as_u64(rpc_get(c, "block_number")?)?
+    }
+}
+
+/// Returns None for a node reporting false.
+pub fn RpcResult.sync_status(r: RpcResult) -> Option<SyncStatus> fails { RpcError } {
+    let c = r.cursor()
+    if rpc_kind(c)? is .Bool {
+        if c.as_bool() ?? true { fail .InvalidResult }
+        return .None
+    }
+    .Some(SyncStatus {
+        starting: BlockHashAndNumber {
+            block_hash: rpc_as_felt(rpc_get(c, "starting_block_hash")?)?
+            block_number: rpc_as_u64(rpc_get(c, "starting_block_num")?)?
+        }
+        current: BlockHashAndNumber {
+            block_hash: rpc_as_felt(rpc_get(c, "current_block_hash")?)?
+            block_number: rpc_as_u64(rpc_get(c, "current_block_num")?)?
+        }
+        highest: BlockHashAndNumber {
+            block_hash: rpc_as_felt(rpc_get(c, "highest_block_hash")?)?
+            block_number: rpc_as_u64(rpc_get(c, "highest_block_num")?)?
+        }
+    })
+}
+
+pub fn RpcResult.storage(r: RpcResult) -> StorageResult fails { RpcError } {
+    let c = r.cursor()
+    if rpc_kind(c)? is .Str {
+        return StorageResult { value: rpc_as_felt(c)?, last_update_block: .None }
+    }
+    StorageResult {
+        value: rpc_as_felt(rpc_get(c, "value")?)?
+        last_update_block: .Some(rpc_as_u64(rpc_get(c, "last_update_block")?)?)
+    }
+}
+
+pub fn RpcResult.submission(r: RpcResult) -> Submission fails { RpcError } {
+    let c = r.cursor()
+    let class_hash = rpc_opt_felt(c, "class_hash")?
+    let address = rpc_opt_felt(c, "contract_address")?
+    if class_hash.is_some() && address.is_some() { fail .InvalidResult }
+    if address is .Some(a) && !valid_address(a) { fail .InvalidResult }
+    Submission {
+        transaction_hash: rpc_as_felt(rpc_get(c, "transaction_hash")?)?
+        class_hash
+        contract_address: address
+    }
+}
+
+priv fn rpc_price_unit(c: std.json.Cursor) -> PriceUnit fails { RpcError } {
+    let unit = rpc_as_str(rpc_get(c, "unit")?)?
+    if unit == "FRI" { return .Fri }
+    if unit == "WEI" { return .Wei }
+    fail .InvalidResult
+}
+
+priv fn rpc_gas(c: std.json.Cursor, name: str) -> u64 fails { RpcError } {
+    let value = rpc_as_felt(rpc_get(c, name)?)?
+    value.to_u64() catch { CodecError.OutOfRange => fail .InvalidResult, _ => fail .InvalidResult }
+}
+
+priv fn rpc_price(c: std.json.Cursor, name: str) -> U128 fails { RpcError } {
+    let value = rpc_as_felt(rpc_get(c, name)?)?
+    value.to_u128() catch { CodecError.OutOfRange => fail .InvalidResult, _ => fail .InvalidResult }
+}
+
+priv fn rpc_fee(c: std.json.Cursor) -> FeeEstimate fails { RpcError } {
+    FeeEstimate {
+        l1_gas_consumed: rpc_gas(c, "l1_gas_consumed")?
+        l1_gas_price: rpc_price(c, "l1_gas_price")?
+        l2_gas_consumed: rpc_gas(c, "l2_gas_consumed")?
+        l2_gas_price: rpc_price(c, "l2_gas_price")?
+        l1_data_gas_consumed: rpc_gas(c, "l1_data_gas_consumed")?
+        l1_data_gas_price: rpc_price(c, "l1_data_gas_price")?
+        overall_fee: rpc_price(c, "overall_fee")?
+        unit: rpc_price_unit(c)?
+    }
+}
+
+pub fn RpcResult.message_fee(r: RpcResult) -> FeeEstimate fails { RpcError } {
+    let value = rpc_fee(r.cursor())?
+    if value.unit != .Wei { fail .InvalidResult }
+    value
+}
+
+priv fn rpc_fees(c: std.json.Cursor, simulation: bool) -> Vec<FeeEstimate> fails { RpcError } {
+    let estimates: Vec<FeeEstimate> = []
+    let items = c
+    while rpc_element(mut items)? is .Some(item) {
+        if estimates.len() >= RPC_MAX_ITEMS { fail .Limit }
+        let fee = rpc_fee(if simulation { rpc_get(item, "fee_estimation")? } else { item })?
+        if fee.unit != .Fri { fail .InvalidResult }
+        estimates.push(fee)
+    }
+    estimates
+}
+
+pub fn RpcResult.fees(r: RpcResult) -> Vec<FeeEstimate> fails { RpcError } {
+    rpc_fees(r.cursor(), false)?
+}
+
+/// Return an array cursor over either the simple or initial-reads response.
+priv fn rpc_list(c: std.json.Cursor, name: str) -> std.json.Cursor fails { RpcError } {
+    if rpc_kind(c)? is .Array { return c }
+    let items = rpc_get(c, name)?
+    if !(rpc_kind(items)? is .Array) { fail .InvalidResult }
+    items
+}
+
+pub fn RpcResult.simulations(r: RpcResult) -> std.json.Cursor fails { RpcError } {
+    rpc_list(r.cursor(), "simulated_transactions")?
+}
+
+pub fn RpcResult.simulation_fees(r: RpcResult) -> Vec<FeeEstimate> fails { RpcError } {
+    rpc_fees(r.simulations()?, true)?
+}
+
+pub fn RpcResult.traces(r: RpcResult) -> std.json.Cursor fails { RpcError } {
+    rpc_list(r.cursor(), "traces")?
+}
+
+pub fn RpcResult.initial_reads(r: RpcResult) -> Option<std.json.Cursor> fails { RpcError } {
+    let c = r.cursor()
+    if rpc_kind(c)? is .Array { return .None }
+    rpc_opt(c, "initial_reads")?
+}
+
+pub fn RpcResult.transactions(r: RpcResult) -> std.json.Cursor fails { RpcError } {
+    let items = rpc_get(r.cursor(), "transactions")?
+    if !(rpc_kind(items)? is .Array) { fail .InvalidResult }
+    items
+}
+
+pub fn RpcResult.transaction_hashes(r: RpcResult) -> Vec<Felt> fails { RpcError } {
+    let remaining = RPC_MAX_ITEMS
+    rpc_felts(r.transactions()?, mut remaining)?
+}
+
+pub fn RpcResult.starknet_version(r: RpcResult) -> str fails { RpcError } {
+    rpc_as_str(rpc_get(r.cursor(), "starknet_version")?)?
+}

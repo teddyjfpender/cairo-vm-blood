@@ -1,0 +1,79 @@
+namespace starknet
+
+priv const STARK_GX: Felt = Felt { a: 0x3d723d8bc943cfca, b: 0xdeacfd9b0d1819e0, c: 0x7beced415a40f0c7, d: 0x01ef15c18599971b }
+priv const STARK_GY: Felt = Felt { a: 0x2873000c36e8dc1f, b: 0xde53ecd11abe43a3, c: 0xb7be4801df46ec62, d: 0x005668060aa49730 }
+
+@derive(Copy, Eq, Show)
+pub enum SignatureError { InvalidPublicKey, InvalidPrivateKey, InvalidMessage, InvalidR, InvalidS }
+
+@derive(Copy, Eq, Show)
+pub struct StarkSignature { pub r: Felt, pub s: Felt }
+
+pub fn StarkSignature.words(sig: StarkSignature) -> Vec<Felt> { [sig.r, sig.s] }
+
+// Only public inputs use this path. The SDK accepts the x-coordinate
+// of a public key, so both possible points must be checked.
+priv fn public_multiple(point: StarkPoint, scalar: Felt) -> StarkPoint {
+    let p = stark_infinity()
+    let i = stark_bits(scalar)
+    while i > 0 {
+        i -= 1
+        if !iszero(p.z) { p = stark_double(p, stark_square(p.z)) }
+        if stark_bit(scalar, i) != 0 { p = pedersen_add(p, point) }
+    }
+    p
+}
+
+priv fn affine_point(p: StarkPoint) -> StarkPoint requires !iszero(p.z) {
+    let iz = divf(felt(1), p.z)
+    let iz2 = stark_square(iz)
+    StarkPoint { x: mulf(p.x, iz2), y: mulf(p.y, mulf(iz2, iz)) }
+}
+
+priv fn matches_x(p: StarkPoint, x: Felt) -> bool {
+    !iszero(p.z) && eqf(p.x, mulf(x, stark_square(p.z)))
+}
+
+priv fn stark_element(x: Felt) -> bool { x.d < 0x0800000000000000 }
+
+/// Decompress and validate a public x-coordinate once per signer.
+pub struct StarkVerifyingKey { priv point: StarkPoint }
+
+pub fn StarkVerifyingKey.from_x(x: Felt) -> StarkVerifyingKey fails { SignatureError } {
+    if !canonical(x) { fail .InvalidPublicKey }
+    let .Some(y) = stark_sqrt(stark_rhs(x)) else { fail .InvalidPublicKey }
+    StarkVerifyingKey { point: StarkPoint { x, y } }
+}
+
+pub fn StarkVerifyingKey.public_key(key: StarkVerifyingKey) -> Felt { key.point.x }
+
+priv fn validate_signature(message: Felt, sig: StarkSignature) fails { SignatureError } {
+    if !stark_element(message) { fail .InvalidMessage }
+    if iszero(sig.r) || !stark_element(sig.r) { fail .InvalidR }
+    if iszero(sig.s) || !stark_element(sig.s) { fail .InvalidS }
+}
+
+/// Verify a standard Stark ECDSA signature on a prehashed message.
+/// Malformed inputs fail. A well-formed mismatch returns false.
+pub fn stark_verify(public_key: Felt, message: Felt, sig: StarkSignature) -> bool fails { SignatureError } {
+    validate_signature(message, sig)?
+    let key = StarkVerifyingKey.from_x(public_key)?
+    verify_equation(key.point, message, sig)?
+}
+
+pub fn StarkVerifyingKey.verify(key: StarkVerifyingKey, message: Felt, sig: StarkSignature) -> bool fails { SignatureError } {
+    validate_signature(message, sig)?
+    verify_equation(key.point, message, sig)?
+}
+
+priv fn verify_equation(q: StarkPoint, message: Felt, sig: StarkSignature) -> bool fails { SignatureError } {
+    let w = order_inverse(sig.s)
+    if iszero(w) || !stark_element(w) { fail .InvalidS }
+    let g = StarkPoint { x: STARK_GX, y: STARK_GY }
+    let u = public_multiple(g, order_mul(message, w))
+    let v = public_multiple(q, order_mul(sig.r, w))
+    if iszero(v.z) { return false }
+    let a = affine_point(v)
+    if matches_x(pedersen_add(u, a), sig.r) { return true }
+    matches_x(pedersen_add(u, StarkPoint { x: a.x, y: negf(a.y) }), sig.r)
+}

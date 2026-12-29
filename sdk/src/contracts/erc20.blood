@@ -1,0 +1,38 @@
+namespace starknet
+
+/// An ERC-20 contract using the Cairo snake_case ABI. Amounts are always
+/// raw token units. Transfer and approval return calls for an account.
+@derive(Copy, Eq, Show)
+pub struct Erc20 { pub address: Felt }
+
+priv fn token_amount(words: [Felt]) -> U256 fails { CodecError } {
+    let input = CairoReader.new(words)
+    let value = input.read_u256()?
+    input.finish()?
+    value
+}
+
+pub fn Erc20.balance_of(token: Erc20, state: Starknet, owner: Felt) -> U256
+    needs { AccountProvider } fails { AccountError, RpcError, CodecError } {
+    if !valid_address(owner) { fail AccountError.InvalidAddress }
+    token_amount(state.call(Call.new(token.address, "balance_of", [owner])?)?)?
+}
+
+pub fn Erc20.allowance(token: Erc20, state: Starknet, owner: Felt, spender: Felt) -> U256
+    needs { AccountProvider } fails { AccountError, RpcError, CodecError } {
+    if !valid_address(owner) || !valid_address(spender) { fail AccountError.InvalidAddress }
+    token_amount(state.call(Call.new(token.address, "allowance", [owner, spender])?)?)?
+}
+
+priv fn token_call(token: Erc20, name: str, recipient: Felt, amount: U256) -> Call fails { AccountError } {
+    if !valid_address(recipient) { fail .InvalidAddress }
+    Call.new(token.address, name, [recipient, amount.low.to_felt(), amount.high.to_felt()])?
+}
+
+pub fn Erc20.transfer(token: Erc20, recipient: Felt, amount: U256) -> Call fails { AccountError } {
+    token_call(token, "transfer", recipient, amount)?
+}
+
+pub fn Erc20.approve(token: Erc20, spender: Felt, amount: U256) -> Call fails { AccountError } {
+    token_call(token, "approve", spender, amount)?
+}

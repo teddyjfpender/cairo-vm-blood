@@ -1,0 +1,110 @@
+// A common borrowed representation lets block production encode directly
+// from an SDK mempool row or an owned candidate, without cloning the lists.
+namespace proposal
+
+priv struct Fees {
+    signature: [starknet.Felt]
+    nonce: starknet.Felt
+    l1: starknet.ResourceBounds
+    l2: starknet.ResourceBounds
+    data: Option<starknet.ResourceBounds>
+    tip: u64
+    paymaster: [starknet.Felt]
+    nonce_da: starknet.DataAvailabilityMode
+    fee_da: starknet.DataAvailabilityMode
+}
+
+priv struct Sierra {
+    program: [starknet.Felt]
+    version: [u8]
+    constructor: [starknet.SierraEntryPoint]
+    external: [starknet.SierraEntryPoint]
+    handler: [starknet.SierraEntryPoint]
+    abi: [u8]
+}
+
+priv enum Parts {
+    Invoke(Fees, starknet.Felt, [starknet.Felt], [starknet.Felt], Option<[starknet.Felt]>)
+    Declare(Fees, starknet.Felt, starknet.Felt, starknet.Felt, [starknet.Felt], Sierra)
+    Deploy(Fees, starknet.Felt, [starknet.Felt], starknet.Felt)
+    Handler(starknet.Felt, u64, starknet.Felt, starknet.Felt, [starknet.Felt], starknet.U128)
+}
+
+@inline(always)
+priv fn fees(signature: [starknet.Felt], paymaster: [starknet.Felt], nonce: starknet.Felt,
+             bounds: ResourceBounds, tip: u64, nonce_da: starknet.DataAvailabilityMode,
+             fee_da: starknet.DataAvailabilityMode) -> Fees from { signature, paymaster } {
+    Fees {
+        signature, nonce, l1: bounds.l1_gas, l2: bounds.l2_gas, data: bounds.l1_data_gas,
+        tip, paymaster, nonce_da, fee_da
+    }
+}
+
+@inline(always)
+priv fn stored_fees(signature: [starknet.Felt], paymaster: [starknet.Felt], tx: starknet.TxV3)
+    -> Fees from { signature, paymaster } {
+    fees(signature, paymaster, tx.nonce, ResourceBounds.current(tx.resource_bounds), tx.tip,
+         tx.nonce_data_availability_mode, tx.fee_data_availability_mode)
+}
+
+@inline(always)
+priv fn parts(tx: Transaction) -> Parts {
+    match tx {
+        .Invoke(t) => {
+            let terms = fees(t.signature, t.paymaster_data, t.nonce, t.resource_bounds, t.tip,
+                             t.nonce_data_availability_mode, t.fee_data_availability_mode)
+            let facts: Option<[starknet.Felt]> = if t.proof_facts is .Some(v) { .Some(v) } else { .None }
+            .Invoke(move terms, t.sender_address, t.calldata, t.account_deployment_data, facts)
+        }
+        .Declare(t) => {
+            let terms = fees(t.signature, t.paymaster_data, t.nonce, t.resource_bounds, t.tip,
+                             t.nonce_data_availability_mode, t.fee_data_availability_mode)
+            let c = t.class
+            let sierra = Sierra {
+                program: c.sierra_program, version: c.contract_class_version, constructor: c.constructor,
+                external: c.external, handler: c.l1_handler, abi: c.abi
+            }
+            .Declare(move terms, t.sender_address, t.compiled_class_hash, t.class_hash,
+                     t.account_deployment_data, move sierra)
+        }
+        .DeployAccount(t) => {
+            let terms = fees(t.signature, t.paymaster_data, t.nonce, t.resource_bounds, t.tip,
+                             t.nonce_data_availability_mode, t.fee_data_availability_mode)
+            .Deploy(move terms, t.contract_address_salt, t.constructor_calldata, t.class_hash)
+        }
+        .L1Handler(t) => .Handler(t.version, t.nonce, t.contract_address,
+            t.entry_point_selector, t.calldata, t.paid_fee_on_l1)
+    }
+}
+
+@inline(always)
+priv fn stored_parts(row: starknet.StoredTransaction, class: Option<view starknet.FlattenedSierraClass>)
+    -> Parts fails { Error } {
+    if class.is_some() && !(row.payload is .Declare(_)) { fail .UnexpectedClass }
+    match row.payload {
+        .Invoke(t) => {
+            if !t.proof.is_empty() { fail .Unsupported }
+            if t.sender_address != row.contract_address { fail .WrongSender }
+            let facts: Option<[starknet.Felt]> = if t.proof_facts.is_empty() { .None } else { .Some(t.proof_facts) }
+            .Invoke(stored_fees(row.signature, t.tx.paymaster_data, t.tx), t.sender_address,
+                    t.calldata, t.account_deployment_data, facts)
+        }
+        .Declare(t) => {
+            if t.sender_address != row.contract_address { fail .WrongSender }
+            let .Some(c) = class else { fail .MissingClass }
+            let sierra = Sierra {
+                program: c.sierra_program, version: b"0.1.0", constructor: c.entry_points_by_type.constructor,
+                external: c.entry_points_by_type.external, handler: c.entry_points_by_type.l1_handler, abi: c.abi
+            }
+            .Declare(stored_fees(row.signature, t.tx.paymaster_data, t.tx), t.sender_address,
+                     t.compiled_class_hash, t.class_hash, t.account_deployment_data, move sierra)
+        }
+        .DeployAccount(t) => .Deploy(stored_fees(row.signature, t.tx.paymaster_data, t.tx),
+            t.contract_address_salt, t.constructor_calldata, t.class_hash)
+        .L1Handler(t) => {
+            if !row.signature.is_empty() { fail .Unsupported }
+            if t.contract_address != row.contract_address { fail .WrongSender }
+            .Handler(t.version, t.nonce, t.contract_address, t.entry_point_selector, t.calldata, t.paid_fee_on_l1)
+        }
+    }
+}

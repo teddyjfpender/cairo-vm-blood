@@ -1,0 +1,105 @@
+// A lightweight read context. The application supplies AccountProvider at
+// the boundary. Every operation below is also available as an RpcRequest.
+namespace starknet
+
+@derive(Copy, Eq, Show)
+pub struct Starknet { pub block: BlockId = .Latest }
+
+pub fn Starknet.at(block: BlockId) -> Starknet { Starknet { block } }
+
+/// Resolve the current head once. Subsequent calls target the same block
+/// hash even if a new block arrives in the meantime.
+pub fn Starknet.pin_latest() -> Starknet needs { AccountProvider } fails { RpcError } {
+    let head = AccountProvider.send(Rpc.block_hash_and_number())?.block_hash_and_number()?
+    Starknet.at(.Hash(head.block_hash))
+}
+
+pub fn Starknet.chain_id() -> Felt needs { AccountProvider } fails { RpcError } {
+    AccountProvider.send(Rpc.chain_id())?.as_felt()?
+}
+
+pub fn Starknet.header(s: Starknet) -> BlockHeader needs { AccountProvider } fails { RpcError } {
+    let h = AccountProvider.send(Rpc.get_block_with_tx_hashes(s.block)?)?.block_header()?
+    match s.block {
+        .Hash(hash) => { if h.block_hash != .Some(hash) { fail .InvalidResult } }
+        .Number(n) => { if h.block_number != n { fail .InvalidResult } }
+        _ => {}
+    }
+    move h
+}
+
+pub fn Starknet.call(s: Starknet, call: Call) -> Vec<Felt> needs { AccountProvider } fails { RpcError } {
+    AccountProvider.send(Rpc.call(call, s.block)?)?.as_felts()?
+}
+
+pub fn Starknet.storage(s: Starknet, address: Felt, key: Felt) -> StorageResult
+    needs { AccountProvider } fails { RpcError } {
+    AccountProvider.send(Rpc.get_storage_at(address, key, s.block)?)?.storage()?
+}
+
+pub fn Starknet.class_hash(s: Starknet, address: Felt) -> Felt needs { AccountProvider } fails { RpcError } {
+    AccountProvider.send(Rpc.get_class_hash_at(s.block, address)?)?.as_felt()?
+}
+
+pub fn Starknet.nonce(s: Starknet, address: Felt) -> Felt needs { AccountProvider } fails { RpcError } {
+    AccountProvider.send(Rpc.get_nonce(s.block, address)?)?.as_felt()?
+}
+
+pub fn Starknet.transaction(hash: Felt) -> Transaction needs { AccountProvider } fails { RpcError } {
+    let t = AccountProvider.send(Rpc.get_transaction_by_hash(hash, .IncludeProofFacts)?)?.transaction()?
+    if t.transaction_hash != hash { fail .InvalidResult }
+    move t
+}
+
+pub fn Starknet.receipt(hash: Felt) -> TransactionReceipt needs { AccountProvider } fails { RpcError } {
+    let r = AccountProvider.send(Rpc.get_transaction_receipt(hash)?)?.receipt()?
+    if r.transaction_hash != hash { fail .InvalidResult }
+    move r
+}
+
+/// A failed fetch or malformed page leaves the continuation token unchanged.
+pub fn EventPager.fetch(mut pager: EventPager) -> Option<EventsPage>
+    needs { AccountProvider } fails { RpcError } {
+    let .Some(request) = pager.next_request()? else { return .None }
+    let page = AccountProvider.send(request)?.events()?
+    pager.accept(page)?
+    .Some(move page)
+}
+
+@derive(Copy, Eq, Show)
+pub enum Confirmation { PreConfirmed, L2, L1 }
+
+/// Poll once without sleeping. Only an unknown transaction (RPC code 29)
+/// or a receipt below the target returns None. A reverted receipt is still
+/// returned so that the application can inspect the reason.
+pub fn Starknet.confirmed(hash: Felt, target: Confirmation) -> Option<TransactionReceipt>
+    needs { AccountProvider } fails { RpcError } {
+    let receipt = match try Starknet.receipt(hash) {
+        .Ok(value) => move value
+        .Err(.Remote(fault)) => {
+            if fault.code == 29 { return .None }
+            fail .Remote(move fault)
+        }
+        .Err(e) => { fail move e }
+    }
+    let ready = match receipt.status.finality {
+        .AcceptedOnL1 => true
+        .AcceptedOnL2 => target != .L1
+        .PreConfirmed => target == .PreConfirmed
+        _ => false
+    }
+    if !ready { return .None }
+    .Some(move receipt)
+}
+
+/// Bounded retry of receipt reads only. Configure an individual provider
+/// timeout as well. No transaction submission is ever retried here.
+pub fn Starknet.wait_for(hash: Felt, target: Confirmation, attempts: u64, interval_ms: u64)
+    -> TransactionReceipt needs { AccountProvider, std.sys.Clock } fails { RpcError } {
+    if attempts == 0 || interval_ms == 0 || interval_ms > 86400000 { fail .InvalidArgument("wait policy") }
+    for i in 0u64..attempts {
+        if i != 0 { std.sys.Clock.sleep(std.time.millis(interval_ms.to_i64())) }
+        if Starknet.confirmed(hash, target)? is .Some(receipt) { return move receipt }
+    }
+    fail .Timeout
+}

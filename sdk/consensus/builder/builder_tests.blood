@@ -1,0 +1,178 @@
+namespace block_builder
+
+priv fn invoke(words: u64) -> proposal.Transaction {
+    let calldata: Vec<starknet.Felt> = []
+    for i in 0u64..words { calldata.push(starknet.felt(i)) }
+    .Invoke(proposal.InvokeV3 { sender_address: starknet.felt(7), calldata: move calldata })
+}
+
+priv fn handler() -> proposal.Transaction {
+    .L1Handler(proposal.L1Handler { contract_address: starknet.felt(3), entry_point_selector: starknet.felt(5) })
+}
+
+priv fn limits() -> proposal.Limits { proposal.Limits.v1(16, 65536, 4096) }
+
+priv fn execute(mut b: Builder, seq: u64, tx: proposal.Transaction, outcome: Outcome)
+    fails { Error } {
+    let hash = starknet.felt(seq)
+    let .Execute(ticket) = b.offer(1, .Pool(hash), hash, .Typed(tx))? else { fail Error.WrongTicket }
+    b.resolve(ticket, outcome)?
+}
+
+test "only successful ordered execution publishes a transaction, including a reverted transaction" {
+    let b = Builder.new(12, limits(), 50)?
+    let one = starknet.felt(1)
+    let two = starknet.felt(2)
+    let tx = invoke(12)
+    assert (try b.bytes()) is .Err(.NotSealed)
+    assert b.offer(0, .Pool(one), two, .Typed(tx))? is .Skipped(.HashMismatch)
+    let .Execute(ticket) = b.offer(10, .Pool(one), one, .Typed(tx))? else { fail Error.WrongTicket }
+    assert b.count() == 0 && b.since(0)?.is_empty()
+    assert (try b.seal()) is .Err(.Busy) && (try b.reset(100)) is .Err(.Busy)
+    assert (try b.offer(11, .Pool(two), two, .Typed(tx))) is .Err(.Busy)
+    b.resolve(ticket, .Rejected(.Nonce))?
+    assert (try b.resolve(ticket, .Included)) is .Err(Error.WrongTicket)
+    let .Execute(next) = b.offer(12, .Pool(one), one, .Typed(tx))? else { fail Error.WrongTicket }
+    assert (try b.resolve(ticket, .Included)) is .Err(Error.WrongTicket)
+    b.resolve(next, .Included)?
+    assert b.position(one) == .Some(0) && b.count() == 1
+    assert b.offer(13, .Pool(one), one, .Typed(tx))? is .Skipped(.Duplicate)
+    execute(mut b, 2, tx, .Rejected(.Transaction))?
+    assert b.since(0)?.len() == proposal.entry_len(tx, limits())? && b.since(1)?.is_empty()
+    assert (try b.since(2)) is .Err(.Offset)
+    assert b.seal()? == .Exhausted && b.refused()?.len() == 1 && b.refused()?[0].hash == two
+    assert b.payload_id()? == proposal.payload_id_of(b.bytes()?, limits())?
+    assert b.split()?.summary().count == 1
+    b.reset(100)?
+    assert b.position(one).is_none() && b.count() == 0 && b.since(0)?.is_empty()
+}
+
+test "a rejected handler closes the L1 prefix and keeps the pool phase open" {
+    let b = Builder.new(1, limits(), 50)?
+    let tx = handler()
+    let .Execute(t) = b.offer(0, .Prefix, starknet.felt(3), .Typed(tx))? else { fail Error.WrongTicket }
+    b.resolve(t, .Rejected(.Transaction))?
+    assert b.offer(0, .Prefix, starknet.felt(4), .Typed(tx))? is .Skipped(.PrefixClosed)
+    execute(mut b, 5, invoke(3), .Included)?
+    assert b.offer(50, .Pool(starknet.felt(6)), starknet.felt(6), .Missing)? is .Stopped(.Deadline)
+    assert b.seal()? == .Deadline && b.count() == 1 && b.refused()?.is_empty()
+}
+
+test "payload space skips preserve room for a later small offer and isolate oversize refusals" {
+    let small = invoke(0)
+    let large = invoke(12)
+    let cap = 19 + 2 * proposal.entry_len(small, limits())?
+    let profile = proposal.Limits.v1(4, cap, 0)
+    let b = Builder.new(1, profile, 100)?
+    let hash = starknet.felt(22)
+    execute(mut b, 1, small, .Included)?
+    assert b.offer(1, .Pool(hash), hash, .Typed(large))? is .Skipped(.Invalid(.PayloadBytes))
+    let medium = invoke(1)
+    assert b.offer(1, .Pool(hash), hash, .Typed(medium))? is .Skipped(.PayloadSpace)
+    execute(mut b, 2, small, .Included)?
+    assert b.seal()? == .Payload && b.count() == 2 && b.bytes()?.len() == cap && b.refused()?.len() == 1
+    assert proposal.validate(b.bytes()?, profile)? == 2
+}
+
+test "the execution bouncer closes before inclusion and a local fault invalidates prior progress" {
+    let b = Builder.new(2, limits(), 60)?
+    let tx = invoke(1)
+    execute(mut b, 1, tx, .Included)?
+    execute(mut b, 2, tx, .BlockFull)?
+    assert b.count() == 1 && b.seal()? == .Bouncer && b.refused()?.is_empty()
+    b.reset(70)?
+    execute(mut b, 1, tx, .Included)?
+    assert (try execute(mut b, 2, tx, .LocalFault)) is .Err(Error.Aborted)
+    assert (try b.seal()) is .Err(.Aborted) && (try b.since(0)) is .Err(.Aborted)
+    assert (try b.bytes()) is .Err(.Aborted) && (try b.refused()) is .Err(.Aborted)
+}
+
+test "checked encoded entries retain boundaries, enforce count and can be streamed as soon as committed" {
+    let b = Builder.new(3, proposal.Limits.v1(2, 65536, 0), 100)?
+    let src = proposal.PayloadBuilder.new(limits())?
+    let emit = proposal_stream.Emitter.new(proposal_stream.Limits {})?
+    for i in 0u32..2 {
+        src.reset()
+        src.push(invoke(i.to_u64()))?
+        let hash = starknet.felt(i.to_u64())
+        let .Execute(t) = b.offer(0, .Pool(hash), hash, .Entry(src.bytes()[19..]))? else { fail Error.WrongTicket }
+        b.resolve(t, .Included)?
+        emit.push(b.since(i)?)?
+        assert emit.flush(1)?
+        while emit.peek() is .Some(_) { emit.advance()? }
+    }
+    assert b.seal()? == .Transactions
+    emit.seal_with(b.bytes()?)?
+    assert emit.finish()?.count == 2 && std.bytes.eq(emit.payload()?, b.bytes()?)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn refill(mut b: Builder, tx: proposal.Transaction) fails { Error } {
+    b.reset(100)?
+    for i in 1u64..9 { execute(mut b, i, tx, .Included)? }
+    assert b.seal()? == .Exhausted && b.count() == 8
+}
+
+test "a reused builder commits eight entries with no new heap allocations" {
+    let b = Builder.with_capacity(1, limits(), 100, 8, 4096)?
+    let tx = invoke(2)
+    for i in 1u64..9 { execute(mut b, i, tx, .Included)? }
+    let _ = b.seal()?
+    refill(mut b, tx)?
+}
+
+test "an invalidated input cannot be swapped for an unrelated stored row" {
+    let h = starknet.felt(1)
+    let other = starknet.felt(2)
+    let b = Builder.new(10, limits(), 5)?
+    let bound = starknet.ResourceBounds.new(100, 1000)
+    let row = starknet.StoredTransaction {
+        hash: h, contract_address: other, arrived_at: 50,
+        payload: .Invoke(starknet.InvokeV3 {
+            sender_address: other, calldata: [h], tx: starknet.TxV3 {
+                nonce: starknet.felt(0), resource_bounds: starknet.ResourceBoundsMapping {
+                    l1_gas: bound, l2_gas: bound, l1_data_gas: bound
+                }
+            }
+        })
+    }
+    assert b.offer(1, .Pool(other), other, .Stored(row, .None))? is .Skipped(.HashMismatch)
+    let .Execute(t) = b.offer(1, .Pool(h), h, .Stored(row, .None))? else { fail Error.WrongTicket }
+    b.resolve(t, .Included)?
+    let _ = b.seal()?
+    let expected = proposal.PayloadBuilder.new(limits())?
+    expected.push_stored(row, .None)?
+    assert std.bytes.eq(expected.bytes(), b.bytes()?)
+}
+
+test "the codec represents proof facts but no offer can execute or publish them" {
+    let b = Builder.new(91, limits(), 100)?
+    let h = starknet.felt(9)
+    let tx: proposal.Transaction = .Invoke(proposal.InvokeV3 { sender_address: h, proof_facts: .Some([h]) })
+    let bound = starknet.ResourceBounds.new(0, 0)
+    let row = starknet.StoredTransaction {
+        hash: h, contract_address: h, arrived_at: 1,
+        payload: .Invoke(starknet.InvokeV3 {
+            tx: starknet.TxV3 {
+                nonce: h, tip: 0,
+                resource_bounds: starknet.ResourceBoundsMapping { l1_gas: bound, l2_gas: bound, l1_data_gas: bound }
+            },
+            sender_address: h, calldata: [], proof_facts: [h]
+        })
+    }
+    let src = proposal.PayloadBuilder.new(limits())?
+    src.push(invoke(2))?
+    let at = src.len()
+    src.push(tx)?
+    let entry = src.bytes()[at..]
+    assert proposal.inspect(src.bytes(), limits())?.count() == 2
+    assert (try proposal.inspect_candidate(src.bytes(), limits())) is .Err(.ProofFacts)
+    assert (try proposal.validate_candidate_entry(entry, limits())) is .Err(.ProofFacts)
+    execute(mut b, 1, invoke(2), .Included)?
+    let expected: Decision = .Skipped(.Invalid(.ProofFacts))
+    assert b.offer(1, .Pool(h), h, .Typed(tx))? == expected
+    assert b.offer(1, .Pool(h), h, .Stored(row, .None))? == expected
+    assert b.offer(1, .Pool(h), h, .Entry(entry))? == expected
+    assert b.seal()? == .Exhausted && b.refused()?.len() == 3
+    assert proposal.inspect_candidate(b.bytes()?, limits())?.count() == 1 && b.bytes()?.len() == at
+}

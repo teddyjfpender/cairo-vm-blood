@@ -1,0 +1,157 @@
+namespace proposal_stream
+
+/// Whole entries completed since the previous drain(). Before the stream's
+/// Fin and application checks, these bytes are suitable only for speculative
+/// work that the caller can discard.
+@derive(Copy)
+pub struct Arrived {
+    pub first: u32
+    pub count: u32
+    pub bytes: [u8]
+}
+
+@derive(Copy, Eq, Show)
+pub enum Offer { Accepted, Busy }
+
+priv fn start_frame(mut out: std.bytes.Bytes) {
+    out.clear()
+    out.push_str(PAYLOAD_MAGIC)
+    out.push_u16_be(1)
+    out.push_u32_be(0)
+}
+
+priv fn frame_buffer(limits: Limits, capacity: u64) -> std.bytes.Bytes fails { StreamError } {
+    check_limits(limits)?
+    if capacity > limits.max_payload_bytes { fail .PayloadSize }
+    let data = std.bytes.Bytes.with_capacity(std.num.max(HEADER_BYTES, capacity))
+    start_frame(mut data)
+    data
+}
+
+priv fn set_header(mut out: std.bytes.Bytes, count: u32) {
+    if out.len() > HEADER_BYTES && out.byte(HEADER_BYTES) == DEV_TAG { out.set(14, 2) }
+    let bytes = out.slice_mut(15, 19)
+    std.bytes.store_u32_be_slice(mut bytes, 0, count)
+}
+
+priv fn check_batch(index: u32, length: u64) fails { StreamError } {
+    if index >= MAX_BATCHES { fail .Batches }
+    if length == 0 || length > MAX_PART_BYTES { fail .BatchSize }
+}
+
+// The cursor stays at the start of a cut entry. Only its five-byte prefix
+// can be revisited when the next batch arrives, even for multi-MiB bodies.
+priv fn scan(data: [u8], start: u64, first: u32, limits: Limits)
+    -> (u64, u32) fails { StreamError } {
+    let at = start
+    let count = first
+    while at < data.len() {
+        if count == limits.max_txs { fail .Count }
+        check_tag(data[at], count, limits)?
+        if limits.max_payload_bytes - at < 5 { fail .PayloadSize }
+        if data.len() - at < 5 { break }
+        let end = at + 5 + std.bytes.load_u32_be(data, at + 1).to_u64()
+        if end > limits.max_payload_bytes { fail .PayloadSize }
+        if end > data.len() { break }
+        at = end
+        count += 1
+    }
+    (at, count)
+}
+
+/// Ordered reassembly. Each accepted batch is appended directly to the
+/// eventual frame. reset() retains capacity for the next proposal.
+pub struct Receiver {
+    priv limits: Limits
+    priv frame: std.bytes.Bytes
+    priv complete: u64 = HEADER_BYTES
+    priv drained: u64 = HEADER_BYTES
+    priv count: u32 = 0
+    priv consumed: u32 = 0
+    priv batches: u32 = 0
+    priv sealed: bool = false
+}
+
+pub fn Receiver.new(limits: Limits) -> Receiver fails { StreamError } {
+    Receiver.with_capacity(limits, HEADER_BYTES)?
+}
+
+/// Reserve a trusted size hint, including the 19-byte candidate header.
+pub fn Receiver.with_capacity(limits: Limits, capacity: u64) -> Receiver fails { StreamError } {
+    Receiver { limits, frame: frame_buffer(limits, capacity)? }
+}
+
+pub fn Receiver.reset(mut r: Receiver) {
+    start_frame(mut r.frame)
+    r.complete = HEADER_BYTES
+    r.drained = HEADER_BYTES
+    r.count = 0
+    r.consumed = 0
+    r.batches = 0
+    r.sealed = false
+}
+
+pub fn Receiver.next_index(r: Receiver) -> u32 { r.batches }
+
+pub fn Receiver.received_bytes(r: Receiver) -> u64 { r.frame.len() - HEADER_BYTES }
+
+/// Accept the next batch, coalescing undrained complete entries. A rejected
+/// batch never advances the index or changes the accepted prefix.
+pub fn Receiver.push(mut r: Receiver, index: u32, bytes: [u8]) fails { StreamError } {
+    if r.sealed { fail .Closed }
+    if index != r.batches { fail .Sequence }
+    check_batch(index, bytes.len())?
+    let before = r.frame.len()
+    if bytes.len() > r.limits.max_payload_bytes - before { fail .PayloadSize }
+    errdefer r.frame.truncate(before)
+    r.frame.push_bytes(bytes)
+    let (at, count) = scan(r.frame, r.complete, r.count, r.limits)?
+    if at < r.frame.len() && bytes.len() != MAX_PART_BYTES { fail .Alignment }
+    r.complete = at
+    r.count = count
+    r.batches += 1
+}
+
+/// For a flow-controlled consumer, leave the next batch with the caller
+/// while a previous group of complete entries remains unacknowledged.
+pub fn Receiver.offer(mut r: Receiver, index: u32, bytes: [u8]) -> Offer fails { StreamError } {
+    if r.sealed { fail .Closed }
+    if r.complete != r.drained { return .Busy }
+    r.push(index, bytes)?
+    .Accepted
+}
+
+pub fn Receiver.ready(r: Receiver) -> Option<Arrived> {
+    if r.complete == r.drained { return .None }
+    .Some(Arrived {
+        first: r.consumed
+        count: r.count - r.consumed
+        bytes: r.frame.view_of()[r.drained..r.complete]
+    })
+}
+
+pub fn Receiver.drain(mut r: Receiver) {
+    r.drained = r.complete
+    r.consumed = r.count
+}
+
+/// Check all three commitments, including that no incomplete entry remains.
+pub fn Receiver.finish(mut r: Receiver, summary: Summary) fails { StreamError } {
+    if r.sealed { fail .Closed }
+    if r.batches != summary.batches { fail .Batches }
+    if r.frame.len() != summary.payload_len.to_u64() { fail .PayloadSize }
+    if r.complete != r.frame.len() { fail .Incomplete }
+    if r.count != summary.count { fail .Count }
+    set_header(mut r.frame, r.count)
+    r.sealed = true
+}
+
+pub fn Receiver.payload(r: Receiver) -> [u8] fails { StreamError } {
+    if !r.sealed { fail .Incomplete }
+    r.frame.view_of()
+}
+
+pub fn Receiver.into_payload(move r: Receiver) -> std.bytes.Bytes fails { StreamError } {
+    if !r.sealed { fail .Incomplete }
+    move r.frame
+}

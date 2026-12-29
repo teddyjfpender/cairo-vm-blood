@@ -1,0 +1,92 @@
+namespace starknet
+
+priv fn example_tx(n: u64) -> TxV3 {
+    let x = ResourceBounds {
+        max_amount: std.u64.MAX, max_price_per_unit: U128 { low: 0, high: std.u64.MAX }
+    }
+    TxV3 {
+        nonce: felt(1), tip: n, paymaster_data: [felt(3), felt(0)],
+        resource_bounds: ResourceBoundsMapping {
+            l1_gas: x, l2_gas: ResourceBounds.new(100, 1000), l1_data_gas: ResourceBounds.new(0, 0)
+        },
+        nonce_data_availability_mode: .L2
+    }
+}
+
+priv fn example_row(n: u64) -> StoredTransaction {
+    let v = InvokeV3 {
+        tx: example_tx(n), sender_address: felt(5), calldata: [felt(0), felt(n), negf(felt(1))],
+        proof_facts: [felt(1)], account_deployment_data: [felt(88)]
+    }
+    StoredTransaction {
+        hash: felt(7), arrived_at: n, contract_address: felt(5), signature: [felt(9), felt(n)],
+        payload: .Invoke(move v)
+    }
+}
+
+priv fn check_store_row(row: StoredTransaction) fails { StoreError } {
+    let encoded = row.encode()?
+    assert encoded.key == store_key(row.hash)?
+    let restored = encoded.decode()?
+    assert restored.arrived_at == row.arrived_at && restored.hash == row.hash
+    assert restored.charge_fee == row.charge_fee && restored.signature == row.signature
+    let again = restored.encode()?
+    assert again.key == encoded.key && again.value == encoded.value
+}
+
+test "mc-db canonical integer boundaries and all account row variants" {
+    for n in [0u64, 1, 250, 251, 255, 256, 65535, 65536, 4294967295, 4294967296, std.u64.MAX] {
+        check_store_row(example_row(n))?
+    }
+    let deploy = DeployAccountV3 {
+        tx: example_tx(3), class_hash: felt(0x100), contract_address_salt: felt(999),
+        constructor_calldata: [felt(1)]
+    }
+    let row = StoredTransaction {
+        hash: felt(5), arrived_at: 55, contract_address: felt(4), charge_fee: false,
+        payload: .DeployAccount(move deploy)
+    }
+    check_store_row(row)?
+    row.payload = .Declare(StoredDeclare {
+        tx: example_tx(17), sender_address: felt(4), compiled_class_hash: felt(2),
+        class_hash: felt(7), converted_class: [1, 3, 4]
+    })
+    check_store_row(row)?
+    row.payload = .L1Handler(StoredHandler {
+        contract_address: felt(4), version: felt(1), nonce: 27, entry_point_selector: felt(8),
+        calldata: [felt(1)], paid_fee_on_l1: U128 { low: 1, high: 2 }
+    })
+    check_store_row(row)?
+}
+
+test "mc-db failures reject truncated rows, mismatched keys and trailing data" {
+    let tx = example_row(99999)
+    let row = tx.encode()?
+    assert row.key.len() == 2 && row.key[0] == 1 && row.key[1] == 7
+    for n in 0u64..row.value.len() {
+        assert (try decode_store_row(row.key, row.value[..n])).is_err()
+    }
+    assert (try decode_store_row([1u8, 8], row.value)) is .Err(.WrongKey)
+    assert (try decode_store_row([2u8, 0, 7], row.value)) is .Err(.NonCanonical)
+    row.value.push(1)
+    assert (try row.decode()) is .Err(.Trailing)
+    tx.contract_address = felt(6)
+    assert (try tx.encode_into(mut row)) is .Err(.WrongSender)
+    assert row.key.is_empty() && row.value.is_empty()
+    assert (try decode_store_row([1u8, 1], [0u8, 0, 1, 1, 253, 255, 255, 255, 255, 255, 255, 255, 255])) is .Err(.Limit)
+}
+
+test "mc-db quantities have one byte representation even when RPC accepts uppercase" {
+    let tx = example_row(42)
+    let row = tx.encode()?
+    let changed = false
+    for i in 0u64..row.value.len() - 2 {
+        if row.value[i] == 48 && row.value[i + 1] == 120 && row.value[i + 2] == 102 {
+            row.value[i + 2] = 70
+            changed = true
+            break
+        }
+    }
+    assert changed && (try row.decode()) is .Err(.NonCanonical)
+    assert parse_felt("0xF")? == felt(15)
+}

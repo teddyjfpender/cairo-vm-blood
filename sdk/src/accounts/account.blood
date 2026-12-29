@@ -1,0 +1,63 @@
+namespace starknet
+
+@derive(Copy, Eq, Show)
+pub enum AccountError {
+    NonAsciiName, InvalidFelt, InvalidAddress, InvalidClass, Rejected,
+    InvalidEstimate, FeeOverflow, FeeLimit, WrongAccount, ChainMismatch, HashMismatch, LengthMismatch, InvalidResourceBounds
+}
+
+pub struct Call {
+    pub to: Felt
+    pub selector: Felt
+    pub calldata: Vec<Felt>
+}
+
+pub fn Call.new(to: Felt, name: str, move calldata: Vec<Felt>) -> Call fails { AccountError } {
+    if !valid_address(to) { fail .InvalidAddress }
+    if !valid_words(calldata) { fail .InvalidFelt }
+    Call { to, selector: selector(name)?, calldata: move calldata }
+}
+
+@derive(Copy, Eq, Show)
+pub enum ExecutionEncoding { Legacy, New }
+
+/// ABI for account __execute__. Both layouts reserve one contiguous result.
+pub fn encode_calls(calls: [Call], encoding: ExecutionEncoding) -> Vec<Felt> fails { AccountError } {
+    let total = 0u64
+    for call in calls {
+        if !valid_address(call.to) { fail .InvalidAddress }
+        if !canonical(call.selector) || !valid_words(call.calldata) { fail .InvalidFelt }
+        total += call.calldata.len()
+    }
+    let legacy = encoding == .Legacy
+    let headers = if legacy { 2 + 4 * calls.len() } else { 1 + 3 * calls.len() }
+    let data = Vec.with_capacity<Felt>(headers + total)
+    data.push(felt(calls.len()))
+    let offset = 0u64
+    for call in calls {
+        data.push(call.to)
+        data.push(call.selector)
+        if legacy { data.push(felt(offset)) }
+        data.push(felt(call.calldata.len()))
+        if legacy {
+            offset += call.calldata.len()
+        } else {
+            for word in call.calldata { data.push(word) }
+        }
+    }
+    if legacy {
+        data.push(felt(total))
+        for call in calls {
+            for word in call.calldata { data.push(word) }
+        }
+    }
+    data
+}
+
+/// Encode a multicall for an account with explicit legacy or modern layout.
+pub fn InvokeV3.from_calls(move tx: TxV3, sender_address: Felt, calls: [Call],
+                           encoding: ExecutionEncoding) -> InvokeV3 fails { AccountError } {
+    check_v3(tx)?
+    if !valid_address(sender_address) { fail .InvalidAddress }
+    InvokeV3 { tx: move tx, sender_address, calldata: encode_calls(calls, encoding)? }
+}

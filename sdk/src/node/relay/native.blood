@@ -1,0 +1,67 @@
+// Native PVID admission frames are a separate protocol from PVTX. The
+// channel transports records opaquely, including their existing framing.
+namespace starknet
+
+priv const NATIVE_PUSH: str = "PVTG/PUSH\0\x01"
+priv const NATIVE_ACK: str = "PVTG/ACK\0\x01"
+
+@derive(Copy)
+pub struct NativeNetwork {
+    pub genesis: [u8; 48]
+    pub record_bytes: u64
+}
+
+pub fn NativeNetwork.protocol_name(net: NativeNetwork) -> str {
+    let name = "/perseverance/"
+    std.enc.push_hex(mut name, net.genesis, 48)
+    name.push("/pvid-tx/1")
+    name
+}
+
+pub fn NativeNetwork.maximum(net: NativeNetwork) -> u64 {
+    let overhead = NATIVE_PUSH.len() + 96
+    if net.record_bytes > std.u64.MAX - overhead { return std.u64.MAX }
+    overhead + net.record_bytes
+}
+
+pub fn NativeNetwork.ack(net: NativeNetwork) -> Vec<u8> {
+    let out = Vec.with_capacity_u8(NATIVE_ACK.len() + 48)
+    out.push_bytes(NATIVE_ACK)
+    out.push_bytes(net.genesis)
+    move out
+}
+
+pub fn NativeNetwork.check_ack(net: NativeNetwork, frame: [u8]) fails { RelayError } {
+    let n = NATIVE_ACK.len()
+    if frame.len() != n + 48 { fail .Length }
+    if !std.bytes.eq(frame[..n], NATIVE_ACK) { fail .BadMagic }
+    if !std.bytes.eq(frame[n..], net.genesis) { fail .Genesis }
+}
+
+pub fn NativeNetwork.push_into(net: NativeNetwork, parent: [u8; 48], records: [u8], mut out: Vec<u8>)
+    fails { RelayError } {
+    if records.is_empty() { fail .ItemSize }
+    if records.len() > net.record_bytes { fail .Oversize }
+    out.clear()
+    out.reserve_u8(NATIVE_PUSH.len() + 96 + records.len())
+    out.push_bytes(NATIVE_PUSH)
+    out.push_bytes(net.genesis)
+    out.push_bytes(parent)
+    out.push_bytes(records)
+}
+
+@derive(Copy)
+pub struct NativeBatch {
+    pub parent: [u8]
+    pub records: [u8]
+}
+
+pub fn NativeNetwork.inspect(net: NativeNetwork, frame: [u8]) -> NativeBatch from { frame }
+    fails { RelayError } {
+    if frame.len() > net.maximum() { fail .Oversize }
+    let n = NATIVE_PUSH.len()
+    if frame.len() <= n + 96 { fail .Truncated }
+    if !std.bytes.eq(frame[..n], NATIVE_PUSH) { fail .BadMagic }
+    if !std.bytes.eq(frame[n..n+48], net.genesis) { fail .Genesis }
+    NativeBatch { parent: frame[n+48..n+96], records: frame[n+96..] }
+}

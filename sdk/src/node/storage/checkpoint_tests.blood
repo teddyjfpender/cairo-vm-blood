@@ -1,0 +1,226 @@
+namespace starknet
+
+priv fn checkpoint_limits() -> PoolLimits {
+    PoolLimits { max_transactions: 64, max_bytes: 1048576, ttl_ms: 500 }
+}
+
+priv fn compact_roundtrip(path: str)
+    needs { std.sys.Fs } fails { AdmissionError, JournalError, std.sys.IoError } {
+    let net = test_relay_network()
+    let cfg = checkpoint_limits()
+    let size = 0u64
+    {
+        let q = DurablePool.open(path, net, cfg, .Strict)?
+        defer q.discard()
+        for n in 0u64..20 {
+            let _ = q.stage(queued(n, 1, n + 1), felt(0), n + 1)?
+        }
+        let staged: Option<()> = try { q.compact()? }
+        assert staged.is_none()
+        assert q.commit()? == 1
+        assert q.stage_advance(felt(42), felt(17))? == 17
+        assert q.stage_remove(felt(19))?
+        assert q.commit()? == 2
+        size = q.journal_bytes()
+        publish_checkpoint(mut q, 1)?
+        assert q.sequence() == 4 && q.journal_bytes() < size
+        assert q.len()? == 2 && q.ready_accounts()? == 1
+        assert q.peek()? is .Some(top) && top.hash == felt(18)
+        let locked: Option<()> = try { open_and_close(path, net)? }
+        assert locked.is_none()
+        let _ = q.stage(queued(18, 2, 21), felt(17), 21)?
+        assert q.commit()? == 5
+    }
+    {
+        let q = DurablePool.open(path, net, cfg, .Strict)?
+        defer q.discard()
+        assert q.sequence() == 5 && q.len()? == 3
+        assert q.peek()? is .Some(top) && top.hash == felt(18)
+        assert q.stage_advance(felt(42), felt(18))? == 1
+        assert q.commit()? == 6
+        assert q.peek()? is .Some(top) && top.hash == felt(21)
+        assert q.stage_expired(520, 10)? == 0
+        assert q.stage_expired(522, 10)? == 2
+        assert q.commit()? == 7
+        q.compact()?
+        assert q.journal_bytes() == FILE_HEADER
+    }
+    let q = DurablePool.open(path, net, cfg, .Strict)?
+    defer q.discard()
+    assert q.len()? == 0 && q.sequence() == 7
+    let _ = q.stage(queued(21, 2, 25), felt(21), 25)?
+    assert q.commit()? == 8
+}
+
+test "checkpoint replaces a locked host journal, remembers nonce gaps and supports subsequent appends" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("starknet-checkpoint-")?
+        defer dir.close_quiet()
+        compact_roundtrip(dir.join("queue.log")?)?
+    }
+}
+
+test "simulated checkpoint preserves the original lock and high water mark" {
+    provide { std.sim.SimDisk, std.sys.SimFs } {
+        compact_roundtrip("/pool")?
+    }
+}
+
+priv fn checkpoint_read(path: str) needs { std.sys.Fs }
+    fails { AdmissionError, JournalError, std.sys.IoError } {
+    let q = DurablePool.open(path, test_relay_network(), checkpoint_limits(), .RepairIncomplete)?
+    defer q.discard()
+    assert q.len()? == 2 && q.find(felt(1))? is .Some(_) && q.find(felt(2))? is .Some(_)
+}
+
+test "tail repair refuses to truncate any checkpoint row" {
+    provide { std.sim.SimDisk, std.sys.SimFs } {
+        let path = "/pool"
+        {
+            let q = DurablePool.open(path, test_relay_network(), checkpoint_limits(), .Strict)?
+            defer q.discard()
+            let _ = q.stage(queued(0, 3, 1), felt(0), 1)?
+            let _ = q.stage(queued(1, 3, 2), felt(0), 2)?
+            let _ = q.commit()?
+            publish_checkpoint(mut q, 1)?
+            let _ = q.stage(queued(2, 3, 3), felt(0), 3)?
+            let _ = q.commit()?
+        }
+        let full = std.sys.Fs.read(path)?
+        let end = std.bytes.load_u64_le(full, 96)
+        assert end > FILE_HEADER && end < full.len()
+        for cut in FILE_HEADER..full.len() {
+            let truncated = full.clone()
+            truncated.truncate(cut)
+            std.sys.Fs.write(path, truncated)?
+            let result: Option<()> = try { checkpoint_read(path)? }
+            assert result.is_some() == (cut >= end)
+            let after = std.sys.Fs.read(path)?
+            assert after.len() == if cut < end { cut } else { end }
+        }
+    }
+}
+
+test "checkpoint survives simulated write, metadata and sync failures" {
+    for i in 1u64..25 {
+        provide { std.sim.SimDisk, std.sys.SimFs } {
+            let path = "/pool"
+            {
+                let q = DurablePool.open(path, test_relay_network(), checkpoint_limits(), .Strict)?
+                defer q.discard()
+                let _ = q.stage(queued(0, 1, 1), felt(0), 1)?
+                let _ = q.stage(queued(1, 1, 2), felt(0), 2)?
+                let _ = q.commit()?
+                std.sim.Disk.faults(std.sim.SimFsFaults {
+                    space: 0, eio_at: if i <= 12 { i } else { 0 },
+                    meta_eio_at: if i > 12 { i - 12 } else { 0 },
+                    drop_dirty_on_sync_eio: true
+                })
+                let completed: Option<()> = try { q.compact()? }
+                if completed.is_some() { assert q.sequence() == 2 }
+                std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0 })
+            }
+            std.sim.Disk.crash(i)
+            checkpoint_read(path)?
+        }
+    }
+}
+
+// Crash before and after every modifying filesystem operation, including
+// the rename itself. Recovery must see all live rows and no retired rows.
+priv layer CheckpointSweep: std.sim.CutSweepTarget needs { std.sys.Fs } {
+    fn setup() fails { std.sys.IoError } {
+        let ok: Option<()> = try {
+            let q = DurablePool.open("/q", test_relay_network(), checkpoint_limits(), .Strict)?
+            defer q.discard()
+            for n in 0u64..5 { let _ = q.stage(queued(n, 1, n + 1), felt(0), 5)? }
+            let _ = q.commit()?
+            let _ = q.stage_advance(felt(42), felt(2))?
+            let _ = q.stage_remove(felt(4))?
+            let _ = q.commit()?
+        }
+        if ok.is_none() { fail std.sys.IoError { kind: .Other(91), path: "/q" } }
+    }
+
+    fn run() fails { std.sys.IoError } {
+        let ok: Option<()> = try {
+            let q = DurablePool.open("/q", test_relay_network(), checkpoint_limits(), .Strict)?
+            defer q.discard()
+            publish_checkpoint(mut q, 1)?
+        }
+        if ok.is_none() { fail std.sys.IoError { kind: .Other(91), path: "/q" } }
+    }
+
+    fn verify() -> bool fails { std.sys.IoError } {
+        let result: Option<bool> = try {
+            let q = DurablePool.open("/q", test_relay_network(), checkpoint_limits(), .Strict)?
+            defer q.discard()
+            (q.sequence() == 2 || q.sequence() == 4) && q.len()? == 2 &&
+                q.ready_accounts()? == 1 && q.peek()? is .Some(head) && head.hash == felt(3) &&
+                q.find(felt(5))? is .Some(_) && q.find(felt(4))? is .None
+        }
+        result ?? false
+    }
+}
+
+test "a crash at any checkpoint filesystem edge preserves the whole committed pool" {
+    provide { std.sim.SimDisk, std.sys.SimFs, CheckpointSweep } {
+        let sweep = std.sim.sim_fs_cut_sweep()?
+        assert sweep.baseline() && sweep.edges() >= 5
+        assert sweep.passed()
+    }
+}
+
+// Model a writer exiting after a successful rename but before syncing
+// the parent directory. The next process can still see the new inode.
+test "a new writer stabilizes a visible checkpoint name before acknowledging another commit" {
+    let net = test_relay_network()
+    let cfg = checkpoint_limits()
+    for i in 1u64..17 {
+        provide { std.sim.SimDisk, std.sys.SimFs } {
+            {
+                let q = DurablePool.open("/pool", net, cfg, .Strict)?
+                defer q.discard()
+                let _ = q.stage(queued(0, 1, 1), felt(0), 1)?
+                assert q.commit()? == 1
+                let tmp = make_checkpoint(q, "/next", 1048576)?
+                defer tmp.close_quiet()
+                std.sys.Fs.rename("/next", "/pool")?
+            }
+            {
+                let q = DurablePool.open("/pool", net, cfg, .Strict)?
+                defer q.discard()
+                assert q.sequence() == 2
+                let _ = q.stage(queued(1, 1, 2), felt(0), 2)?
+                assert q.commit()? == 3
+            }
+            std.sim.Disk.crash(i)
+            checkpoint_read("/pool")?
+        }
+    }
+}
+
+test "recovered full frames are stable before the durable pool exposes them" {
+    let net = test_relay_network()
+    let cfg = checkpoint_limits()
+    for i in 1u64..17 {
+        provide { std.sim.SimDisk, std.sys.SimFs } {
+            {
+                let log = Journal.open("/pool", net)?
+                defer log.close_quiet()
+                let batch = JournalBatch.new()
+                batch.put(queued(0, 1, 1), felt(0))?
+                batch.put(queued(1, 1, 2), felt(0))?
+                let _ = log.append(mut batch, .Buffered)?
+            }
+            {
+                let q = DurablePool.open("/pool", net, cfg, .Strict)?
+                defer q.discard()
+                assert q.len()? == 2
+                assert q.log.stable_sequence() == q.sequence()
+            }
+            std.sim.Disk.crash(i)
+            checkpoint_read("/pool")?
+        }
+    }
+}

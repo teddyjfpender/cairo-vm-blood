@@ -1,0 +1,102 @@
+// Deterministic Stark ECDSA for interoperability. Use the typed
+// sign_request / sign_with boundary for custody or external signers.
+namespace starknet
+
+/// A big-endian secret scalar, owned until explicitly wiped.
+pub linear struct StarkSigningKey { priv bytes: std.crypto.Secret<[u8; 32]> }
+
+priv fn scalar_from_be(b: [u8]) -> Felt requires b.len() == 32 {
+    Felt {
+        a: std.bytes.load_u64_be(b, 24), b: std.bytes.load_u64_be(b, 16),
+        c: std.bytes.load_u64_be(b, 8), d: std.bytes.load_u64_be(b, 0),
+    }
+}
+
+/// Import and wipe the caller's 32-byte array, including on invalid input.
+pub fn StarkSigningKey.from_bytes(mut input: [u8; 32]) -> StarkSigningKey fails { SignatureError } {
+    if !valid_scalar(scalar_from_be(input)) {
+        std.mem.volatile_zero(mut input)
+        fail .InvalidPrivateKey
+    }
+    StarkSigningKey { bytes: std.crypto.Secret.from_mut(mut input) }
+}
+
+pub fn StarkSigningKey.wipe(move key: StarkSigningKey) {
+    let StarkSigningKey { bytes } = key
+    std.crypto.Secret.wipe(move bytes)
+}
+
+pub fn StarkSigningKey.public_key(key: StarkSigningKey) -> Felt {
+    fixed_generator_x(scalar_from_be(key.bytes.expose_bytes()))
+}
+
+priv fn mac_value(k: [u8], mut v: [u8; 32]) {
+    let mac = std.crypto.HmacSha256.new(k)
+    mac.update(v)
+    mac.finish_into_wipe(mut v)
+}
+
+// RFC 6979 section 3.2, as used by starknet-rust-crypto. The seed is
+// empty unless a valid scalar produced an out-of-range signature.
+priv fn deterministic_scalar(secret: [u8], message: Felt, seed: Felt) -> Felt {
+    let k = [0u8; 32]
+    let v = [1u8; 32]
+    defer std.mem.volatile_zero(mut k)
+    defer std.mem.volatile_zero(mut v)
+    let msg = felt_bytes(message)
+    let extra = felt_bytes(seed)
+    let first = 0u64
+    while first < 32 && extra[first] == 0 { first += 1 }
+    for tag in 0u64..2 {
+        let mac = std.crypto.HmacSha256.new(k)
+        mac.update(v)
+        mac.update([tag.to_u8()])
+        mac.update(secret)
+        mac.update(msg)
+        mac.update(extra[first..])
+        mac.finish_into_wipe(mut k)
+        mac_value(k, mut v)
+    }
+    loop {
+        mac_value(k, mut v)
+        // bits2int retains the first 252 bits.
+        let x = scalar_from_be(v)
+        let candidate = Felt {
+            a: (x.a >> 4) | (x.b << 60), b: (x.b >> 4) | (x.c << 60),
+            c: (x.c >> 4) | (x.d << 60), d: x.d >> 4,
+        }
+        if valid_scalar(candidate) { return candidate }
+        let mac = std.crypto.HmacSha256.new(k)
+        mac.update(v)
+        mac.update([0u8])
+        mac.finish_into_wipe(mut k)
+        mac_value(k, mut v)
+    }
+}
+
+/// Signs a prehashed Starknet message. No caller-supplied nonce is accepted.
+pub fn StarkSigningKey.sign(key: StarkSigningKey, message: Felt) -> StarkSignature fails { SignatureError } {
+    if !stark_element(message) { fail .InvalidMessage }
+    let bytes = key.bytes.expose_bytes()
+    let seed = felt(0)
+    loop {
+        let k = deterministic_scalar(bytes, message, seed)
+        let r = fixed_generator_x(k)
+        if !iszero(r) && stark_element(r) {
+            let product = order_mul(r, scalar_from_be(bytes))
+            let sum = subtract_if_ge(lane_add(product, message), STARK_ORDER)
+            let s = order_mul(sum, order_inverse(k))
+            if !iszero(s) && stark_element(s) {
+                return StarkSignature { r, s }
+            }
+        }
+        seed = addf(seed, felt(1))
+    }
+}
+
+/// Adapter for an account accepting [r, s]. Other account formats can
+/// use sign() and package the two values according to their own ABI.
+pub fn StarkSigningKey.account_signature(key: StarkSigningKey, request: SignRequest) -> Option<Vec<Felt>> {
+    let .Ok(sig) = try key.sign(request.transaction_hash) else { return .None }
+    .Some(sig.words())
+}

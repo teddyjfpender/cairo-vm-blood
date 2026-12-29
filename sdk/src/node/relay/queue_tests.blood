@@ -1,0 +1,97 @@
+namespace starknet
+
+test "relay digest includes kind, seen hits refresh recency and expiry stays absolute" {
+    let cache = RelaySeen.new(2, 100, 5)
+    let a = relay_digest(.Invoke, "a")
+    let b = relay_digest(.DeployAccount, "a")
+    let c = relay_digest(.Declare, "b")
+    assert a == RelayDigest.from_bytes(std.crypto.sha3_256([1u8, 97]))
+    assert a != b
+    cache.record(a, .Some(felt(1)), .Admitted, 10)
+    cache.record(b, .Some(felt(2)), .Intrinsic, 11)
+    assert cache.bytes_seen(a, 13) == .Admitted(felt(1))
+    cache.record(c, .Some(felt(3)), .Pending, 14)
+    assert cache.bytes_seen(b, 14) == .Missing
+    assert !cache.identity_seen(felt(2), 14) && !cache.identity_seen(felt(3), 14)
+    assert cache.bytes_seen(c, 18) == .Known
+    assert cache.bytes_seen(c, 19) == .Missing
+    assert cache.identity_seen(felt(1), 109)
+    assert !cache.identity_seen(felt(1), 110) && cache.bytes_seen(a, 110) == .Missing
+    for verdict in [RelayVerdict.Pending, .Unattributed, .Transient] {
+        cache.record(b, .None, verdict, 120)
+        assert cache.bytes_seen(b, 124) == .Known
+        assert cache.bytes_seen(b, 125) == .Missing
+    }
+    cache.record(c, .Some(felt(4)), .Admitted, 150)
+    cache.record(c, .None, .Local, 151)
+    assert cache.bytes_seen(c, 151) == .Missing
+    assert cache.identity_seen(felt(4), 151)
+}
+
+test "relay queue fairly rotates peers and only caches an item when it fits" {
+    let q = ValidationQueue.new(4, 12)
+    let seen = RelaySeen.new(16, 1000, 200)
+    let a = RelayItemView { kind: .Invoke, payload: "one" }
+    let b = RelayItemView { kind: .Invoke, payload: "two" }
+    let c = RelayItemView { kind: .Invoke, payload: "tre" }
+    assert q.offer(mut seen, 7, a, 0)? == .Queued
+    assert q.offer(mut seen, 9, a, 1)? == .Duplicate
+    assert q.offer(mut seen, 7, b, 2)? == .Queued
+    assert q.offer(mut seen, 7, c, 3)? == .Busy
+    assert q.offer(mut seen, 9, c, 4)? == .Queued
+    assert q.peers() == 2 && q.payload_bytes() == 9 && q.len() == 3
+    let .Some(job) = q.pop() else { fail RelayError.Count }
+    assert job.peer == 7 && std.bytes.eq(job.item.payload, "one")
+    seen.record(job.digest, .Some(felt(8)), .Admitted, 10)
+    assert q.offer(mut seen, 12, a, 11)? == .KnownTransaction(felt(8))
+    assert q.pop() is .Some(next) && next.peer == 9 && std.bytes.eq(next.item.payload, "tre")
+    assert q.pop() is .Some(last) && last.peer == 7 && std.bytes.eq(last.item.payload, "two")
+    assert q.pop() is .None && q.peers() == 0 && q.len() == 0 && q.payload_bytes() == 0
+}
+
+test "relay queue byte pressure, churn and zero-cache paths stay bounded" {
+    let q = ValidationQueue.new(1000, 8)
+    let seen = RelaySeen.new(0, 10, 10)
+    let item = RelayItemView { kind: .Invoke, payload: "data" }
+    for i in 0u64..1000 {
+        assert q.offer(mut seen, i, item, i)? == .Queued
+        assert q.offer(mut seen, i, item, i)? == .Busy
+        assert q.offer(mut seen, i + 1, item, i)? == .Queued
+        assert q.offer(mut seen, i + 2, item, i)? == .Busy
+        assert q.pop() is .Some(one) && one.peer == i
+        assert q.pop() is .Some(two) && two.peer == i + 1
+    }
+    assert q.shares.len() == 2 && q.work.len() == 2
+    let (a, b) = seen.sizes()
+    assert a == 0 && b == 0
+}
+
+test "seen cache handles bucket collisions, expiry and a full working set without growing" {
+    let cache = RelaySeen.new(257, 10000, 1)
+    // Distinct keys sharing one bucket even after the last resize.
+    let keys: Vec<RelayDigest> = []
+    let i = 0u64
+    while keys.len() < 258 {
+        let key = seen_id(felt(i))
+        if seen_bucket(key, 512) == 0 { keys.push(key) }
+        i += 1
+    }
+    for n in 0u64..257 {
+        cache.record(keys[n], .Some(felt(n)), .Admitted, 0)
+    }
+    for n in 0u64..257 {
+        assert cache.bytes_seen(keys[n], 1) == .Admitted(felt(n))
+    }
+    cache.record(keys[257], .None, .Pending, 1)
+    assert cache.bytes_seen(keys[0], 1) == .Missing
+    assert cache.bytes_seen(keys[257], 2) == .Missing
+    for n in 1u64..257 {
+        if n % 2 == 0 { cache.record(keys[n], .None, .Local, 3) }
+        else { assert cache.bytes_seen(keys[n], 3) == .Admitted(felt(n)) }
+    }
+    for n in 0u64..257 {
+        cache.record(keys[n], .Some(felt(n)), .Admitted, 4)
+    }
+    assert cache.bytes.buckets.len() == 512 && cache.bytes.slots.len() == 257
+    assert cache.bytes.count == 257 && cache.hashes.count == 257
+}

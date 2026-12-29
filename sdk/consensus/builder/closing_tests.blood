@@ -1,0 +1,107 @@
+namespace block_builder
+
+priv const POSITION: proposal_stream.StreamId = proposal_stream.StreamId { height: 1, round: 2 }
+priv const PROPOSER: [u8; 48] = [12u8; 48]
+
+priv fn context() -> proposal.CandidateInputs {
+    let p = starknet.U128 { low: 10 }
+    proposal.CandidateInputs {
+        chain_id: starknet.felt(15), genesis_block_hash: starknet.felt(2), execution_profile: [3u8; 48],
+        height: 1, parent_block_hash: starknet.felt(2), timestamp: 123, sequencer_address: starknet.felt(4),
+        gas_prices: proposal.GasPrices {
+            eth_l1_gas_price: p, strk_l1_gas_price: p, eth_l1_data_gas_price: p,
+            strk_l1_data_gas_price: p, eth_l2_gas_price: p, strk_l2_gas_price: p
+        },
+        l1_quote: proposal.L1Quote {
+            l1_gas_price: p, l1_data_gas_price: p, strk_per_eth_value: p, strk_per_eth_decimals: 18
+        },
+        l1_da_mode: .Blob, protocol_version: [0u8, 14, 1, 0]
+    }
+}
+
+priv fn execution(payload: [u8], n: u64) -> proposal.ResultFrame fails { proposal.Error } {
+    proposal.ResultFrame {
+        height: 1, transaction_count: n, event_count: 2, state_diff_length: 3,
+        transaction_commitment: starknet.felt(4), event_commitment: starknet.felt(5),
+        receipt_commitment: starknet.felt(6), state_diff_commitment: starknet.felt(7),
+        post_state_root: starknet.felt(8), payload_commitment: proposal.payload_commitment(payload),
+        l2_gas_used: starknet.U128 { low: 100 }, bouncer_weights: proposal.BouncerWeights { n_txs: n },
+        classes_id: proposal.ClassesFrame {}.id(limits())?
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn close_verified(b: Builder, frames: proposal.ExecutionFrames) -> Closing
+    fails { Error, proposal.Error, proposal_stream.StreamError } {
+    b.finish_stream(POSITION, frames)?
+}
+
+@budget(max_heap_allocs: 0)
+priv fn receive_verified(rx: proposal_stream.Assembler, result: [u8], classes: [u8])
+    -> proposal.CandidateId fails { proposal.Error, proposal_stream.StreamError } {
+    check_stream(rx, result, classes, limits())?
+}
+
+test "init, batch, authenticated close and execution frames bind the same candidate without copying" {
+    let builder = Builder.new(8, limits(), 50)?
+    let inputs = context().encode()?
+    let classes = proposal.ClassesFrame {}.encode(limits())?
+    let rx = proposal_stream.Assembler.new(POSITION, PROPOSER, proposal_stream.Limits {})?
+    let bytes = std.bytes.Bytes.new()
+    POSITION.write_init(proposal_stream.Init { inputs, proposer: PROPOSER }, mut bytes)?
+    assert rx.offer(bytes.view_of())? == .Accepted
+    execute(mut builder, 1, invoke(4), .Included)?
+    execute(mut builder, 2, invoke(3), .Rejected(.Price))?
+    let _ = builder.seal()?
+    let result = execution(builder.bytes()?, 1)?.encode()?
+    let frames = proposal.ExecutionFrames { inputs, result, classes }
+    let busy: Option<Closing> = try builder.finish_stream(POSITION, frames)
+    assert busy.is_none() && builder.flush(1)?
+    let .Some(delivery) = builder.delivery()? else { fail Error.Offset }
+    bytes.clear()
+    POSITION.write_batch(delivery.batch, mut bytes)?
+    assert rx.offer(bytes.view_of())? == .Accepted
+    let ticket = delivery.ticket
+    builder.acknowledge(ticket)?
+    let done = close_verified(builder, frames)?
+    assert done.position() == POSITION && done.summary() == builder.stream_summary()?
+    let envelope = done.envelope([1u8; 48], [2u8; 48], [3u8; 48])
+    envelope.check_frames(proposal.CandidateFrames { inputs, result, classes, payload: builder.bytes()? }, limits())?
+    builder.reset(60)?
+    bytes.clear()
+    done.write_end(mut bytes)?
+    assert rx.offer(bytes.view_of())? == .Accepted
+    let incomplete: Option<proposal.CandidateId> = try check_stream(rx, result, classes, limits())
+    assert incomplete.is_none()
+    bytes.clear()
+    done.write_fin([5u8; 64], mut bytes)?
+    assert rx.offer(bytes.view_of())? == .Complete
+    assert receive_verified(rx, result, classes)? == done.id()
+    let other = execution(rx.payload()?, 1)?
+    other.event_count += 1
+    let mismatch: Option<proposal.CandidateId> = try check_stream(rx, other.encode()?, classes, limits())
+    assert mismatch.is_none()
+}
+
+test "stream close rejects free execution, incorrect height and commitments, and accepts empty payloads" {
+    let b = Builder.new(4, limits(), 100)?
+    let _ = b.seal()?
+    let inputs = context().encode()?
+    let classes = proposal.ClassesFrame {}.encode(limits())?
+    let result = execution(b.bytes()?, 0)?.encode()?
+    let frames = proposal.ExecutionFrames { inputs, classes, result }
+    assert close_verified(b, frames)?.summary().batches == 0
+    let wrong = proposal_stream.StreamId { height: 2, round: 2 }
+    let mismatch: Option<Closing> = try b.finish_stream(wrong, frames)
+    assert mismatch.is_none()
+    let free = context()
+    free.fee_mode = .Skip
+    let other = free.encode()?
+    let unpaid = proposal.ExecutionFrames { inputs: other, result, classes }
+    assert (try b.payload.bind_execution(unpaid)) is .Err(.FeeMode)
+    let invalid = execution(b.bytes()?, 0)?
+    invalid.payload_commitment[0] ^= 1
+    let changed = invalid.encode()?
+    let bad = proposal.ExecutionFrames { inputs, classes, result: changed }
+    assert (try b.payload.bind_execution(bad)) is .Err(.PayloadCommitmentMismatch)
+}

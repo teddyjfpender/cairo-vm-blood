@@ -1,0 +1,81 @@
+namespace starknet
+
+priv fn queued(nonce: u64, tip: u64, id: u64) -> StoredTransaction {
+    let tx = example_tx(tip)
+    tx.nonce = felt(nonce)
+    let v = InvokeV3 { tx: move tx, sender_address: felt(42), calldata: [felt(19)] }
+    StoredTransaction {
+        hash: felt(id), contract_address: felt(42), arrived_at: id, payload: .Invoke(move v)
+    }
+}
+
+test "durable pool gates publication on group commit and replays gaps and replacements" {
+    provide { std.sim.SimDisk, std.sys.SimFs } {
+        let config = PoolLimits { max_transactions: 64, max_bytes: 1048576 }
+        let net = test_relay_network()
+        let path = "/pool"
+        let z = felt(0)
+        {
+            let q = DurablePool.open(path, net, config, .Strict)?
+            defer q.discard()
+            assert q.stage(queued(1, 10, 1), z, 1)? is .None
+            assert (try q.peek()) is .Err(.Uncommitted)
+            assert q.stage(queued(0, 1, 2), z, 2)? is .None
+            assert q.stage(queued(0, 2, 3), z, 3)? == .Some(felt(2))
+            assert q.pending() == 3
+            assert q.commit()? == 1
+            assert q.len()? == 2 && q.ready_accounts()? == 1
+            assert q.find(felt(2))? is .None
+            assert q.peek()? is .Some(first) && first.hash == felt(3)
+            assert q.stage_advance(felt(42), felt(1))? == 1
+            assert q.commit()? == 2
+            assert q.peek()? is .Some(second) && second.hash == felt(1)
+            let _ = q.stage(queued(2, 45, 4), felt(1), 10)?
+            // Leave one operation uncommitted when discarding the handle.
+        }
+        std.sim.Disk.crash(7)
+        {
+            let q = DurablePool.open(path, net, config, .Strict)?
+            defer q.discard()
+            assert q.sequence() == 2 && q.pending() == 0
+            assert q.len()? == 1 && q.peek()? is .Some(first) && first.hash == felt(1)
+            assert q.find(felt(4))? is .None
+            assert q.stage_remove(felt(1))?
+            assert !q.stage_remove(felt(1))?
+            assert q.commit()? == 3
+        }
+        let q = DurablePool.open(path, net, config, .Strict)?
+        defer q.discard()
+        assert q.len()? == 0 && q.charged_bytes()? == 0 && q.sequence() == 3
+    }
+}
+
+test "durable pool never publishes an uncertain write" {
+    provide { std.sim.SimDisk, std.sys.SimFs } {
+        let config = PoolLimits { max_transactions: 64, max_bytes: 1048576, ttl_ms: 100 }
+        let net = test_relay_network()
+        {
+            let q = DurablePool.open("/partial", net, config, .Strict)?
+            defer q.discard()
+            let _ = q.stage(queued(0, 1, 80), felt(0), 100)?
+            let _ = q.commit()?
+            let _ = q.stage(queued(1, 2, 99), felt(0), 100)?
+            std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 1 })
+            let result: Option<u64> = try { q.commit()? }
+            assert result.is_none()
+            assert (try q.peek()) is .Err(.WriteFailed)
+            assert (try q.len()) is .Err(.WriteFailed)
+            assert (try q.stage_remove(felt(80))) is .Err(.WriteFailed)
+        }
+        std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0 })
+        std.sim.Disk.crash(1)
+        let q = DurablePool.open("/partial", net, config, .Strict)?
+        defer q.discard()
+        assert q.len()? == 1 && q.find(felt(99))? is .None
+        assert q.stage_expired(179, 1)? == 0
+        assert q.stage_expired(180, 1)? == 0
+        assert q.stage_expired(181, 1)? == 1
+        let _ = q.commit()?
+        assert q.len()? == 0
+    }
+}

@@ -1,0 +1,158 @@
+namespace proposal
+
+pub const INPUTS_MAGIC: [u8; 12] = b"SNCV/INPUTS\x00"
+pub const INPUTS_WITHOUT_ENTRY_BYTES: u64 = 362
+pub const INPUTS_WITH_ENTRY_BYTES: u64 = 402
+
+@derive(Eq)
+pub struct GasPrices {
+    pub eth_l1_gas_price: starknet.U128
+    pub strk_l1_gas_price: starknet.U128
+    pub eth_l1_data_gas_price: starknet.U128
+    pub strk_l1_data_gas_price: starknet.U128
+    pub eth_l2_gas_price: starknet.U128
+    pub strk_l2_gas_price: starknet.U128
+}
+
+/// The decimal scale is part of the committed input.
+@derive(Copy, Eq)
+pub struct L1Quote {
+    pub l1_gas_price: starknet.U128
+    pub l1_data_gas_price: starknet.U128
+    pub strk_per_eth_value: starknet.U128
+    pub strk_per_eth_decimals: u32
+}
+
+@derive(Copy, Eq, Show)
+pub enum L1DaMode { Calldata, Blob }
+
+@derive(Copy, Eq, Show)
+pub enum FeeMode { Skip, Charge }
+
+@derive(Copy, Eq, Show)
+pub enum ClassRuntime { Vm }
+
+@derive(Copy, Eq)
+pub struct BlockHashEntry {
+    pub number: u64
+    pub hash: starknet.Felt
+}
+
+@derive(Eq)
+pub struct CandidateInputs {
+    pub chain_id: starknet.Felt
+    pub genesis_block_hash: starknet.Felt
+    pub execution_profile: [u8; 48]
+    pub height: u64
+    pub parent_block_hash: starknet.Felt
+    pub timestamp: u64
+    pub sequencer_address: starknet.Felt
+    pub gas_prices: GasPrices
+    pub l1_quote: L1Quote
+    pub l1_da_mode: L1DaMode
+    pub protocol_version: [u8; 4]
+    pub block_hash_n_minus_10: Option<BlockHashEntry> = .None
+    pub fee_mode: FeeMode = .Charge
+    pub class_runtime: ClassRuntime = .Vm
+}
+
+priv fn check_entry(height: u64, entry: Option<BlockHashEntry>) fails { Error } {
+    if height == 0 { fail .InvalidHeight }
+    match entry {
+        .None => { if height >= 10 { fail .BlockHashEntry } }
+        .Some(e) => { if height < 10 || e.number != height - 10 { fail .BlockHashEntry } }
+    }
+}
+
+/// Append a complete inputs frame, preserving the prefix on failure.
+pub fn CandidateInputs.encode_into(x: CandidateInputs, mut out: Vec<u8>) fails { Error } {
+    check_entry(x.height, x.block_hash_n_minus_10)?
+    let start = out.len()
+    errdefer out.truncate(start)
+    out.reserve_u8(if x.height < 10 { INPUTS_WITHOUT_ENTRY_BYTES } else { INPUTS_WITH_ENTRY_BYTES })
+    put_header(mut out, INPUTS_MAGIC)
+    put_word(mut out, x.chain_id, true)?
+    put_word(mut out, x.genesis_block_hash, true)?
+    out.push_bytes(x.execution_profile)
+    out.push_u64_be(x.height)
+    put_word(mut out, x.parent_block_hash, true)?
+    out.push_u64_be(x.timestamp)
+    put_word(mut out, x.sequencer_address, true)?
+    put_128(mut out, x.gas_prices.eth_l1_gas_price)
+    put_128(mut out, x.gas_prices.strk_l1_gas_price)
+    put_128(mut out, x.gas_prices.eth_l1_data_gas_price)
+    put_128(mut out, x.gas_prices.strk_l1_data_gas_price)
+    put_128(mut out, x.gas_prices.eth_l2_gas_price)
+    put_128(mut out, x.gas_prices.strk_l2_gas_price)
+    put_128(mut out, x.l1_quote.l1_gas_price)
+    put_128(mut out, x.l1_quote.l1_data_gas_price)
+    put_128(mut out, x.l1_quote.strk_per_eth_value)
+    out.push_u32_be(x.l1_quote.strk_per_eth_decimals)
+    out.push_byte(match x.l1_da_mode { .Calldata => 0, .Blob => 1 })
+    out.push_bytes(x.protocol_version)
+    match x.block_hash_n_minus_10 {
+        .None => out.push_byte(0)
+        .Some(e) => {
+            out.push_byte(1)
+            out.push_u64_be(e.number)
+            put_word(mut out, e.hash, true)?
+        }
+    }
+    out.push_byte(match x.fee_mode { .Skip => 0, .Charge => 1 })
+    out.push_byte(match x.class_runtime { .Vm => 0 })
+}
+
+pub fn CandidateInputs.encode(x: CandidateInputs) -> Vec<u8> fails { Error } {
+    let out: Vec<u8> = []
+    x.encode_into(mut out)?
+    move out
+}
+
+pub fn CandidateInputs.decode(bytes: [u8]) -> CandidateInputs fails { Error } {
+    let r = Reader { bytes }
+    read_header(mut r, INPUTS_MAGIC)?
+    let chain_id = read_word(mut r)?
+    let genesis_block_hash = read_word(mut r)?
+    let execution_profile = read_id(mut r)?
+    let height = read_be64(mut r)?
+    let parent_block_hash = read_word(mut r)?
+    let timestamp = read_be64(mut r)?
+    let sequencer_address = read_word(mut r)?
+    let gas_prices = GasPrices {
+        eth_l1_gas_price: read_be128(mut r)?, strk_l1_gas_price: read_be128(mut r)?,
+        eth_l1_data_gas_price: read_be128(mut r)?, strk_l1_data_gas_price: read_be128(mut r)?,
+        eth_l2_gas_price: read_be128(mut r)?, strk_l2_gas_price: read_be128(mut r)?
+    }
+    let l1_quote = L1Quote {
+        l1_gas_price: read_be128(mut r)?, l1_data_gas_price: read_be128(mut r)?,
+        strk_per_eth_value: read_be128(mut r)?, strk_per_eth_decimals: read_be32(mut r)?
+    }
+    let l1_da_mode: L1DaMode = match read_byte(mut r)? {
+        0 => .Calldata, 1 => .Blob, _ => { fail .BadEnum }
+    }
+    let protocol_version = [0u8; 4]
+    let _ = std.slice.copy_bytes(mut protocol_version, read_take(mut r, 4)?)
+    let entry: Option<BlockHashEntry> = if read_present(mut r)? {
+        .Some(BlockHashEntry { number: read_be64(mut r)?, hash: read_word(mut r)? })
+    } else { .None }
+    let fee_mode: FeeMode = match read_byte(mut r)? {
+        0 => .Skip, 1 => .Charge, _ => { fail .BadEnum }
+    }
+    if read_byte(mut r)? != 0 { fail .BadEnum }
+    read_finish(r)?
+    check_entry(height, entry)?
+    CandidateInputs {
+        chain_id, genesis_block_hash, execution_profile, height, parent_block_hash,
+        timestamp, sequencer_address, gas_prices: move gas_prices, l1_quote: move l1_quote,
+        l1_da_mode, protocol_version, block_hash_n_minus_10: entry, fee_mode
+    }
+}
+
+pub fn CandidateInputs.id(x: CandidateInputs) -> [u8; 48] fails { Error } {
+    identity(DOMAIN_EXECUTION, x.encode()?)
+}
+
+pub fn inputs_id_of(bytes: [u8]) -> [u8; 48] fails { Error } {
+    let _ = CandidateInputs.decode(bytes)?
+    identity(DOMAIN_EXECUTION, bytes)
+}

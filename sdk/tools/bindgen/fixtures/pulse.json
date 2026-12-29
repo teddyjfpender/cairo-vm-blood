@@ -1,0 +1,11 @@
+[
+  {
+    "type": "event",
+    "name": "pulse::Event",
+    "kind": "struct",
+    "members": [
+      {"name": "sequence", "type": "core::integer::u64", "kind": "key"},
+      {"name": "message", "type": "core::byte_array::ByteArray", "kind": "data"}
+    ]
+  }
+]

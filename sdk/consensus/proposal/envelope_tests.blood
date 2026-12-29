@@ -1,0 +1,78 @@
+namespace proposal
+
+test "v1 outer value identity matches the reference envelope" {
+    let payload = encode([test_deploy(), test_declare(), test_invoke()], TEST_LIMITS)?
+    let result = test_result_classes()?
+    result.classes_id = test_both().id(TEST_LIMITS)?
+    let envelope = ValueEnvelope {
+        genesis: [1u8; 48], height: 10, parent: [2u8; 48], manifest: [3u8; 48],
+        candidate: CandidateId {
+            payload: payload_digest(payload), inputs: test_inputs_h10().id()?, result: result.id()?
+        }
+    }
+    let bytes = envelope.encode()?
+    assert bytes.len() == 304
+    assert ValueEnvelope.decode(bytes)? == envelope
+    assert bytes[160..].eq(envelope.candidate.to_bytes())
+    assert value_id_of(bytes)? == envelope.id()?
+    assert std.enc.hex_str(envelope.id()?) == "04cd6947aa969ad0e0fb2b1c1663236f15cb6df1c454abece464b8804e7af86848930523fe2374d03a2d17dcc9180d0f"
+    for i in 0u64..bytes.len() {
+        let partial: Option<ValueEnvelope> = try ValueEnvelope.decode(bytes[..i])
+        assert partial.is_none()
+    }
+    bytes.push_byte(0)
+    assert (try value_id_of(bytes)) is .Err(.Trailing)
+    bytes.truncate(304)
+    for at in [0u64, 4, 5, 6, 7] {
+        let bad = bytes.clone()
+        bad[at] = 255
+        let value: Option<ValueEnvelope> = try ValueEnvelope.decode(bad)
+        assert value.is_none()
+    }
+    bytes[63] = 0
+    assert (try value_id_of(bytes)) is .Err(.InvalidHeight)
+    envelope.height = 0
+    assert (try envelope.id()) is .Err(.InvalidHeight)
+}
+
+test "linkage checks compare frame heights, count, byte commitments and envelope identities" {
+    let payload = encode([], TEST_LIMITS)?
+    let inputs = test_inputs().encode()?
+    let classes = ClassesFrame {}.encode(TEST_LIMITS)?
+    let result = test_result()?.encode()?
+    let frames = CandidateFrames { payload, inputs, classes, result }
+    let envelope = ValueEnvelope {
+        genesis: [1u8; 48], height: 1, parent: [1u8; 48], manifest: [2u8; 48],
+        candidate: frames.id(TEST_LIMITS)?
+    }
+    envelope.check_frames(frames, TEST_LIMITS)?
+    let other = test_inputs_h10().encode()?
+    let wrong_height = CandidateFrames { payload, inputs: other, classes, result }
+    assert (try envelope.check_frames(wrong_height, TEST_LIMITS)) is .Err(.HeightMismatch)
+    let other_payload = encode([test_invoke()], TEST_LIMITS)?
+    let wrong_count = CandidateFrames { payload: other_payload, inputs, classes, result }
+    assert (try wrong_count.id(TEST_LIMITS)) is .Err(.TransactionCountMismatch)
+    let altered = test_result()?
+    altered.transaction_count = 1
+    let updated = altered.encode()?
+    let wrong_commitment = CandidateFrames { payload: other_payload, inputs, classes, result: updated }
+    assert (try wrong_commitment.id(TEST_LIMITS)) is .Err(.PayloadCommitmentMismatch)
+    let other_classes = test_classes().encode(TEST_LIMITS)?
+    let wrong_classes = CandidateFrames { payload, inputs, classes: other_classes, result }
+    assert (try wrong_classes.id(TEST_LIMITS)) is .Err(.ClassesIdMismatch)
+    envelope.height = 2
+    assert (try envelope.check_frames(frames, TEST_LIMITS)) is .Err(.HeightMismatch)
+    envelope.height = 1
+    envelope.candidate.result[0] ^= 1
+    assert (try envelope.check_frames(frames, TEST_LIMITS)) is .Err(.CandidateIdMismatch)
+}
+
+test "peer diagnostics preserve v1 error categories and limit detail" {
+    assert Error.BadMagic.code() == "unknown_magic"
+    assert Error.NonCanonicalFelt.code() == "non_canonical_felt"
+    assert Error.EmptyProofFacts.code() == "inconsistent_field"
+    assert Error.Transactions.code() == "limit_exceeded"
+    assert Error.Transactions.limit() == .Some("transactions")
+    assert Error.MigratedClasses.limit() == .Some("migrated_classes")
+    assert Error.BadOption.limit().is_none()
+}
