@@ -1,0 +1,244 @@
+namespace starknet
+
+priv fn rpc_fixture(json: str) -> RpcResult fails { RpcError } {
+    Rpc.chain_id().decode(1, "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":$json}")?
+}
+
+test "RPC batch replies are ordered by request and preserve remote errors" {
+    let req = Rpc.block_number()
+    let batch = RpcBatch.new(42)
+    assert batch.push(req)? == 42
+    assert batch.push(req)? == 43
+    let wire = batch.encode()?
+    assert wire == r#"[{"jsonrpc":"2.0","id":42,"method":"starknet_blockNumber","params":[]},{"jsonrpc":"2.0","id":43,"method":"starknet_blockNumber","params":[]}]"#
+    let result = batch.decode(r#"[{"jsonrpc":"2.0","id":43,"result":7},{"jsonrpc":"2.0","id":42,"error":{"code":-32602,"message":"bad","data":null}}]"#)?
+    assert result[0] is .Err(e) && e.code == -32602 && e.data == .Some("null")
+    assert result[1] is .Ok(r) && r.id == 43 && r.as_u64()? == 7
+}
+
+test "RPC single results distinguish protocol errors from server errors" {
+    let req = Rpc.chain_id()
+    let response = req.decode(1, r#" {"jsonrpc":"2.0","id":1,"result":"0x1"} "#)?
+    assert response.as_felt()? == felt(1)
+    assert response.json() == r#""0x1""#
+    assert req.method() == "starknet_chainId"
+    assert req.parameters() == "[]"
+    let err = try req.decode(1, r#"{"id":1,"jsonrpc":"2.0","error":{"code":24,"message":"Block not found","data":{"retry":false}}}"#)
+    assert err is .Err(.Remote(e)) && e.id == 1 && e.code == 24 && e.message == "Block not found" && e.data == .Some(r#"{"retry":false}"#)
+    let mismatch = try req.decode(2, r#"{"id":1,"jsonrpc":"2.0","error":{"code":24,"message":"missing"}}"#)
+    assert mismatch is .Err(.UnexpectedId(1))
+    assert rpc_fixture("null")?.json() == "null"
+}
+
+test "RPC rejects invalid envelopes, duplicate escaped fields and trailing input" {
+    let req = Rpc.block_number()
+    let bad: Vec<str> = [
+        "",
+        "[]",
+        "{}",
+        r#"{"jsonrpc":"1.0","id":1,"result":1}"#,
+        r#"{"jsonrpc":"2.0","id":1}"#,
+        r#"{"jsonrpc":"2.0","id":1,"error":null}"#,
+        r#"{"jsonrpc":"2.0","id":1,"result":1,"error":null}"#,
+        r#"{"jsonrpc":"2.0","id":1,"error":{"code":0.5,"message":"x"}}"#,
+        r#"{"jsonrpc":"2.0","id":1,"error":{"code":0,"message":3}}"#,
+        r#"{"jsonrpc":"2.0","id":"1","result":1}"#,
+        r#"{"jsonrpc":"2.0","id":1.0,"result":1}"#,
+        r#"{"jsonrpc":"2.0","id":1e0,"result":1}"#,
+        r#"{"jsonrpc":"2.0","id":18446744073709551616,"result":1}"#,
+        r#"{"jsonrpc":"2.0","id":1,"id":1,"result":1}"#,
+        r#"{"jsonrpc":"2.0","id":1,"result":1,"r\u0065sult":2}"#,
+        r#"{"jsonrpc":"2.0","id":1,"result":{"a":1,"\u0061":2}}"#,
+        r#"{"jsonrpc":"2.0","id":1,"result":{"a":1,}}"#,
+        r#"{"jsonrpc":"2.0","id":1,"result":1}{}"#,
+        r#"{"jsonrpc":"2.0","id":1,"result":"\ud800"}"#
+    ]
+    for json in bad { assert (try req.decode(1, json)).is_err() }
+    let invalid: Vec<u8> = [255]
+    assert (try req.decode_bytes(1, invalid)).is_err()
+    let nested = ""
+    for _ in 0..129 { nested.push("[") }
+    for _ in 0..129 { nested.push("]") }
+    assert (try rpc_fixture(nested)).is_err()
+    let doc = "{"
+    for i in 0..1025 {
+        if i > 0 { doc.push(",") }
+        doc.push("\"$i\":1")
+    }
+    doc.push("}")
+    assert (try rpc_fixture(doc)) is .Err(.Limit)
+}
+
+test "RPC batches reject empty, duplicate, missing, unknown and overflowing IDs" {
+    let batch = RpcBatch.new(3)
+    assert batch.is_empty()
+    assert (try batch.encode()).is_err()
+    assert (try batch.decode("[]")).is_err()
+    assert batch.push(Rpc.block_number())? == 3
+    assert batch.push(Rpc.chain_id())? == 4
+    let first = r#"{"jsonrpc":"2.0","id":3,"result":7}"#
+    let unknown = r#"{"jsonrpc":"2.0","id":2,"result":7}"#
+    assert (try batch.decode("[$first,$first]")) is .Err(.DuplicateId(3))
+    assert (try batch.decode("[$first]")) is .Err(.MissingId(4))
+    assert (try batch.decode("[$unknown]")) is .Err(.UnexpectedId(2))
+    assert (try batch.decode(first)) is .Err(.InvalidEnvelope)
+    let high = RpcBatch.new(std.u64.MAX)
+    assert high.push(Rpc.block_number())? == std.u64.MAX
+    let before = high.encode()?
+    assert (try high.push(Rpc.chain_id())) is .Err(.Limit)
+    assert high.len() == 1 && high.encode()? == before
+    let replies = high.decode(r#"[{"id":18446744073709551615,"jsonrpc":"2.0","result":1}]"#)?
+    assert replies[0] is .Ok(r) && r.as_u64()? == 1
+}
+
+test "RPC builder signatures and wire encodings match the Starknet method names" {
+    let index = Rpc.get_transaction_by_block_id_and_index(.Hash(felt(16)), 9, .IncludeProofFacts)?
+    assert index.method() == "starknet_getTransactionByBlockIdAndIndex"
+    assert index.parameters() == r#"{"block_id":{"block_hash":"0x10"},"index":9,"response_flags":["INCLUDE_PROOF_FACTS"]}"#
+    let call = Call { to: felt(1), selector: felt(2), calldata: [felt(3), felt(4)] }
+    assert Rpc.call(call, .Latest)?.parameters() == r#"{"request":{"contract_address":"0x1","entry_point_selector":"0x2","calldata":["0x3","0x4"]},"block_id":"latest"}"#
+    assert Rpc.get_block_with_txs(.Number(3), .Standard)?.parameters() == r#"{"block_id":{"block_number":3}}"#
+    assert Rpc.get_block_with_tx_hashes(.L1Accepted)?.parameters() == r#"{"block_id":"l1_accepted"}"#
+    assert Rpc.get_block_with_receipts(.PreConfirmed, .Standard)?.parameters() == r#"{"block_id":"pre_confirmed"}"#
+    assert Rpc.get_nonce(.Latest, felt(7))?.parameters() == r#"{"block_id":"latest","contract_address":"0x7"}"#
+    assert Rpc.get_storage_at(felt(1), felt(2), .Latest)?.parameters() == r#"{"contract_address":"0x1","key":"0x2","block_id":"latest"}"#
+    assert Rpc.get_storage_with_metadata(felt(1), felt(2), .Latest)?.parameters() == r#"{"contract_address":"0x1","key":"0x2","block_id":"latest","response_flags":["INCLUDE_LAST_UPDATE_BLOCK"]}"#
+    assert Rpc.trace_block_transactions(.Latest, .ReturnInitialReads)?.parameters() == r#"{"block_id":"latest","trace_flags":["RETURN_INITIAL_READS"]}"#
+    let proof = StorageProofRequest {
+        class_hashes: [felt(1)]
+        contract_addresses: [felt(2)]
+        contracts_storage_keys: [ContractStorageKeys { contract_address: felt(3), storage_keys: [felt(4)] }]
+    }
+    assert Rpc.get_storage_proof(.Latest, proof)?.parameters() == r#"{"block_id":"latest","class_hashes":["0x1"],"contract_addresses":["0x2"],"contracts_storage_keys":[{"contract_address":"0x3","storage_keys":["0x4"]}]}"#
+    assert (try Rpc.get_storage_proof(.PreConfirmed, proof)).is_err()
+    assert (try Rpc.trace_block_transactions(.PreConfirmed, .Standard)).is_err()
+    let bad = Felt { a: 0, d: std.u64.MAX }
+    assert (try Rpc.get_class(.Latest, bad)).is_err()
+    assert (try Rpc.get_nonce(.Latest, bad)).is_err()
+    assert (try Rpc.get_storage_at(felt(0), bad, .Latest)).is_err()
+}
+
+test "RPC read and message request builders emit one JSON document each" {
+    let hash = felt(2)
+    let digest: [u8; 32] = [0; 32]
+    let message = MsgFromL1 {
+        from_address: [0; 20]
+        to_address: hash
+        entry_point_selector: hash
+        payload: []
+    }
+    let requests: Vec<RpcRequest> = [
+        Rpc.spec_version(), Rpc.block_number(), Rpc.block_hash_and_number(), Rpc.chain_id(), Rpc.syncing(),
+        Rpc.get_state_update(.Latest)?, Rpc.get_state_update_for(.Latest, [hash])?,
+        Rpc.get_messages_status(digest)?, Rpc.get_transaction_status(hash)?,
+        Rpc.get_transaction_by_hash(hash, .Standard)?, Rpc.get_transaction_receipt(hash)?,
+        Rpc.get_class(.Latest, hash)?, Rpc.get_class_hash_at(.Latest, hash)?, Rpc.get_class_at(.Latest, hash)?,
+        Rpc.get_block_transaction_count(.Latest)?, Rpc.trace_transaction(hash)?,
+        Rpc.estimate_message_fee(message, .Latest)?
+    ]
+    for req in requests {
+        let body = req.encode(9)?
+        let c = rpc_document(body, RPC_MAX_REQUEST_BYTES)?
+        assert c.field("method")?.as_str()? == req.method()
+        assert c.field("id")?.as_u64()? == 9
+    }
+    assert requests[7].parameters().contains("0x0000000000000000000000000000000000000000000000000000000000000000")
+    assert requests[16].parameters().contains("0x0000000000000000000000000000000000000000")
+}
+
+test "RPC broadcast discriminators and query versions are checked before submission" {
+    let bound = ResourceBounds.new(100, 1)
+    let tx = TxV3 {
+        nonce: felt(0)
+        resource_bounds: ResourceBoundsMapping { l1_gas: bound, l2_gas: bound, l1_data_gas: bound }
+    }
+    let invocation = InvokeV3 { tx: tx.clone(), sender_address: felt(4), calldata: [felt(5)] }
+    let declaration = DeclareV3 {
+        tx: tx.clone(), sender_address: felt(4), compiled_class_hash: felt(5),
+        contract_class: FlattenedSierraClass { sierra_program: [felt(1)], entry_points_by_type: EntryPointsByType {}, abi: "[]" }
+    }
+    let deployment = DeployAccountV3 {
+        tx: move tx, class_hash: felt(4), contract_address_salt: felt(5), constructor_calldata: []
+    }
+    let signature: Vec<Felt> = [felt(1), felt(2)]
+    let invoke = invocation.broadcast_json(signature, false)?
+    let declare = declaration.broadcast_json(signature, false)?
+    let deploy = deployment.broadcast_json(signature, false)?
+    let query = invocation.broadcast_json(signature, true)?
+    assert invocation.submission_request(signature)?.encode(7)? == Rpc.add_invoke_transaction(invoke)?.encode(7)?
+    assert declaration.submission_request(signature)?.encode(7)? == Rpc.add_declare_transaction(declare)?.encode(7)?
+    assert deployment.submission_request(signature)?.encode(7)? == Rpc.add_deploy_account_transaction(deploy)?.encode(7)?
+    assert (try Rpc.add_invoke_transaction(r#"{"type":"INVOKE","version":"0x3"}"#)).is_err()
+    assert Rpc.add_invoke_transaction(invoke)?.parameters() == "{\"invoke_transaction\":$invoke}"
+    assert Rpc.add_declare_transaction(declare)?.parameters() == "{\"declare_transaction\":$declare}"
+    assert Rpc.add_deploy_account_transaction(deploy)?.parameters() == "{\"deploy_account_transaction\":$deploy}"
+    assert (try Rpc.add_invoke_transaction(query)).is_err()
+    assert (try Rpc.add_invoke_transaction(deploy)).is_err()
+    assert (try Rpc.add_invoke_transaction("$invoke,$invoke")).is_err()
+    let flags = SimulationFlags { skip_validate: true, skip_fee_charge: true, return_initial_reads: true }
+    assert (try Rpc.estimate_fee([query.clone()], flags, .Latest)).is_err()
+    let estimate = Rpc.estimate_fee([query.clone()], SimulationFlags {}, .Latest)?
+    assert estimate.parameters() == "{\"request\":[$query],\"simulation_flags\":[],\"block_id\":\"latest\"}"
+    let simulation = Rpc.simulate_transactions(.Latest, [query.clone(), deploy.clone()], flags)?
+    assert simulation.parameters() == "{\"block_id\":\"latest\",\"transactions\":[$query,$deploy],\"simulation_flags\":[\"SKIP_VALIDATE\",\"SKIP_FEE_CHARGE\",\"RETURN_INITIAL_READS\"]}"
+}
+
+test "RPC borrowed result slices keep exact whitespace and escapes inside the value" {
+    let req = Rpc.get_block_with_tx_hashes(.Latest)?
+    let wire = "  { \"result\" : { \"value\": \"\\u0061\" }  , \"id\": 15, \"jsonrpc\": \"2.0\" }   "
+    let raw = req.result_bytes(15, wire)?
+    assert std.text.from_utf8_slice(raw)? == r#"{ "value": "\u0061" }"#
+    assert std.json.Cursor.new(raw).field("value")?.as_str()? == "a"
+    let out = "prefix"
+    req.encode_into(15, mut out)?
+    assert out == "prefix${req.encode(15)?}"
+    for id in [0u64, 9, 10, 99, 100, std.u64.MAX] {
+        assert rpc_size(req, id) == req.encode(id)?.len()
+    }
+}
+
+test "RPC batch maximum and cardinality are enforced" {
+    let batch = RpcBatch.new(0)
+    let req = Rpc.chain_id()
+    for i in 0..RPC_MAX_BATCH { assert batch.push(req)? == i }
+    assert (try batch.push(req)) is .Err(.Limit)
+    assert batch.len() == RPC_MAX_BATCH
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn rpc_warm_encode(req: RpcRequest, mut batch: RpcBatch, mut out: str) fails { RpcError } {
+    batch.reset(7)
+    let _ = batch.push(req)?
+    let _ = batch.push(req)?
+    std.text.clear(mut out)
+    batch.encode_into(mut out)?
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn rpc_warm_decode(mut decoder: RpcDecoder, raw: str, mut out: Vec<Felt>) fails { RpcError } {
+    out.clear()
+    decoder.append_felts(7, raw, mut out)?
+}
+
+test "RPC hot buffers accept full-width words without heap allocations or buffer copies" {
+    let call = Call { to: felt(7), selector: felt(8), calldata: [felt(9)] }
+    let request = Rpc.call(call, .Latest)?
+    let batch = RpcBatch.new(1)
+    let _ = batch.push(request)?
+    let _ = batch.push(request)?
+    let encoded = batch.encode()?
+    rpc_warm_encode(request, mut batch, mut encoded)?
+    assert batch.encode()? == encoded
+    let decoder = RpcDecoder.new()
+    let raw = r#"{"jsonrpc":"2.0","id":7,"result":["0x10","0x800000000000011000000000000000000000000000000000000000000000000"]}"#
+    let words: Vec<Felt> = Vec.with_capacity(4)
+    rpc_warm_decode(mut decoder, raw, mut words)?
+    assert words.len() == 2 && words[1] == Felt { a: 0, d: 0x0800000000000011 }
+    let bad = r#"{"jsonrpc":"2.0","id":7,"result":["0x2","invalid"]}"#
+    assert (try decoder.append_felts(7, bad, mut words)) is .Err(.InvalidResult)
+    assert words.len() == 2 && words[0] == felt(16)
+    let duplicate = r#"{"jsonrpc":"2.0","id":7,"id":1,"result":[]}"#
+    assert (try decoder.append_felts(7, duplicate, mut words)) is .Err(.DuplicateField("id"))
+    rpc_warm_decode(mut decoder, raw, mut words)?
+    assert words.len() == 2
+}

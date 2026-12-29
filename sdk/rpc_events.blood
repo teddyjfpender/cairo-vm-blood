@@ -1,0 +1,100 @@
+namespace starknet
+
+pub struct Event {
+    pub from_address: Felt
+    pub keys: Vec<Felt>
+    pub data: Vec<Felt>
+}
+
+pub struct EmittedEvent {
+    pub event: Event
+    pub block_hash: Option<Felt>
+    pub block_number: Option<u64>
+    pub transaction_hash: Felt
+    /// Older nodes may omit the two indexes.
+    pub transaction_index: Option<u64>
+    pub event_index: Option<u64>
+}
+
+pub struct EventsPage {
+    pub events: Vec<EmittedEvent>
+    pub continuation_token: Option<str>
+}
+
+/// Pull-based pagination. Retry a failed transport with the same request. Only
+/// accept() advances the token. Bound the page count even if a peer cycles.
+pub struct EventPager {
+    priv filter: EventFilter
+    priv chunk_size: u64
+    priv token: Option<str>
+    priv remaining: u64
+    priv done: bool
+}
+
+pub fn EventPager.new(move filter: EventFilter, chunk_size: u64, max_pages: u64)
+    -> EventPager fails { RpcError } {
+    EventPager.resume(move filter, chunk_size, max_pages, .None)?
+}
+
+pub fn EventPager.resume(move filter: EventFilter, chunk_size: u64, max_pages: u64, move token: Option<str>)
+    -> EventPager fails { RpcError } {
+    if chunk_size == 0 || chunk_size > RPC_MAX_ITEMS { fail .InvalidArgument("chunk_size") }
+    if max_pages == 0 { fail .InvalidArgument("max_pages") }
+    if token is .Some(t) && t.len() > 65536 { fail .Limit }
+    EventPager { filter: move filter, chunk_size, token: move token, remaining: max_pages, done: false }
+}
+
+pub fn EventPager.token(pager: EventPager) -> Option<str> { pager.token.clone() }
+
+pub fn EventPager.next_request(pager: EventPager) -> Option<RpcRequest> fails { RpcError } {
+    if pager.done { return .None }
+    if pager.remaining == 0 { fail .Limit }
+    .Some(Rpc.get_events(pager.filter, pager.token, pager.chunk_size)?)
+}
+
+pub fn EventPager.accept(mut pager: EventPager, page: EventsPage) fails { RpcError } {
+    if pager.done || pager.remaining == 0 { fail .Limit }
+    if page.events.len() > pager.chunk_size { fail .InvalidResult }
+    if page.continuation_token is .Some(token) {
+        if token.len() > 65536 { fail .Limit }
+        if page.continuation_token == pager.token { fail .InvalidResult }
+    }
+    pager.done = page.continuation_token.is_none()
+    pager.token = page.continuation_token.clone()
+    pager.remaining -= 1
+}
+
+priv fn rpc_event(c: std.json.Cursor, mut remaining: u64) -> Event fails { RpcError } {
+    let address = rpc_as_felt(rpc_get(c, "from_address")?)?
+    if !valid_address(address) { fail .InvalidResult }
+    Event {
+        from_address: address
+        keys: rpc_felts(rpc_get(c, "keys")?, mut remaining)?
+        data: rpc_felts(rpc_get(c, "data")?, mut remaining)?
+    }
+}
+
+priv fn rpc_emitted(c: std.json.Cursor, mut remaining: u64) -> EmittedEvent fails { RpcError } {
+    EmittedEvent {
+        event: rpc_event(c, mut remaining)?
+        block_hash: rpc_opt_felt(c, "block_hash")?
+        block_number: rpc_opt_u64(c, "block_number")?
+        transaction_hash: rpc_as_felt(rpc_get(c, "transaction_hash")?)?
+        transaction_index: rpc_opt_u64(c, "transaction_index")?
+        event_index: rpc_opt_u64(c, "event_index")?
+    }
+}
+
+pub fn RpcResult.events(r: RpcResult) -> EventsPage fails { RpcError } {
+    let c = r.cursor()
+    let token = rpc_opt_str(c, "continuation_token")?
+    if token is .Some(value) && value.len() > 65536 { fail .Limit }
+    let rows = rpc_get(c, "events")?
+    let remaining = RPC_MAX_ITEMS
+    let events: Vec<EmittedEvent> = []
+    while rpc_element(mut rows)? is .Some(row) {
+        if events.len() >= RPC_MAX_ITEMS { fail .Limit }
+        events.push(rpc_emitted(row, mut remaining)?)
+    }
+    EventsPage { events: move events, continuation_token: move token }
+}

@@ -1,0 +1,48 @@
+namespace starknet
+
+test "RPC WebSocket request names and L2 filters follow subscription schemas" {
+    let heads = Rpc.subscribe_new_heads(.Some(.Number(77)))?
+    assert heads.encode(1)? == r#"{"jsonrpc":"2.0","id":1,"method":"starknet_subscribeNewHeads","params":{"block_id":{"block_number":77}}}"#
+    let events = Rpc.subscribe_events(EventSubscription {
+        addresses: [felt(2)]
+        keys: [[], [felt(3)]]
+        block_id: .Some(.Latest)
+        finality: .Some(.AcceptedOnL2)
+    })?
+    assert events.encode(2)? == r#"{"jsonrpc":"2.0","id":2,"method":"starknet_subscribeEvents","params":{"from_address":"0x2","keys":[[],["0x3"]],"block_id":"latest","finality_status":"ACCEPTED_ON_L2"}}"#
+    let filter = TransactionSubscription {
+        senders: [felt(1)]
+        statuses: [.Received, .Candidate]
+        details: .IncludeProofFacts
+    }
+    let txs = Rpc.subscribe_new_transactions(filter)?
+    assert txs.encode(3)? == r#"{"jsonrpc":"2.0","id":3,"method":"starknet_subscribeNewTransactions","params":{"finality_status":["RECEIVED","CANDIDATE"],"sender_address":["0x1"],"tags":["INCLUDE_PROOF_FACTS"]}}"#
+    assert (try Rpc.subscribe_new_transaction_receipts(filter)).is_err()
+    let receipts = Rpc.subscribe_new_transaction_receipts(TransactionSubscription {})?
+    assert receipts.encode(4)? == r#"{"jsonrpc":"2.0","id":4,"method":"starknet_subscribeNewTransactionReceipts","params":{}}"#
+    assert (try Rpc.subscribe_new_heads(.Some(.PreConfirmed))).is_err()
+    assert (try Rpc.subscribe_events(EventSubscription { finality: .Some(.AcceptedOnL1) })).is_err()
+    assert (try Rpc.subscribe_new_transactions(TransactionSubscription { statuses: [.Candidate, .Candidate] })).is_err()
+}
+
+test "RPC stream routing validates string subscription IDs, notification kinds and reorg ranges" {
+    let request = Rpc.subscribe_transaction_status(felt(9))?
+    let active = request.decode(3, r#"{"jsonrpc":"2.0","id":3,"result":"a\"1"}"#)?
+    assert active.id() == "a\"1"
+    assert active.unsubscribe()?.parameters() == r#"{"subscription_id":"a\"1"}"#
+    let notice = r#"{"jsonrpc":"2.0","method":"starknet_subscriptionTransactionStatus","params":{"subscription_id":"a\"1","result":{"transaction_hash":"0x9","status":{"finality_status":"RECEIVED"}}}}"#
+    let (hash, status) = active.receive(notice)?.status()?
+    assert hash == felt(9) && status.finality == .Received
+    let other = RpcNotification.decode(notice.replace("a\\\"1", "b"))?
+    assert !active.matches(other)
+    assert (try active.receive(notice.replace("a\\\"1", "b"))).is_err()
+    assert (try active.receive(notice.replace("TransactionStatus", "Events"))).is_err()
+    let reorg = active.receive(r#"{"jsonrpc":"2.0","method":"starknet_subscriptionReorg","params":{"subscription_id":"a\"1","result":{"starting_block_hash":"0x1","starting_block_number":3,"ending_block_hash":"0x2","ending_block_number":4}}}"#)?.reorg()?
+    assert reorg.starting.block_hash == felt(1) && reorg.ending.block_number == 4
+    let single = RpcNotification.decode(r#"{"jsonrpc":"2.0","method":"starknet_subscriptionEvents","params":{"subscription_id":"a","result":{"transaction_hash":"0x9","from_address":"0x1","keys":[],"data":[],"finality_status":"PRE_CONFIRMED"}}}"#)?
+    let (event, finality) = single.event()?
+    assert event.transaction_hash == hash && finality == .PreConfirmed
+    assert (try single.receipt()).is_err()
+    assert (try request.decode(3, r#"{"jsonrpc":"2.0","id":3,"result":4}"#)).is_err()
+    assert (try RpcNotification.decode(notice.replace("\"jsonrpc\"", "\"id\":3,\"jsonrpc\""))).is_err()
+}

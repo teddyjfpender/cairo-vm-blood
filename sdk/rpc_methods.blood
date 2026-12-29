@@ -1,0 +1,347 @@
+namespace starknet
+
+@derive(Copy, Eq, Show)
+pub enum BlockId {
+    Latest
+    L1Accepted
+    PreConfirmed
+    Number { number: u64 }
+    Hash { hash: Felt }
+}
+
+@derive(Copy, Eq, Show)
+pub enum TransactionDetails { Standard, IncludeProofFacts }
+
+@derive(Copy, Eq, Show)
+pub enum TraceDetails { Standard, ReturnInitialReads }
+
+@derive(Copy, Eq, Show)
+pub struct SimulationFlags {
+    pub skip_validate: bool = false
+    pub skip_fee_charge: bool = false
+    pub return_initial_reads: bool = false
+}
+
+pub struct ContractStorageKeys {
+    pub contract_address: Felt
+    pub storage_keys: Vec<Felt>
+}
+
+pub struct StorageProofRequest {
+    pub class_hashes: Vec<Felt> = []
+    pub contract_addresses: Vec<Felt> = []
+    pub contracts_storage_keys: Vec<ContractStorageKeys> = []
+}
+
+pub struct MsgFromL1 {
+    pub from_address: [u8; 20]
+    pub to_address: Felt
+    pub entry_point_selector: Felt
+    pub payload: Vec<Felt>
+}
+
+pub struct EventFilter {
+    pub from_block: Option<BlockId> = .None
+    pub to_block: Option<BlockId> = .None
+    /// Empty matches all addresses. One address uses the legacy scalar form.
+    pub addresses: Vec<Felt> = []
+    /// OR within a position, AND across positions. [] is a wildcard.
+    pub keys: Vec<Vec<Felt>> = []
+}
+
+priv fn rpc_push_felt(mut out: str, value: Felt) fails { RpcError } {
+    if !canonical(value) { fail .InvalidArgument("felt") }
+    out.push("\"")
+    push_hex(mut out, value)
+    out.push("\"")
+}
+
+priv fn rpc_address(value: Felt) fails { RpcError } {
+    if !valid_address(value) { fail .InvalidArgument("address") }
+}
+
+@derive(Copy)
+priv enum RpcWordDomain { Word, Address, StorageKey }
+
+priv fn rpc_push_felts(mut out: str, values: [Felt], domain: RpcWordDomain) fails { RpcError } {
+    if values.len() > RPC_MAX_ITEMS { fail .Limit }
+    out.push("[")
+    for i in 0..values.len() {
+        if out.len() > RPC_MAX_REQUEST_BYTES { fail .Limit }
+        if i != 0 { out.push(",") }
+        if domain is .Address { rpc_address(values[i])? }
+        if domain is .StorageKey && values[i].d >> 59 != 0 { fail .InvalidArgument("storage_keys") }
+        rpc_push_felt(mut out, values[i])?
+    }
+    out.push("]")
+}
+
+priv fn rpc_block(mut out: str, block: BlockId) fails { RpcError } {
+    match block {
+        .Latest => out.push("\"latest\"")
+        .L1Accepted => out.push("\"l1_accepted\"")
+        .PreConfirmed => out.push("\"pre_confirmed\"")
+        .Number(n) => {
+            out.push("{\"block_number\":")
+            std.text.push_u64(mut out, n)
+            out.push("}")
+        }
+        .Hash(hash) => {
+            out.push("{\"block_hash\":")
+            rpc_push_felt(mut out, hash)?
+            out.push("}")
+        }
+    }
+}
+
+priv fn rpc_block_params(block: BlockId) -> str fails { RpcError } {
+    let out = "{\"block_id\":"
+    rpc_block(mut out, block)?
+    out
+}
+
+priv fn rpc_method(name: str, move params: str) -> RpcRequest fails { RpcError } {
+    if params.len() >= RPC_MAX_REQUEST_BYTES { fail .Limit }
+    params.push("}")
+    RpcRequest { name: name.clone(), params: move params }
+}
+
+priv fn rpc_no_params(name: str) -> RpcRequest {
+    RpcRequest { name: name.clone(), params: "[]" }
+}
+
+pub fn Rpc.spec_version() -> RpcRequest { rpc_no_params("starknet_specVersion") }
+
+pub fn Rpc.block_number() -> RpcRequest { rpc_no_params("starknet_blockNumber") }
+
+pub fn Rpc.block_hash_and_number() -> RpcRequest { rpc_no_params("starknet_blockHashAndNumber") }
+
+pub fn Rpc.chain_id() -> RpcRequest { rpc_no_params("starknet_chainId") }
+
+pub fn Rpc.syncing() -> RpcRequest { rpc_no_params("starknet_syncing") }
+
+pub fn Rpc.get_block_with_tx_hashes(block: BlockId) -> RpcRequest fails { RpcError } {
+    rpc_method("starknet_getBlockWithTxHashes", rpc_block_params(block)?)?
+}
+
+priv fn rpc_tx_details(name: str, move params: str, details: TransactionDetails)
+    -> RpcRequest fails { RpcError } {
+    if details is .IncludeProofFacts {
+        params.push(",\"response_flags\":[\"INCLUDE_PROOF_FACTS\"]")
+    }
+    rpc_method(name, move params)?
+}
+
+pub fn Rpc.get_block_with_txs(block: BlockId, details: TransactionDetails) -> RpcRequest fails { RpcError } {
+    rpc_tx_details("starknet_getBlockWithTxs", rpc_block_params(block)?, details)?
+}
+
+pub fn Rpc.get_block_with_receipts(block: BlockId, details: TransactionDetails) -> RpcRequest fails { RpcError } {
+    rpc_tx_details("starknet_getBlockWithReceipts", rpc_block_params(block)?, details)?
+}
+
+pub fn Rpc.get_block_transaction_count(block: BlockId) -> RpcRequest fails { RpcError } {
+    rpc_method("starknet_getBlockTransactionCount", rpc_block_params(block)?)?
+}
+
+pub fn Rpc.get_state_update(block: BlockId) -> RpcRequest fails { RpcError } {
+    rpc_method("starknet_getStateUpdate", rpc_block_params(block)?)?
+}
+
+pub fn Rpc.get_state_update_for(block: BlockId, addresses: [Felt]) -> RpcRequest fails { RpcError } {
+    let params = rpc_block_params(block)?
+    params.push(",\"contract_addresses\":")
+    rpc_push_felts(mut params, addresses, .Address)?
+    rpc_method("starknet_getStateUpdate", move params)?
+}
+
+priv fn rpc_tx_params(hash: Felt) -> str fails { RpcError } {
+    let out = "{\"transaction_hash\":"
+    rpc_push_felt(mut out, hash)?
+    out
+}
+
+pub fn Rpc.get_transaction_status(hash: Felt) -> RpcRequest fails { RpcError } {
+    rpc_method("starknet_getTransactionStatus", rpc_tx_params(hash)?)?
+}
+
+pub fn Rpc.get_transaction_receipt(hash: Felt) -> RpcRequest fails { RpcError } {
+    rpc_method("starknet_getTransactionReceipt", rpc_tx_params(hash)?)?
+}
+
+pub fn Rpc.get_transaction_by_hash(hash: Felt, details: TransactionDetails) -> RpcRequest fails { RpcError } {
+    rpc_tx_details("starknet_getTransactionByHash", rpc_tx_params(hash)?, details)?
+}
+
+pub fn Rpc.get_transaction_by_block_id_and_index(block: BlockId, index: u64, details: TransactionDetails)
+    -> RpcRequest fails { RpcError } {
+    let params = rpc_block_params(block)?
+    params.push(",\"index\":")
+    std.text.push_u64(mut params, index)
+    rpc_tx_details("starknet_getTransactionByBlockIdAndIndex", move params, details)?
+}
+
+pub fn Rpc.trace_transaction(hash: Felt) -> RpcRequest fails { RpcError } {
+    rpc_method("starknet_traceTransaction", rpc_tx_params(hash)?)?
+}
+
+pub fn Rpc.trace_block_transactions(block: BlockId, details: TraceDetails) -> RpcRequest fails { RpcError } {
+    if block is .PreConfirmed { fail .InvalidArgument("block_id") }
+    let params = rpc_block_params(block)?
+    if details is .ReturnInitialReads { params.push(",\"trace_flags\":[\"RETURN_INITIAL_READS\"]") }
+    rpc_method("starknet_traceBlockTransactions", move params)?
+}
+
+priv fn rpc_contract(name: str, block: BlockId, address: Felt) -> RpcRequest fails { RpcError } {
+    rpc_address(address)?
+    let params = rpc_block_params(block)?
+    params.push(",\"contract_address\":")
+    rpc_push_felt(mut params, address)?
+    rpc_method(name, move params)?
+}
+
+pub fn Rpc.get_class(block: BlockId, class_hash: Felt) -> RpcRequest fails { RpcError } {
+    let params = rpc_block_params(block)?
+    params.push(",\"class_hash\":")
+    rpc_push_felt(mut params, class_hash)?
+    rpc_method("starknet_getClass", move params)?
+}
+
+pub fn Rpc.get_class_at(block: BlockId, address: Felt) -> RpcRequest fails { RpcError } {
+    rpc_contract("starknet_getClassAt", block, address)?
+}
+
+pub fn Rpc.get_class_hash_at(block: BlockId, address: Felt) -> RpcRequest fails { RpcError } {
+    rpc_contract("starknet_getClassHashAt", block, address)?
+}
+
+pub fn Rpc.get_nonce(block: BlockId, address: Felt) -> RpcRequest fails { RpcError } {
+    rpc_contract("starknet_getNonce", block, address)?
+}
+
+priv fn rpc_storage(address: Felt, key: Felt, block: BlockId, metadata: bool) -> RpcRequest fails { RpcError } {
+    rpc_address(address)?
+    if key.d >> 59 != 0 { fail .InvalidArgument("key") }
+    let params = "{\"contract_address\":"
+    rpc_push_felt(mut params, address)?
+    params.push(",\"key\":")
+    rpc_push_felt(mut params, key)?
+    params.push(",\"block_id\":")
+    rpc_block(mut params, block)?
+    if metadata { params.push(",\"response_flags\":[\"INCLUDE_LAST_UPDATE_BLOCK\"]") }
+    rpc_method("starknet_getStorageAt", move params)?
+}
+
+pub fn Rpc.get_storage_at(address: Felt, key: Felt, block: BlockId) -> RpcRequest fails { RpcError } {
+    rpc_storage(address, key, block, false)?
+}
+
+pub fn Rpc.get_storage_with_metadata(address: Felt, key: Felt, block: BlockId) -> RpcRequest fails { RpcError } {
+    rpc_storage(address, key, block, true)?
+}
+
+pub fn Rpc.get_storage_proof(block: BlockId, request: StorageProofRequest) -> RpcRequest fails { RpcError } {
+    if block is .PreConfirmed { fail .InvalidArgument("block_id") }
+    let params = rpc_block_params(block)?
+    params.push(",\"class_hashes\":")
+    rpc_push_felts(mut params, request.class_hashes, .Word)?
+    params.push(",\"contract_addresses\":")
+    rpc_push_felts(mut params, request.contract_addresses, .Address)?
+    params.push(",\"contracts_storage_keys\":[")
+    if request.contracts_storage_keys.len() > RPC_MAX_ITEMS { fail .Limit }
+    for i in 0..request.contracts_storage_keys.len() {
+        if i != 0 { params.push(",") }
+        let address = request.contracts_storage_keys[i].contract_address
+        rpc_address(address)?
+        params.push("{\"contract_address\":")
+        rpc_push_felt(mut params, address)?
+        params.push(",\"storage_keys\":")
+        rpc_push_felts(mut params, request.contracts_storage_keys[i].storage_keys, .StorageKey)?
+        params.push("}")
+    }
+    params.push("]")
+    rpc_method("starknet_getStorageProof", move params)?
+}
+
+pub fn Rpc.call(request: Call, block: BlockId) -> RpcRequest fails { RpcError } {
+    rpc_address(request.to)?
+    let params = "{\"request\":{\"contract_address\":"
+    rpc_push_felt(mut params, request.to)?
+    params.push(",\"entry_point_selector\":")
+    rpc_push_felt(mut params, request.selector)?
+    params.push(",\"calldata\":")
+    rpc_push_felts(mut params, request.calldata, .Word)?
+    params.push("},\"block_id\":")
+    rpc_block(mut params, block)?
+    rpc_method("starknet_call", move params)?
+}
+
+pub fn Rpc.get_messages_status(l1_hash: [u8; 32]) -> RpcRequest fails { RpcError } {
+    let params = "{\"transaction_hash\":\"0x"
+    std.enc.push_hex(mut params, l1_hash, 32)
+    params.push("\"")
+    rpc_method("starknet_getMessagesStatus", move params)?
+}
+
+pub fn Rpc.estimate_message_fee(message: MsgFromL1, block: BlockId) -> RpcRequest fails { RpcError } {
+    rpc_address(message.to_address)?
+    let params = "{\"message\":{\"from_address\":\"0x"
+    std.enc.push_hex(mut params, message.from_address, 20)
+    params.push("\",\"to_address\":")
+    rpc_push_felt(mut params, message.to_address)?
+    params.push(",\"entry_point_selector\":")
+    rpc_push_felt(mut params, message.entry_point_selector)?
+    params.push(",\"payload\":")
+    rpc_push_felts(mut params, message.payload, .Word)?
+    params.push("},\"block_id\":")
+    rpc_block(mut params, block)?
+    rpc_method("starknet_estimateMessageFee", move params)?
+}
+
+priv fn rpc_event_keys(mut params: str, keys: [Vec<Felt>]) fails { RpcError } {
+    if keys.len() > RPC_MAX_ITEMS { fail .Limit }
+    params.push("[")
+    for i in 0..keys.len() {
+        if i != 0 { params.push(",") }
+        rpc_push_felts(mut params, keys[i], .Word)?
+    }
+    params.push("]")
+}
+
+priv fn rpc_addresses(mut params: str, addresses: [Felt]) fails { RpcError } {
+    if addresses.len() == 1 {
+        rpc_address(addresses[0])?
+        rpc_push_felt(mut params, addresses[0])?
+    } else {
+        rpc_push_felts(mut params, addresses, .Address)?
+    }
+}
+
+pub fn Rpc.get_events(filter: EventFilter, token: Option<str>, chunk_size: u64) -> RpcRequest fails { RpcError } {
+    if chunk_size == 0 || chunk_size > RPC_MAX_ITEMS { fail .InvalidArgument("chunk_size") }
+    let params = "{\"filter\":{\"chunk_size\":"
+    std.text.push_u64(mut params, chunk_size)
+    if filter.from_block is .Some(block) {
+        params.push(",\"from_block\":")
+        rpc_block(mut params, block)?
+    }
+    if filter.to_block is .Some(block) {
+        params.push(",\"to_block\":")
+        rpc_block(mut params, block)?
+    }
+    if !filter.addresses.is_empty() {
+        params.push(",\"address\":")
+        rpc_addresses(mut params, filter.addresses)?
+    }
+    if !filter.keys.is_empty() {
+        params.push(",\"keys\":")
+        rpc_event_keys(mut params, filter.keys)?
+    }
+    if token is .Some(value) {
+        if value.len() > 65536 { fail .Limit }
+        params.push(",\"continuation_token\":")
+        params.push(std.json.encode(value))
+    }
+    params.push("}")
+    rpc_method("starknet_getEvents", move params)?
+}

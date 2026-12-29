@@ -1,0 +1,153 @@
+namespace starknet
+
+@derive(Copy, Eq, Show)
+pub enum FinalityStatus { Received, Candidate, PreConfirmed, AcceptedOnL2, AcceptedOnL1 }
+
+@derive(Copy, Eq, Show)
+pub enum ExecutionStatus { Succeeded, Reverted }
+
+@derive(Copy, Eq, Show)
+pub enum TransactionKind { Invoke, Declare, DeployAccount, Deploy, L1Handler }
+
+@derive(Eq, Show)
+pub struct TransactionStatus {
+    pub finality: FinalityStatus
+    pub execution: Option<ExecutionStatus>
+    pub reason: Option<str>
+}
+
+@derive(Copy, Eq, Show)
+pub struct FeePayment {
+    pub amount: Felt
+    pub unit: PriceUnit
+}
+
+@derive(Copy, Eq, Show)
+pub struct ExecutionResources {
+    pub l1_gas: u64
+    pub l1_data_gas: u64
+    pub l2_gas: u64
+}
+
+pub struct MsgToL1 {
+    pub from_address: Felt
+    pub to_address: Felt
+    pub payload: Vec<Felt>
+}
+
+pub struct TransactionReceipt {
+    pub kind: TransactionKind
+    pub transaction_hash: Felt
+    pub status: TransactionStatus
+    pub block_hash: Option<Felt>
+    pub block_number: Option<u64>
+    pub contract_address: Option<Felt>
+    pub actual_fee: FeePayment
+    pub execution_resources: ExecutionResources
+    pub events: Vec<Event>
+    pub messages_sent: Vec<MsgToL1>
+}
+
+priv fn rpc_finality(name: str) -> FinalityStatus fails { RpcError } {
+    match name {
+        "RECEIVED" => .Received
+        "CANDIDATE" => .Candidate
+        "PRE_CONFIRMED" => .PreConfirmed
+        "ACCEPTED_ON_L2" => .AcceptedOnL2
+        "ACCEPTED_ON_L1" => .AcceptedOnL1
+        _ => fail .InvalidResult
+    }
+}
+
+priv fn rpc_tx_kind(c: std.json.Cursor) -> TransactionKind fails { RpcError } {
+    match rpc_as_str(rpc_get(c, "type")?)? {
+        "INVOKE" => .Invoke
+        "DECLARE" => .Declare
+        "DEPLOY_ACCOUNT" => .DeployAccount
+        "DEPLOY" => .Deploy
+        "L1_HANDLER" => .L1Handler
+        _ => fail .InvalidResult
+    }
+}
+
+priv fn rpc_status(c: std.json.Cursor, receipt: bool) -> TransactionStatus fails { RpcError } {
+    let finality = rpc_finality(rpc_as_str(rpc_get(c, "finality_status")?)?)?
+    let execution = rpc_opt_str(c, "execution_status")?
+    let reason = rpc_opt_str(c, if receipt { "revert_reason" } else { "failure_reason" })?
+    if finality is .Received | .Candidate {
+        if receipt || execution.is_some() || reason.is_some() { fail .InvalidResult }
+        return TransactionStatus { finality, execution: .None, reason: .None }
+    }
+    let .Some(name) = execution else { fail .InvalidResult }
+    if name == "SUCCEEDED" && reason.is_none() {
+        return TransactionStatus { finality, execution: .Some(.Succeeded), reason: .None }
+    }
+    if name != "REVERTED" || (!receipt && reason.is_none()) { fail .InvalidResult }
+    TransactionStatus { finality, execution: .Some(.Reverted), reason: move reason }
+}
+
+pub fn RpcResult.status(r: RpcResult) -> TransactionStatus fails { RpcError } {
+    rpc_status(r.cursor(), false)?
+}
+
+priv fn rpc_execution_resources(c: std.json.Cursor) -> ExecutionResources fails { RpcError } {
+    ExecutionResources {
+        l1_gas: rpc_as_u64(rpc_get(c, "l1_gas")?)?
+        l1_data_gas: rpc_as_u64(rpc_get(c, "l1_data_gas")?)?
+        l2_gas: rpc_as_u64(rpc_get(c, "l2_gas")?)?
+    }
+}
+
+priv fn rpc_messages(c: std.json.Cursor, mut remaining: u64) -> Vec<MsgToL1> fails { RpcError } {
+    let messages: Vec<MsgToL1> = []
+    let rows = c
+    while rpc_element(mut rows)? is .Some(row) {
+        if messages.len() >= RPC_MAX_ITEMS { fail .Limit }
+        messages.push(MsgToL1 {
+            from_address: rpc_as_felt(rpc_get(row, "from_address")?)?
+            to_address: rpc_as_felt(rpc_get(row, "to_address")?)?
+            payload: rpc_felts(rpc_get(row, "payload")?, mut remaining)?
+        })
+    }
+    messages
+}
+
+priv fn rpc_receipt(c: std.json.Cursor) -> TransactionReceipt fails { RpcError } {
+    let fee = rpc_get(c, "actual_fee")?
+    let payment = FeePayment {
+        amount: rpc_as_felt(rpc_get(fee, "amount")?)?
+        unit: rpc_price_unit(fee)?
+    }
+    let remaining = RPC_MAX_ITEMS
+    let events: Vec<Event> = []
+    let rows = rpc_get(c, "events")?
+    while rpc_element(mut rows)? is .Some(row) {
+        if events.len() >= RPC_MAX_ITEMS { fail .Limit }
+        events.push(rpc_event(row, mut remaining)?)
+    }
+    let kind = rpc_tx_kind(c)?
+    let address = rpc_opt_felt(c, "contract_address")?
+    if address.is_some() != (kind is .Deploy | .DeployAccount) { fail .InvalidResult }
+    if address is .Some(a) && !valid_address(a) { fail .InvalidResult }
+    TransactionReceipt {
+        kind
+        transaction_hash: rpc_as_felt(rpc_get(c, "transaction_hash")?)?
+        status: rpc_status(c, true)?
+        block_hash: rpc_opt_felt(c, "block_hash")?
+        block_number: rpc_opt_u64(c, "block_number")?
+        contract_address: address
+        actual_fee: payment
+        execution_resources: rpc_execution_resources(rpc_get(c, "execution_resources")?)?
+        events: move events
+        messages_sent: rpc_messages(rpc_get(c, "messages_sent")?, mut remaining)?
+    }
+}
+
+/// Decode an individual receipt or a "receipt" child of a block transaction.
+pub fn TransactionReceipt.from_cursor(c: std.json.Cursor) -> TransactionReceipt fails { RpcError } {
+    rpc_receipt(c)?
+}
+
+pub fn RpcResult.receipt(r: RpcResult) -> TransactionReceipt fails { RpcError } {
+    rpc_receipt(r.cursor())?
+}

@@ -1,0 +1,114 @@
+namespace starknet
+
+@derive(Copy, Eq, Show)
+pub struct ResourcePrice {
+    pub price_in_fri: Felt
+    pub price_in_wei: Felt
+}
+
+@derive(Copy, Eq, Show)
+pub enum L1DataAvailabilityMode { Calldata, Blob }
+
+/// Shared by confirmed and pre-confirmed blocks. Missing commitments and
+/// counters on older nodes remain absent instead of being replaced by zero.
+pub struct BlockHeader {
+    pub status: FinalityStatus
+    pub block_number: u64
+    pub block_hash: Option<Felt>
+    pub parent_hash: Option<Felt>
+    pub new_root: Option<Felt>
+    pub timestamp: u64
+    pub sequencer_address: Felt
+    pub starknet_version: str
+    pub l1_gas_price: ResourcePrice
+    pub l2_gas_price: ResourcePrice
+    pub l1_data_gas_price: ResourcePrice
+    pub l1_da_mode: L1DataAvailabilityMode
+    pub event_commitment: Option<Felt>
+    pub transaction_commitment: Option<Felt>
+    pub receipt_commitment: Option<Felt>
+    pub state_diff_commitment: Option<Felt>
+    pub event_count: Option<u64>
+    pub transaction_count: Option<u64>
+    pub state_diff_length: Option<u64>
+}
+
+priv fn rpc_resource_price(c: std.json.Cursor) -> ResourcePrice fails { RpcError } {
+    ResourcePrice {
+        price_in_fri: rpc_as_felt(rpc_get(c, "price_in_fri")?)?
+        price_in_wei: rpc_as_felt(rpc_get(c, "price_in_wei")?)?
+    }
+}
+
+priv fn rpc_da_mode(c: std.json.Cursor) -> L1DataAvailabilityMode fails { RpcError } {
+    match rpc_as_str(c)? {
+        "CALLDATA" => .Calldata
+        "BLOB" => .Blob
+        _ => fail .InvalidResult
+    }
+}
+
+pub fn RpcResult.block_header(r: RpcResult) -> BlockHeader fails { RpcError } {
+    let c = r.cursor()
+    let status = if rpc_opt_str(c, "status")? is .Some(value) {
+        rpc_finality(value)?
+    } else {
+        FinalityStatus.PreConfirmed
+    }
+    if status is .Received | .Candidate { fail .InvalidResult }
+    let block_hash = rpc_opt_felt(c, "block_hash")?
+    let parent_hash = rpc_opt_felt(c, "parent_hash")?
+    let new_root = rpc_opt_felt(c, "new_root")?
+    if status is .PreConfirmed {
+        if block_hash.is_some() || new_root.is_some() { fail .InvalidResult }
+    } else {
+        if block_hash.is_none() || parent_hash.is_none() || new_root.is_none() { fail .InvalidResult }
+    }
+    BlockHeader {
+        status
+        block_number: rpc_as_u64(rpc_get(c, "block_number")?)?
+        block_hash
+        parent_hash
+        new_root
+        timestamp: rpc_as_u64(rpc_get(c, "timestamp")?)?
+        sequencer_address: rpc_as_felt(rpc_get(c, "sequencer_address")?)?
+        starknet_version: rpc_as_str(rpc_get(c, "starknet_version")?)?
+        l1_gas_price: rpc_resource_price(rpc_get(c, "l1_gas_price")?)?
+        l2_gas_price: rpc_resource_price(rpc_get(c, "l2_gas_price")?)?
+        l1_data_gas_price: rpc_resource_price(rpc_get(c, "l1_data_gas_price")?)?
+        l1_da_mode: rpc_da_mode(rpc_get(c, "l1_da_mode")?)?
+        event_commitment: rpc_opt_felt(c, "event_commitment")?
+        transaction_commitment: rpc_opt_felt(c, "transaction_commitment")?
+        receipt_commitment: rpc_opt_felt(c, "receipt_commitment")?
+        state_diff_commitment: rpc_opt_felt(c, "state_diff_commitment")?
+        event_count: rpc_opt_u64(c, "event_count")?
+        transaction_count: rpc_opt_u64(c, "transaction_count")?
+        state_diff_length: rpc_opt_u64(c, "state_diff_length")?
+    }
+}
+
+@derive(Eq, Show)
+pub struct StateRoots {
+    pub block_hash: Option<Felt>
+    pub old_root: Option<Felt>
+    pub new_root: Option<Felt>
+}
+
+pub fn RpcResult.state_roots(r: RpcResult) -> StateRoots fails { RpcError } {
+    let c = r.cursor()
+    let block_hash = rpc_opt_felt(c, "block_hash")?
+    let old_root = rpc_opt_felt(c, "old_root")?
+    let new_root = rpc_opt_felt(c, "new_root")?
+    if block_hash.is_some() != new_root.is_some() || (new_root.is_some() && old_root.is_none()) {
+        fail .InvalidResult
+    }
+    let _ = r.state_diff()?
+    StateRoots { block_hash, old_root, new_root }
+}
+
+/// Borrow the state diff for streaming, including large storage_diffs arrays.
+pub fn RpcResult.state_diff(r: RpcResult) -> std.json.Cursor fails { RpcError } {
+    let c = rpc_get(r.cursor(), "state_diff")?
+    if !(rpc_kind(c)? is .Object) { fail .InvalidResult }
+    c
+}

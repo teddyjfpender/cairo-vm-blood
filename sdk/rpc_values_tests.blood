@@ -1,0 +1,103 @@
+namespace starknet
+
+test "RPC parses canonical felts including escaped digits and rejects invalid words" {
+    let response = rpc_fixture(r#"["0x0","0x10","0x\u0033","0x800000000000011000000000000000000000000000000000000000000000000"]"#)?
+    let values = response.as_felts()?
+    assert values.len() == 4
+    assert values[0] == felt(0) && values[1] == felt(16) && values[2] == felt(3)
+    assert values[3] == Felt { a: 0, d: 0x0800000000000011 }
+    let bad = rpc_fixture(r#""0x800000000000011000000000000000000000000000000000000000000000001""#)?
+    assert (try bad.as_felt()) is .Err(.InvalidResult)
+    assert (try bad.as_u64()) is .Err(.InvalidResult)
+    assert rpc_fixture(r#""0.10.1""#)?.as_str()? == "0.10.1"
+    let head = rpc_fixture(r#"{"block_hash":"0xabc","block_number":101}"#)?.block_hash_and_number()?
+    assert head == BlockHashAndNumber { block_hash: felt(2748), block_number: 101 }
+    let simple = rpc_fixture(r#""0x7""#)?.storage()?
+    let metadata = rpc_fixture(r#"{"value":"0x7","last_update_block":0}"#)?.storage()?
+    assert simple.value == metadata.value && simple.last_update_block.is_none()
+    assert metadata.last_update_block == .Some(0)
+    assert rpc_fixture("false")?.sync_status()?.is_none()
+    assert rpc_fixture(r#"{"starting_block_hash":"0xa","starting_block_num":1,"current_block_hash":"0xb","current_block_num":2,"highest_block_hash":"0xc","highest_block_num":3}"#)?.sync_status()? is .Some(sync) && sync.current.block_hash == felt(11)
+    let submitted = rpc_fixture(r#"{"transaction_hash":"0x29","contract_address":"0xa"}"#)?.submission()?
+    assert submitted.transaction_hash == felt(41) && submitted.contract_address == .Some(felt(10))
+}
+
+test "RPC event pager preserves opaque tokens, rejects stalled tokens and honors page limits" {
+    let filter = EventFilter {
+        from_block: .Some(.Number(10))
+        to_block: .Some(.Latest)
+        addresses: [felt(7), felt(8)]
+        keys: [[felt(9), felt(10)], [], [felt(11)]]
+    }
+    let pager = EventPager.new(move filter, 32, 2)?
+    let first = pager.next_request()?
+    assert first is .Some(req) && req.parameters() == r#"{"filter":{"chunk_size":32,"from_block":{"block_number":10},"to_block":"latest","address":["0x7","0x8"],"keys":[["0x9","0xa"],[],["0xb"]]}}"#
+    let first_page = rpc_fixture(r#"{"events":[{"from_address":"0x7","keys":["0xa"],"data":["0xff"],"transaction_hash":"0x12","transaction_index":0,"event_index":2}],"continuation_token":"a\"b\\c"}"#)?.events()?
+    assert first_page.events.len() == 1
+    assert first_page.events[0].event.data[0] == felt(255)
+    assert first_page.events[0].block_hash.is_none()
+    assert first_page.events[0].event_index == .Some(2)
+    pager.accept(first_page)?
+    assert pager.token() == .Some("a\"b\\c")
+    assert pager.next_request()? is .Some(req) && req.parameters().contains(r#""continuation_token":"a\"b\\c""#)
+    assert (try pager.accept(first_page)) is .Err(.InvalidResult)
+    let next = rpc_fixture(r#"{"events":[],"continuation_token":"next"}"#)?.events()?
+    pager.accept(next)?
+    assert (try pager.next_request()) is .Err(.Limit)
+    let resumed = EventPager.resume(EventFilter {}, 32, 1, pager.token())?
+    let last = rpc_fixture(r#"{"events":[]}"#)?.events()?
+    resumed.accept(last)?
+    assert resumed.next_request()?.is_none()
+    assert (try resumed.accept(last)).is_err()
+    assert (try Rpc.get_events(EventFilter {}, .None, 0)).is_err()
+}
+
+test "RPC receipt status is distinct from execution and finality" {
+    let candidate = rpc_fixture(r#"{"finality_status":"CANDIDATE"}"#)?.status()?
+    assert candidate.finality == .Candidate && candidate.execution.is_none()
+    let accepted = rpc_fixture(r#"{"finality_status":"ACCEPTED_ON_L2","execution_status":"REVERTED","failure_reason":"reason"}"#)?.status()?
+    assert accepted.finality == .AcceptedOnL2 && accepted.execution == .Some(.Reverted) && accepted.reason == .Some("reason")
+    let inconsistent = rpc_fixture(r#"{"finality_status":"RECEIVED","execution_status":"SUCCEEDED"}"#)?
+    assert (try inconsistent.status()) is .Err(.InvalidResult)
+    let receipt = rpc_fixture(r#"{"type":"INVOKE","transaction_hash":"0xabc","actual_fee":{"amount":"0x11","unit":"FRI"},"finality_status":"ACCEPTED_ON_L1","execution_status":"SUCCEEDED","block_number":17,"block_hash":"0x12","execution_resources":{"l1_gas":1,"l1_data_gas":2,"l2_gas":3},"events":[{"from_address":"0x8","keys":[],"data":["0x42"]}],"messages_sent":[{"from_address":"0x8","to_address":"0x10","payload":["0x3"]}]}"#)?.receipt()?
+    assert receipt.kind == .Invoke && receipt.transaction_hash == felt(2748)
+    assert receipt.status.execution == .Some(.Succeeded)
+    assert receipt.actual_fee == FeePayment { amount: felt(17), unit: .Fri }
+    assert receipt.events[0].data[0] == felt(66)
+    assert receipt.messages_sent[0].payload[0] == felt(3)
+    assert receipt.execution_resources.l1_data_gas == 2
+}
+
+test "RPC fee and trace decoders preserve exact integer widths and initial reads" {
+    let fee = r#"{"l1_gas_consumed":"0x1","l1_gas_price":"0x10000000000000000","l2_gas_consumed":"0x1","l2_gas_price":"0x2","l1_data_gas_consumed":"0x0","l1_data_gas_price":"0x3","overall_fee":"0x10000000000000002","unit":"FRI"}"#
+    let estimates = rpc_fixture("[$fee]")?.fees()?
+    assert estimates[0].overall_fee == U128 { low: 2, high: 1 }
+    let message = rpc_fixture(fee.replace("FRI", "WEI"))?.message_fee()?
+    assert message.unit == .Wei
+    let overflow = rpc_fixture("[${fee.replace("0x10000000000000000", "0x100000000000000000000000000000000")}]")?
+    assert (try overflow.fees()) is .Err(.InvalidResult)
+    let sim = rpc_fixture("{\"simulated_transactions\":[{\"fee_estimation\":$fee}],\"initial_reads\":{\"storage\":[]}}")?
+    assert sim.simulation_fees()?[0] == estimates[0]
+    assert sim.initial_reads()? is .Some(reads) && reads.field("storage")?.kind()? is .Array
+    let old = rpc_fixture("[]")?
+    assert old.traces()?.kind()? is .Array
+    assert old.initial_reads()?.is_none()
+    let wrapped = rpc_fixture(r#"{"traces":[],"initial_reads":{}}"#)?
+    assert wrapped.traces()?.kind()? is .Array
+}
+
+test "RPC pre-confirmed blocks are distinct from confirmed headers and state roots" {
+    let price = r#"{"price_in_fri":"0x2","price_in_wei":"0x1"}"#
+    let common = "\"block_number\":7,\"timestamp\":44,\"sequencer_address\":\"0xa\",\"l1_gas_price\":$price,\"l2_gas_price\":$price,\"l1_data_gas_price\":$price,\"l1_da_mode\":\"BLOB\",\"starknet_version\":\"0.14.2\",\"transactions\":[\"0xbeef\"]"
+    let pre = rpc_fixture("{$common}")?
+    let header = pre.block_header()?
+    assert header.status == .PreConfirmed && header.block_hash.is_none()
+    assert header.l1_gas_price.price_in_wei == felt(1)
+    assert pre.starknet_version()? == "0.14.2"
+    assert pre.transaction_hashes()?[0] == felt(48879)
+    let confirmed = rpc_fixture("{$common,\"status\":\"ACCEPTED_ON_L2\",\"block_hash\":\"0xaa\",\"parent_hash\":\"0xbb\",\"new_root\":\"0xcc\"}")?
+    assert confirmed.block_header()?.block_hash == .Some(felt(170))
+    let diff = rpc_fixture(r#"{"old_root":"0x1","block_hash":"0x2","new_root":"0x3","state_diff":{"storage_diffs":[]}}"#)?
+    assert diff.state_roots()?.new_root == .Some(felt(3))
+    assert diff.state_diff()?.field("storage_diffs")?.kind()? is .Array
+}
