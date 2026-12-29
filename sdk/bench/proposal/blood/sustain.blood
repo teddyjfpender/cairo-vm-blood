@@ -1,0 +1,119 @@
+// Paced long-lived writer. Keep a prevalidated pool resident through
+// repeated proposals, competing reservations and stream backpressure.
+namespace proposalbench
+
+@derive(Copy)
+priv struct Totals {
+    txs: u64 = 0
+    batches: u64 = 0
+    bytes: u64 = 0
+    retries: u64 = 0
+}
+
+priv fn handoff(mut b: block_builder.Builder, mut rx: proposal_stream.Receiver,
+                mut stats: Totals, threshold: u64)
+    fails { BenchError, block_builder.Error, proposal_stream.StreamError } {
+    if !b.flush(threshold)? { return }
+    while b.delivery()? is .Some(first) {
+        if first.batch.index % 4 == 0 {
+            let .Some(retry) = b.delivery()? else { fail BenchError.Mismatch }
+            if retry.ticket != first.ticket || !std.bytes.eq(first.batch.bytes, retry.batch.bytes) {
+                fail BenchError.Mismatch
+            }
+            stats.retries += 1
+        }
+        rx.push(first.batch.index, first.batch.bytes)?
+        stats.batches += 1
+        let ack = first.ticket
+        b.acknowledge(ack)?
+    }
+}
+
+priv fn round(mut pool: starknet.AdmissionPool, rows: [starknet.StoredTransaction],
+              mut b: block_builder.Builder, mut rx: proposal_stream.Receiver,
+              height: u64, mut stats: Totals, mut ids: Vec<[u8; 48]>)
+    fails { BenchError, starknet.AdmissionError, block_builder.Error, proposal.Error, proposal_stream.StreamError } {
+    b.reset(std.u64.MAX)?
+    rx.reset()
+    let phase = (height - 1) % 4
+    let n = rows.len()
+    let budget = if phase == 0 { 1u64 } else if phase == 1 { n / 2 } else { n }
+    let rival = pool.reserve_candidate(height, 64, 1)?
+    defer pool.close_candidate(move rival)
+    let lease = pool.reserve_candidate(height, budget, budget)?
+    defer pool.close_candidate(move lease)
+    if lease.len() != budget || rival.len() != 64 { fail BenchError.Mismatch }
+    let cutoff = if phase == 2 { n - 1 } else { budget }
+    for i in 0u64..budget {
+        let .Some(tx) = pool.offer(lease, i) else { fail BenchError.Mismatch }
+        if i < rival.len() {
+            let .Some(other) = pool.offer(rival, i) else { fail BenchError.Mismatch }
+            if tx.hash != other.hash { fail BenchError.Mismatch }
+        }
+        let row = rows[tx.payload_id]
+        let .Execute(t) = b.offer(std.perf.now_ns(), .Pool(tx.hash), row.hash, .Stored(row, .None))?
+            else { fail BenchError.Mismatch }
+        if i == cutoff {
+            b.resolve(t, .BlockFull)?
+            break
+        }
+        b.resolve(t, .Included)?
+        if b.unpublished() >= 65536 { handoff(mut b, mut rx, mut stats, 65536)? }
+    }
+    let stop = b.seal()?
+    if (stop == .Bouncer) != (phase == 2) || b.count().to_u64() != cutoff { fail BenchError.Mismatch }
+    handoff(mut b, mut rx, mut stats, 0)?
+    rx.finish(b.stream_summary()?)?
+    let payload = rx.payload()?
+    if !std.bytes.eq(payload, b.bytes()?) || payload.len() != 19 + 489 * cutoff ||
+        proposal.validate(payload, LIMITS)? != b.count() { fail BenchError.Mismatch }
+    let id = b.payload_id()?
+    if ids.len() == phase { ids.push(id) }
+    else if ids[phase] != id { fail BenchError.Mismatch }
+    stats.txs += cutoff
+    stats.bytes += payload.len()
+    if pool.confirm_height(height) != 2 || pool.offer(lease, 0).is_some() ||
+        pool.offer(rival, 0).is_some() || pool.len() != n { fail BenchError.Mismatch }
+}
+
+priv fn sustain(seconds: u64, pause: u64) needs { std.sys.Stdio, std.sys.Clock }
+    fails { BenchError, starknet.AdmissionError, block_builder.Error, proposal.Error,
+            proposal_stream.StreamError, std.sys.IoError } {
+    if seconds == 0 || seconds > 86400 || pause > 5000 { fail BenchError.Arguments }
+    let n = 4096u64
+    let pool = starknet.AdmissionPool.new(starknet.PoolLimits { max_transactions: n, max_bytes: std.u64.MAX })?
+    let rows = populate(mut pool, n, 8)?
+    let bytes = 19 + n * 489
+    let b = block_builder.Builder.with_capacity(1, LIMITS, std.u64.MAX, n.to_u32(), bytes)?
+    let rx = proposal_stream.Receiver.with_capacity(STREAM, bytes)?
+    let ids = Vec.with_capacity<[u8; 48]>(4)
+    let stats = Totals {}
+    let start = std.perf.now_ns()
+    let next = 0u64
+    let cycles = 0u64
+    let busy = 0u64
+    std.sys.Stdio.write_out("elapsed_ns,rounds,transactions,bytes,batches,retries,active_ns,rss_bytes,peak_bytes\n")?
+    loop {
+        let before = std.perf.now_ns()
+        for _ in 0u64..4 {
+            cycles += 1
+            round(mut pool, rows, mut b, mut rx, cycles, mut stats, mut ids)?
+        }
+        let end = std.perf.now_ns()
+        busy += end - before
+        let elapsed = end - start
+        let done = elapsed >= seconds * 1000000000
+        if elapsed >= next || done {
+            let rss = std.perf.rss_bytes() ?? 0
+            let peak = std.perf.peak_rss_bytes() ?? 0
+            let txs = stats.txs
+            let bytes = stats.bytes
+            let batches = stats.batches
+            let retries = stats.retries
+            std.sys.Stdio.write_out("$elapsed,$cycles,$txs,$bytes,$batches,$retries,$busy,$rss,$peak\n")?
+            next += 60000000000
+        }
+        if done { break }
+        if pause != 0 { std.sys.Clock.sleep(std.time.millis(pause.to_i64())) }
+    }
+}
