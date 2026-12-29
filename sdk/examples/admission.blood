@@ -25,7 +25,7 @@ priv fn transfer() -> starknet.StoredTransaction
 // In a service, stage several validated rows before committing the group.
 pub fn admit_and_reopen(path: str) -> starknet.Felt needs { std.sys.Fs }
     fails { starknet.AccountError, starknet.SignatureError, starknet.AdmissionError,
-        starknet.JournalError, std.sys.IoError, starknet.RelayError } {
+        starknet.JournalError, std.sys.IoError, starknet.RelayError, starknet.RpcError } {
     let network = starknet.RelayNetwork { genesis: [1u8; 48], chain: [2u8; 32] }
     let limits = starknet.PoolLimits {
         max_transactions: 1024, max_bytes: 8388608, max_per_account: 64, ttl_ms: 60000
@@ -57,5 +57,13 @@ pub fn admit_and_reopen(path: str) -> starknet.Felt needs { std.sys.Fs }
     let cache = starknet.RelaySeen.new(1024, 60000, 1000)
     assert validation.offer(mut cache, 1, item, 1001)? == .Queued
     assert validation.offer(mut cache, 2, item, 1002)? == .Duplicate
+    let .Some(job) = validation.pop() else { fail starknet.RelayError.Count }
+    let decoder = starknet.RpcDecoder.new()
+    let received = job.candidate(mut decoder, starknet.SEPOLIA, 1003)?
+    assert received.row().hash == id && received.row().signature == head.signature
+    // The demo knows this row from the local journal. An unfamiliar ID
+    // must go through node validation and commit before recording Admitted.
+    cache.record(job.digest, .Some(id), .Admitted, 1004)
+    assert validation.offer(mut cache, 3, item, 1005)? == .KnownTransaction(id)
     id
 }
