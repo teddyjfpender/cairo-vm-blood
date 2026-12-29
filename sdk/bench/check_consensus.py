@@ -16,6 +16,7 @@ PACKAGES = {
     "proposal": "sdk/consensus/proposal",
     "proposal_stream": "sdk/consensus/stream",
     "block_builder": "sdk/consensus/builder",
+    "proposal_prepare": "sdk/consensus/prepare",
 }
 
 ROUND_TRIP = """
@@ -27,6 +28,9 @@ test "build and stream a Starknet proposal with shared SDK types" {
             calldata: [starknet.felt(1), starknet.felt(2)]
         })
     ]
+    let slots = Vec.filled<proposal_prepare.HashResult>(transactions.len(), .Invalid(.Rejected))
+    provide { std.tasks.PoolTasks } { prepare_ids(transactions, starknet.MAINNET, 2, mut slots)? }
+    assert slots[0] == .Ready(transactions[0].hash(starknet.MAINNET)?)
     let (frame, id) = build(limits, transactions)?
     let stream = proposal_stream.Limits {
         max_txs: limits.max_txs
@@ -44,10 +48,11 @@ def install(app: Path, url: str, revision: str):
     deps = []
     examples = []
     for name, path in PACKAGES.items():
+        extra = ", .Scheduler" if name == "proposal_prepare" else ""
         deps.append(f"""        Dep {{
             name: "{name}"
             source: .Git {{ url: "{url}", rev: "{revision}", path: "{path}" }}
-            caps: [.Clock, .Fs, .Net, .Random]
+            caps: [.Clock, .Fs, .Net, .Random{extra}]
         }}""")
         if name == "starknet":
             continue
@@ -60,7 +65,7 @@ def install(app: Path, url: str, revision: str):
 
     (app / "workspace.blood").write_text('Workspace { members: ["."], toolchain: "0.0.25" }\n')
     (app / "package.blood").write_text(
-        'Package {\n    name: "app"\n    caps: [.Clock, .Fs, .Net, .Random]\n'
+        'Package {\n    name: "app"\n    caps: [.Clock, .Fs, .Net, .Random, .Scheduler]\n'
         '    deps: [\n' + ",\n".join(deps) + '\n    ]\n}\n')
     (app / "examples.blood").write_text("namespace app\n\n" + "\n".join(examples) + ROUND_TRIP)
     print(f"Testing {len(examples)} consensus examples against {revision}", flush=True)

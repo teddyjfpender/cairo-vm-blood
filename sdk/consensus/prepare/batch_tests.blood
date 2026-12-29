@@ -1,7 +1,12 @@
-namespace proposal
+namespace proposal_prepare
 
 test "ordered hash preparation preserves each bad slot across uneven chunks and repeated reuse" {
-    let input = [test_invoke(), test_deploy(), test_declare(), test_invoke(), test_deploy()]
+    let good: proposal.Transaction = .Invoke(proposal.InvokeV3 { sender_address: starknet.felt(5) })
+    let second: proposal.Transaction = .Invoke(proposal.InvokeV3 { sender_address: starknet.felt(6) })
+    let bad: proposal.Transaction = .Invoke(proposal.InvokeV3 {
+        sender_address: starknet.felt(5), proof_facts: .Some([])
+    })
+    let input = [good.clone(), second.clone(), move bad, move good, move second]
     let out = Vec.filled<HashResult>(input.len(), .Invalid(.WrongAccount))
     let chain = starknet.MAINNET
     provide { std.tasks.PoolTasks } {

@@ -1,4 +1,4 @@
-namespace proposal
+namespace proposal_prepare
 
 /// A slot always corresponds to its original input. A bad class hash or
 /// invalid field never shifts a later result into an earlier position.
@@ -8,7 +8,7 @@ pub enum HashResult { Ready(starknet.Felt), Invalid(starknet.AccountError) }
 /// Write one result per transaction to caller-owned storage. The worker
 /// limit bounds the number of disjoint chunks. The application's Tasks layer
 /// may use fewer workers. Zero or one selects the inline path.
-pub fn transaction_hashes(txs: [Transaction], chain: starknet.Felt, workers: u64, mut out: [HashResult])
+pub fn transaction_hashes(txs: [proposal.Transaction], chain: starknet.Felt, workers: u64, mut out: [HashResult])
     needs { std.tasks.Tasks } fails { starknet.AccountError } {
     if txs.len() != out.len() { fail .LengthMismatch }
     if txs.is_empty() { return }
@@ -22,7 +22,7 @@ pub fn transaction_hashes(txs: [Transaction], chain: starknet.Felt, workers: u64
     }
 }
 
-priv fn hash_range(txs: [Transaction], chain: starknet.Felt, start: u64, mut out: [HashResult]) {
+priv fn hash_range(txs: [proposal.Transaction], chain: starknet.Felt, start: u64, mut out: [HashResult]) {
     for i in 0u64..out.len() {
         out[i] = match try txs[start + i].hash(chain) {
             .Ok(hash) => HashResult.Ready(hash)

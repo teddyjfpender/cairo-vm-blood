@@ -1,0 +1,9 @@
+Package {
+    name: "proposal_prepare"
+    version: "0.1.0"
+    caps: [.Clock, .Fs, .Net, .Random, .Scheduler]
+    deps: [
+        Dep { name: "starknet", caps: [.Clock, .Fs, .Net, .Random] },
+        Dep { name: "proposal", caps: [.Clock, .Fs, .Net, .Random] }
+    ]
+}

@@ -2,6 +2,5 @@ Package {
     name: "proposal"
     version: "0.1.0"
     caps: [.Clock, .Fs, .Net, .Random]
-    test_caps: [.Scheduler]
     deps: [Dep { name: "starknet", caps: [.Clock, .Fs, .Net, .Random] }]
 }
