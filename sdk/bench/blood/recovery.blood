@@ -14,17 +14,33 @@ priv struct Recovery {
     wire: Vec<u8> = []
     json: str = ""
     peak_journal: u64 = 0
+    batch: starknet.ReadyBatch = starknet.ReadyBatch.new()
     reopens: u64 = 0
 }
 
-priv fn check_heads(s: Recovery, q: starknet.DurablePool)
+priv fn check_heads(mut s: Recovery, q: starknet.DurablePool)
     fails { BenchError, starknet.JournalError } {
     let n = s.accounts
     let expected = if s.round == 0 { 0u64 } else { n }
     if q.len()? != expected || q.ready_accounts()? != expected ||
         q.sequence() != s.sequence || q.pending() != 0 { fail BenchError.Mismatch }
+    q.ready_batch(n, mut s.batch)?
+    if s.batch.hashes().len() != expected { fail BenchError.Mismatch }
     if expected == 0 { return }
     let end = s.round * 2 * n
+    // Independently check descending priority and the sender tie-break.
+    let previous = std.u64.MAX
+    let last_address = std.u64.MAX
+    for hash in s.batch.hashes() {
+        if hash.a <= end - n || hash.a > end { fail BenchError.Mismatch }
+        let .Some(row) = q.find(hash)? else { fail BenchError.Mismatch }
+        let .Invoke(v) = row.payload else { fail BenchError.Mismatch }
+        if previous < v.tx.tip || (previous == v.tx.tip && last_address <= v.sender_address.a) {
+            fail BenchError.Mismatch
+        }
+        previous = v.tx.tip
+        last_address = v.sender_address.a
+    }
     for id in end - n + 1..end + 1 {
         if q.find(starknet.felt(id - n))? is .Some(_) { fail BenchError.Mismatch }
         let .Some(row) = q.find(starknet.felt(id))? else { fail BenchError.Mismatch }
@@ -116,7 +132,7 @@ priv fn change_heads(mut s: Recovery, mut q: starknet.DurablePool) needs { std.s
     s.sequence += 2
     s.round += 1
     s.peak_journal = std.num.max(s.peak_journal, q.journal_bytes())
-    check_heads(s, q)?
+    check_heads(mut s, q)?
 }
 
 /// Duration, accounts and sleep in milliseconds. A temporary directory
@@ -142,7 +158,7 @@ priv fn recovery(seconds: u64, accounts: u64, pause: u64)
     loop {
         let q = starknet.DurablePool.open(path, state.net, limits, .Strict)?
         defer q.discard()
-        check_heads(state, q)?
+        check_heads(mut state, q)?
         if state.round > 0 { state.reopens += 1 }
         let elapsed = std.perf.now_ns() - start
         if elapsed >= interval || done {

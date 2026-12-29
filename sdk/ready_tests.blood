@@ -1,0 +1,57 @@
+namespace starknet
+
+test "bounded read-only batches match the destructive drain for both priority policies" (seed: u64) {
+    let gen = std.rand.seeded(seed)
+    let zero = felt(0)
+    let batch = ReadyBatch.new()
+    for policy in [AdmissionOrder.Tip, AdmissionOrder.Oldest] {
+        let p = AdmissionPool.new(PoolLimits { max_transactions: 512, max_bytes: 1048576, order: policy })?
+        for i in 1u64..201 {
+            let nonce = if i <= 20 { 0u64 } else { gen.below(2) }
+            let item = ticket(i, nonce, gen.below(4), i)
+            item.arrived_at = gen.below(5)
+            item.sender.c = gen.below(5)
+            let _ = p.insert(move item, zero, 0)?
+        }
+        let ready = p.ready_accounts()
+        let lease = p.reserve_next()?
+        let leased = lease.hash()
+        p.ready_batch(17, mut batch)
+        let partial = batch.hashes().len()
+        let first = batch.hashes()[0]
+        p.ready_batch(std.u64.MAX, mut batch)
+        let same = batch.hashes()[0] == first
+        let released = p.release(move lease)
+        assert released && same && partial == 17 && p.ready_accounts() == ready && p.len() == 200
+        assert p.pop_ready() is .Some(tx) && tx.hash == leased
+        assert batch.hashes().len() == ready - 1
+        for hash in batch.hashes() {
+            assert p.pop_ready() is .Some(tx) && tx.hash == hash
+        }
+        assert p.pop_ready() is .None
+        p.ready_batch(20, mut batch)
+        assert batch.hashes().is_empty()
+    }
+}
+
+test "durable batch hides pending changes, promotes heads after commit and reuses memory" {
+    provide { std.sim.SimDisk, std.sys.SimFs } {
+        let limits = PoolLimits { max_transactions: 12, max_bytes: 1048576 }
+        let q = DurablePool.open("/pool", test_relay_network(), limits, .Strict)?
+        defer q.discard()
+        let batch = ReadyBatch.new()
+        let _ = q.stage(queued(0, 1, 1), felt(0), 10)?
+        let _ = q.stage(queued(1, 4, 2), felt(0), 10)?
+        let _ = q.commit()?
+        q.ready_batch(0, mut batch)?
+        assert batch.hashes().is_empty()
+        q.ready_batch(16, mut batch)?
+        assert batch.hashes().len() == 1 && batch.hashes()[0] == felt(1)
+        assert q.stage_advance(felt(42), felt(1))? == 1
+        assert (try q.ready_batch(16, mut batch)) is .Err(.Uncommitted)
+        assert batch.hashes().is_empty()
+        let _ = q.commit()?
+        q.ready_batch(16, mut batch)?
+        assert batch.hashes().len() == 1 && batch.hashes()[0] == felt(2)
+    }
+}

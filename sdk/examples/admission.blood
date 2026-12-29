@@ -42,7 +42,10 @@ pub fn admit_and_reopen(path: str) -> starknet.Felt needs { std.sys.Fs }
 
     let queue = starknet.DurablePool.open(path, network, limits, .Strict)?
     defer queue.discard()
-    let .Some(head) = queue.peek()? else { fail starknet.AdmissionError.Missing }
+    let ready = starknet.ReadyBatch.new()
+    queue.ready_batch(64, mut ready)?
+    assert ready.hashes().len() == 1
+    let .Some(head) = queue.find(ready.hashes()[0])? else { fail starknet.AdmissionError.Missing }
     assert head.hash == id
     let .Invoke(tx) = head.payload else { fail starknet.JournalError.InvalidRow }
     let json = tx.broadcast_json(head.signature, false)?

@@ -24,6 +24,8 @@ Each pool expects **already validated** transactions. Verify account authorizati
 5. After consuming a transaction, call `advance` with the new chain nonce. This removes stale transactions and returns their metadata into a reusable vector. Neither `pop_ready` nor reservation commit invents a new chain nonce. Once an account empties the host supplies its next starting nonce.
 6. Sweep with `expire(now, budget, mut removed)`. Use the same timestamp epoch and millisecond units for every arrival and sweep. Use persisted time for durable arrivals. An insertion at the cutoff is rejected. Sweeps remove transactions strictly older than it.
 
+To select several senders for parallel work, keep a reusable `ReadyBatch.new()`. Call `pool.ready_batch(64, mut batch)` or `queue.ready_batch(64, mut batch)?` for a durable queue. Iterate through `batch.hashes()` and call `find` for each ID. Selection walks just the relevant part of the ready heap. For *k* returned IDs it takes O(*k* log(*k* + 1)) time and O(*k*) temporary space. Only the first unreserved, ready nonce per account is eligible. A batch is a snapshot. Recheck membership and readiness if the pool changes before execution.
+
 The byte budget charges 512 bytes of logical metadata per transaction plus `payload_bytes`. `StoredTransaction.admission(id)` includes owned vector capacities. Index capacity, allocator rounding, process overhead and retained scratch buffers affect RSS. Use both limits and measure process memory. Before a reorganization, stop writes and reconstruct the pool against the replacement state. Nonces advance monotonically.
 
 ## Acknowledge after committing
@@ -45,6 +47,8 @@ pub fn persist(path: str, network: starknet.RelayNetwork, limits: starknet.PoolL
 In a running service, keep the handle open. Group accepted rows and removals with `stage`, `stage_remove`, `stage_advance` and `stage_expired` before `commit`. Cap both batching delay and group size. One group can contain up to 65,536 changes and 64 MiB including its header. The return value is the committed frame sequence. Only publish the group's results and start outbound relay **after commit succeeds**.
 
 A rejected stage leaves prior successful stages pending. Reads remain hidden until commit. To abandon the group, consume the handle with `discard` and reopen. `close` reports uncommitted changes. A failed write or sync leaves persistence uncertain. Reopen, replay, and reconcile the affected hashes before retrying.
+
+Opening a writer synchronizes the parent directory even when the journal already exists. This covers a previous writer that exited between rename and directory sync. The durable pool also synchronizes recovered frames before publishing them, including a complete final frame left by an interrupted commit.
 
 Use a private directory on a filesystem supporting exclusive locks, atomic same-directory rename and directory synchronization. Keep the network identity and pool settings consistent across restarts. The header binds genesis and chain, while policy remains caller configuration. CRC32C detects accidental damage. Protect access to the journal separately.
 
