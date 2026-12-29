@@ -1,0 +1,331 @@
+// Pure Blood implementation of Perseverance's tx-gossip-profile /tx/1.
+// See NOTICE.md for the pinned wire contract. All limits include envelope bytes.
+namespace starknet
+
+pub const RELAY_HEADER: u64 = 92
+pub const RELAY_MAX_PUSH: u64 = 262144
+pub const RELAY_MAX_ITEM: u64 = 4154982
+pub const RELAY_MAX_RESPONSE: u64 = RELAY_HEADER + 7 + RELAY_MAX_ITEM
+pub const RELAY_MAX_INBOUND_PER_PEER: u64 = 2
+
+@derive(Copy, Eq, Show)
+pub enum RelayKind { Push, Announce, Request, Response, Ack }
+
+@derive(Copy, Eq, Show)
+pub enum RelayDirection { Request, Response }
+
+@derive(Copy, Eq, Show)
+pub enum RelayTxKind { Invoke, DeployAccount, Declare }
+
+@derive(Copy, Eq, Show)
+pub enum RelayError {
+    Truncated, Trailing, Oversize, BadMagic, Version, Kind, Direction, Reserved,
+    Genesis, Chain, Length, Count, ItemKind, ItemSize, DeclareInPush, Hash, Order, Index
+}
+
+@derive(Eq)
+pub struct RelayNetwork {
+    pub genesis: [u8; 48]
+    pub chain: [u8; 32]
+}
+
+pub struct RelayItem {
+    pub kind: RelayTxKind
+    pub payload: Vec<u8>
+}
+
+pub enum RelayMessage {
+    Push(Vec<RelayItem>), Announce(Vec<Felt>), Request(Vec<Felt>), Response(Vec<RelayItem>), Ack
+}
+
+pub fn RelayKind.direction(kind: RelayKind) -> RelayDirection {
+    match kind {
+        .Response | .Ack => .Response
+        _ => .Request
+    }
+}
+
+/// Limit socket reads before allocating any frame-sized buffer.
+pub fn RelayDirection.read_cap(direction: RelayDirection) -> u64 {
+    match direction { .Request => RELAY_MAX_PUSH, .Response => RELAY_MAX_RESPONSE }
+}
+
+pub fn RelayKind.byte_limit(kind: RelayKind) -> u64 {
+    match kind {
+        .Push => RELAY_MAX_PUSH
+        .Announce => RELAY_HEADER + 2 + 256 * 32
+        .Request => RELAY_HEADER + 2 + 64 * 32
+        .Response => RELAY_MAX_RESPONSE
+        .Ack => RELAY_HEADER
+    }
+}
+
+priv fn RelayKind.code(kind: RelayKind) -> u8 {
+    match kind { .Push => 1, .Announce => 2, .Request => 3, .Response => 4, .Ack => 5 }
+}
+
+priv fn relay_kind(code: u8) -> RelayKind fails { RelayError } {
+    match code {
+        1 => .Push, 2 => .Announce, 3 => .Request, 4 => .Response, 5 => .Ack
+        _ => { fail .Kind }
+    }
+}
+
+priv fn RelayTxKind.code(kind: RelayTxKind) -> u8 {
+    match kind { .Invoke => 1, .DeployAccount => 2, .Declare => 3 }
+}
+
+priv fn relay_tx_kind(code: u8) -> RelayTxKind fails { RelayError } {
+    match code {
+        1 => .Invoke, 2 => .DeployAccount, 3 => .Declare
+        _ => { fail .ItemKind }
+    }
+}
+
+priv fn valid_count(kind: RelayKind, n: u64) fails { RelayError } {
+    let limit = if kind == .Announce { 256u64 } else { 64u64 }
+    if n > limit || (n == 0 && kind != .Response) { fail .Count }
+}
+
+priv fn valid_item(kind: RelayKind, tx: RelayTxKind, n: u64) fails { RelayError } {
+    if n == 0 || n > RELAY_MAX_ITEM { fail .ItemSize }
+    if kind == .Push && tx == .Declare { fail .DeclareInPush }
+}
+
+pub fn RelayNetwork.protocol_name(net: RelayNetwork) -> str {
+    let s = "/perseverance/"
+    std.enc.push_hex(mut s, net.genesis, 48)
+    std.text.push(mut s, "/tx/1")
+    s
+}
+
+/// A validated view. The input must outlive the frame and any item slices.
+/// The only way to construct one outside the package is through inspect().
+@derive(Copy)
+pub struct RelayFrame {
+    priv data: [u8]
+    priv kind: RelayKind
+    priv count: u64
+}
+
+pub fn RelayFrame.kind(frame: RelayFrame) -> RelayKind { frame.kind }
+
+pub fn RelayFrame.len(frame: RelayFrame) -> u64 { frame.count }
+
+pub fn RelayFrame.bytes(frame: RelayFrame) -> [u8] { frame.data }
+
+@derive(Copy)
+pub struct RelayItemView {
+    pub kind: RelayTxKind
+    pub payload: [u8]
+}
+
+@derive(Copy)
+pub struct RelayItems {
+    priv data: [u8]
+    priv at: u64
+}
+
+pub fn RelayFrame.items(frame: RelayFrame) -> RelayItems fails { RelayError } {
+    if frame.kind != .Push && frame.kind != .Response { fail .Kind }
+    RelayItems { data: frame.data, at: RELAY_HEADER + 2 }
+}
+
+pub fn RelayItems.next(mut items: RelayItems) -> Option<RelayItemView> {
+    let i = items.at
+    if i == items.data.len() { return .None }
+    // inspect() checked every item and all offsets before lending this slice.
+    let kind: RelayTxKind = match items.data[i] { 1 => .Invoke, 2 => .DeployAccount, _ => .Declare }
+    let end = i + 5 + std.bytes.load_u32_be(items.data, i + 1).to_u64()
+    items.at = end
+    .Some(RelayItemView { kind, payload: items.data[i + 5..end] })
+}
+
+priv fn read_relay_hash(data: [u8], i: u64) -> Felt {
+    Felt {
+        d: std.bytes.load_u64_be(data, i), c: std.bytes.load_u64_be(data, i + 8),
+        b: std.bytes.load_u64_be(data, i + 16), a: std.bytes.load_u64_be(data, i + 24)
+    }
+}
+
+pub fn RelayFrame.hash_at(frame: RelayFrame, i: u64) -> Felt fails { RelayError } {
+    if frame.kind != .Announce && frame.kind != .Request { fail .Kind }
+    if i >= frame.count { fail .Index }
+    read_relay_hash(frame.data, RELAY_HEADER + 2 + 32 * i)
+}
+
+/// Validate the complete message before exposing any payload to admission.
+/// Acknowledge transport receipts separately from local transaction acceptance.
+pub fn RelayNetwork.inspect(net: RelayNetwork, direction: RelayDirection, data: [u8]) -> RelayFrame
+    fails { RelayError } {
+    if data.len() > direction.read_cap() { fail .Oversize }
+    if data.len() < RELAY_HEADER { fail .Truncated }
+    if std.bytes.load_u32_be(data, 0) != 0x50565458 { fail .BadMagic }
+    if std.bytes.load_u16_be(data, 4) != 1 { fail .Version }
+    let kind = relay_kind(data[6])?
+    if kind.direction() != direction { fail .Direction }
+    if data[7] != 0 { fail .Reserved }
+    if !std.bytes.eq(data[8..56], net.genesis) { fail .Genesis }
+    if !std.bytes.eq(data[56..88], net.chain) { fail .Chain }
+    if std.bytes.load_u32_be(data, 88).to_u64() != data.len() - RELAY_HEADER { fail .Length }
+    if data.len() > kind.byte_limit() { fail .Oversize }
+    if kind == .Ack { return RelayFrame { data, kind, count: 0 } }
+    if data.len() < RELAY_HEADER + 2 { fail .Truncated }
+    let count = std.bytes.load_u16_be(data, RELAY_HEADER).to_u64()
+    valid_count(kind, count)?
+    let at = RELAY_HEADER + 2
+    if kind == .Push || kind == .Response {
+        for _ in 0u64..count {
+            if data.len() - at < 5 { fail .Truncated }
+            let tx = relay_tx_kind(data[at])?
+            let n = std.bytes.load_u32_be(data, at + 1).to_u64()
+            valid_item(kind, tx, n)?
+            at += 5
+            if n > data.len() - at { fail .Truncated }
+            at += n
+        }
+    } else {
+        if data.len() - at < 32 * count { fail .Truncated }
+        let previous = felt(0)
+        for i in 0u64..count {
+            let x = read_relay_hash(data, at)
+            if !canonical(x) { fail .Hash }
+            if i != 0 && !felt_lt(previous, x) { fail .Order }
+            previous = x
+            at += 32
+        }
+    }
+    if at != data.len() { fail .Trailing }
+    RelayFrame { data, kind, count }
+}
+
+pub fn RelayNetwork.decode(net: RelayNetwork, direction: RelayDirection, data: [u8]) -> RelayMessage
+    fails { RelayError } {
+    let frame = net.inspect(direction, data)?
+    if frame.kind == .Ack { return .Ack }
+    if frame.kind == .Push || frame.kind == .Response {
+        let list = Vec.with_capacity<RelayItem>(frame.count)
+        let it = frame.items()?
+        while it.next() is .Some(item) {
+            let payload = Vec.with_capacity_u8(item.payload.len())
+            payload.push_bytes(item.payload)
+            list.push(RelayItem { kind: item.kind, payload: move payload })
+        }
+        if frame.kind == .Push { return .Push(move list) }
+        return .Response(move list)
+    }
+    let hashes = Vec.with_capacity<Felt>(frame.count)
+    for i in 0u64..frame.count { hashes.push(frame.hash_at(i)?) }
+    if frame.kind == .Announce { return .Announce(move hashes) }
+    .Request(move hashes)
+}
+
+pub fn RelayMessage.kind(message: RelayMessage) -> RelayKind {
+    match message {
+        .Push(_) => .Push, .Announce(_) => .Announce, .Request(_) => .Request
+        .Response(_) => .Response, .Ack => .Ack
+    }
+}
+
+priv fn relay_items_size(kind: RelayKind, items: [RelayItem]) -> u64 fails { RelayError } {
+    valid_count(kind, items.len())?
+    let total = RELAY_HEADER + 2
+    for item in items {
+        let n = item.payload.len()
+        valid_item(kind, item.kind, n)?
+        total += 5 + n
+        if total > kind.byte_limit() { fail .Oversize }
+    }
+    total
+}
+
+priv fn relay_hashes_size(kind: RelayKind, words: [Felt]) -> u64 fails { RelayError } {
+    valid_count(kind, words.len())?
+    for i in 0u64..words.len() {
+        if !canonical(words[i]) { fail .Hash }
+        if i != 0 && !felt_lt(words[i - 1], words[i]) { fail .Order }
+    }
+    RELAY_HEADER + 2 + 32 * words.len()
+}
+
+pub fn RelayMessage.encoded_len(message: RelayMessage) -> u64 fails { RelayError } {
+    match message {
+        .Push(items) => relay_items_size(.Push, items)?
+        .Announce(words) => relay_hashes_size(.Announce, words)?
+        .Request(words) => relay_hashes_size(.Request, words)?
+        .Response(items) => relay_items_size(.Response, items)?
+        .Ack => RELAY_HEADER
+    }
+}
+
+priv fn relay_header(net: RelayNetwork, kind: RelayKind, total: u64, mut out: Vec<u8>) {
+    out.clear()
+    out.reserve_u8(total)
+    out.push_u32_be(0x50565458)
+    out.push_u16_be(1)
+    out.push_byte(kind.code())
+    out.push_byte(0)
+    out.push_bytes(net.genesis)
+    out.push_bytes(net.chain)
+    out.push_u32_be((total - RELAY_HEADER).to_u32())
+}
+
+priv fn put_relay_items(items: [RelayItem], mut out: Vec<u8>) {
+    out.push_u16_be(items.len().to_u16())
+    for item in items {
+        out.push_byte(item.kind.code())
+        out.push_u32_be(item.payload.len().to_u32())
+        out.push_bytes(item.payload)
+    }
+}
+
+priv fn put_relay_hashes(words: [Felt], mut out: Vec<u8>) {
+    out.push_u16_be(words.len().to_u16())
+    for x in words {
+        out.push_u64_be(x.d)
+        out.push_u64_be(x.c)
+        out.push_u64_be(x.b)
+        out.push_u64_be(x.a)
+    }
+}
+
+/// Reuses the caller's allocation. An invalid message leaves out unchanged.
+pub fn RelayNetwork.encode_into(net: RelayNetwork, message: RelayMessage, mut out: Vec<u8>)
+    fails { RelayError } {
+    let total = message.encoded_len()?
+    relay_header(net, message.kind(), total, mut out)
+    match message {
+        .Push(items) => put_relay_items(items, mut out)
+        .Response(items) => put_relay_items(items, mut out)
+        .Announce(words) => put_relay_hashes(words, mut out)
+        .Request(words) => put_relay_hashes(words, mut out)
+        .Ack => {}
+    }
+}
+
+pub fn RelayNetwork.encode(net: RelayNetwork, message: RelayMessage) -> Vec<u8> fails { RelayError } {
+    let out: Vec<u8> = []
+    net.encode_into(message, mut out)?
+    move out
+}
+
+/// Frame already-encoded JSON without allocating a Vec per transaction.
+pub fn RelayNetwork.encode_items(net: RelayNetwork, kind: RelayKind, items: [RelayItemView], mut out: Vec<u8>)
+    fails { RelayError } {
+    if kind != .Push && kind != .Response { fail .Kind }
+    valid_count(kind, items.len())?
+    let total = RELAY_HEADER + 2
+    for item in items {
+        let n = item.payload.len()
+        valid_item(kind, item.kind, n)?
+        total += 5 + n
+        if total > kind.byte_limit() { fail .Oversize }
+    }
+    relay_header(net, kind, total, mut out)
+    out.push_u16_be(items.len().to_u16())
+    for item in items {
+        out.push_byte(item.kind.code())
+        out.push_u32_be(item.payload.len().to_u32())
+        out.push_bytes(item.payload)
+    }
+}
