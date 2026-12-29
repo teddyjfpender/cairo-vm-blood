@@ -39,6 +39,14 @@ def prepare(ref, project):
     result = extract((pool / "reservation.rs").read_text(), "pub struct SettleOutcome {")
     write(src / "reservation.rs", "#[allow(dead_code)]\n" + result)
 
+    # Only the rejection scope type crosses the submit service boundary.
+    relay = ref / "domains/admission/mc-tx-relay/src"
+    for name in ("seen.rs", "lru.rs"):
+        write(src / name, (relay / name).read_text())
+    errors = (ref / "domains/admission/mc-submit-tx/src/error.rs").read_text()
+    scope = "#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]\npub enum RejectionScope {"
+    write(src / "scope.rs", extract(errors, scope))
+
     codec = (ref / "domains/state/mc-db/src/rocksdb/mod.rs").read_text()
     functions = ("fn bincode_opts(", "fn serialize(", "fn deserialize<")
     write(src / "codec.rs", "\n".join(extract(codec, name) for name in functions))

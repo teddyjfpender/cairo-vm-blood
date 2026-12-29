@@ -3,10 +3,20 @@
 
 use std::{env, error::Error, io, time::Instant};
 
+// Upstream seen.rs imports only this type from the transaction service.
+extern crate self as mc_submit_tx;
+mod scope;
+pub use scope::RejectionScope;
+
+mod cache;
 #[allow(dead_code, unused_imports, unexpected_cfgs)]
 mod inner;
+#[allow(dead_code)]
+mod lru;
 mod pool;
 mod reservation;
+#[allow(dead_code)]
+mod seen;
 mod store;
 mod trace;
 mod wire;
@@ -17,7 +27,7 @@ const USAGE: &str = "usage:
   perseverance-peer [verify] MODE [COUNT] ARG1 ARG2
   perseverance-peer wire request|response < message.bin
   perseverance-peer trace < commands.txt
-MODE is admission, gaps, persist, restore or relay. Omit COUNT when verifying.";
+MODE is admission, gaps, persist, restore, relay or seen. Omit COUNT when verifying.";
 
 fn main() -> Result<()> {
     let args = env::args().skip(1).collect::<Vec<_>>();
@@ -47,6 +57,7 @@ fn main() -> Result<()> {
     match mode {
         "admission" | "gaps" => pool::run(run, arg1, arg2.try_into()?, mode == "gaps"),
         "persist" | "restore" => store::run(run, arg1, arg2, mode == "restore"),
+        "seen" => cache::run(run, arg1, arg2.try_into()?),
         "relay" => wire::run(run, arg1, arg2.try_into()?),
         _ => Err(USAGE.into()),
     }

@@ -2,10 +2,52 @@
 """Exercise the independent Rust peer's fixture and counter contracts."""
 
 import argparse
+from collections import OrderedDict
 from hashlib import sha256
 from pathlib import Path
 import struct
 import subprocess
+
+
+def seen_model(capacity, events):
+    """Simple LRU reference. Integer keys and deadlines are sufficient here."""
+    bodies = OrderedDict()
+    hashes = OrderedDict()
+    codes = bytearray()
+
+    def lookup(cache, key, now):
+        item = cache.pop(key, None)
+        if item is None or item[0] <= now:
+            return 0
+        cache[key] = item
+        return item[1]
+
+    def record(cache, key, value):
+        cache.pop(key, None)
+        if len(cache) == capacity:
+            cache.popitem(last=False)
+        cache[key] = value
+
+    variants = (0, 0, 1, 0, 1, 1, 2, 2, 2, 1, 0, 0)
+    for now in range(events):
+        group, lane = divmod(now, 12)
+        txn = group + 1
+        if lane == 10:
+            txn = max(1, txn - capacity // 2)
+        elif lane == 11:
+            txn = 1
+        key = txn, variants[lane]
+        codes.append(lookup(bodies, key, now) + lookup(hashes, txn, now))
+        if lane in (0, 2, 5):
+            record(bodies, key, (now + 3, 1))
+        elif lane == 1:
+            record(bodies, key, (now + 4096, 2))
+            record(hashes, txn, (now + 4096, 4))
+        elif lane == 6:
+            record(bodies, key, (now + 4096, 1))
+        elif lane == 7:
+            bodies.pop(key, None)
+    return bytes(codes), len(bodies), len(hashes)
 
 
 def main():
@@ -63,6 +105,18 @@ def main():
     run("wire", "request", data=wire[:-1], reject=True)
     run("verify", "relay", 65, 3, reject=True)
     run("verify", "relay", 1, 262046, reject=True)
+    # Exact expiry, lazy eviction, writes crossing the LRU cap and the hot
+    # transaction losing both of its entries when its long lifetime ends.
+    for cap, events in ((1, 301), (2, 24), (3, 12), (31, 4104), (1024, 24577)):
+        codes, bodies, hashes = seen_model(cap, events)
+        if events == 12 and list(codes) != [0, 1, 4, 6, 5, 4, 4, 5, 4, 4, 6, 6]:
+            raise ValueError("unexpected first group in cache model")
+        result = sample("seen", cap, events, sum(codes) + bodies + hashes)
+        if result != codes + struct.pack("<QQ", bodies, hashes):
+            raise ValueError(f"unexpected seen decisions for {cap} entries and {events} events")
+    run("verify", "seen", 0, 1, reject=True)
+    run("verify", "seen", 1, 1048577, reject=True)
+
     # Commands and expected replies are independent of the Rust adapter.
     # Cover both orders, gap closure, exact tip threshold and quota precedence.
     trace = [

@@ -8,6 +8,7 @@ import json
 import os
 import platform
 import statistics
+import struct
 import subprocess
 import sys
 import tempfile
@@ -40,6 +41,8 @@ class Case:
     def unit_count(self) -> int:
         if self.mode in ("admission", "gaps"):
             return self.a * self.b
+        if self.mode == "seen":
+            return self.b
         if self.mode.startswith("relay") or self.mode == "disk":
             return self.a
         return 1
@@ -69,6 +72,9 @@ def cases(extended: bool) -> list[Case]:
         if extended:
             sizes.extend([(1, 262045), (64, 4089)])
         result.extend(Case(mode, a, b) for a, b in sizes)
+    result.extend([Case("seen", 1, 12), Case("seen", 64, 8192), Case("seen", 4096, 131072)])
+    if extended:
+        result.append(Case("seen", 32768, 1048576))
     for rows, words in [(128, 8), (4096, 32)]:
         for barrier in (0, 64):
             result.append(Case("disk", rows, words, barrier))
@@ -97,6 +103,10 @@ def check(case: Case, binaries: dict[str, Path]) -> tuple[str, int]:
         if len(expected) != n * 8:
             raise ValueError(f"{case.label} did not drain all entries")
         counter = n * (n + 1) // 2
+    if case.mode == "seen":
+        if len(expected) != case.b + 16:
+            raise ValueError(f"{case.label} wrong event count")
+        counter = sum(expected[:-16]) + sum(struct.unpack("<QQ", expected[-16:]))
     return digest(expected), counter
 
 

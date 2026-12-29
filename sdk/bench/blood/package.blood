@@ -2,5 +2,5 @@ Package {
     name: "sdkbench"
     entry: "sdkbench.main"
     deps: [Dep { name: "starknet" }]
-    caps: [.Env, .Stdio, .Fs]
+    caps: [.Env, .Stdio, .Fs, .Clock]
 }

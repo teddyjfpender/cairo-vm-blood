@@ -1,6 +1,6 @@
 # Perseverance comparison peer
 
-This directory builds the Rust side of the SDK benchmarks in an isolated Cargo project. No Rust object is linked into the Blood SDK. The peer uses [Perseverance at baafacf8](https://github.com/starknet-innovation/perseverance/tree/baafacf8c9a62832d825d9c4b7d08b05399e36e4). It runs offline once the toolchain and dependency cache are populated. There is no node, RPC connection or disk database in the timed work.
+This directory builds the Rust side of the SDK benchmarks in an isolated Cargo project. No Rust object is linked into the Blood SDK. The peer uses [Perseverance at baafacf8](https://github.com/starknet-innovation/perseverance/tree/baafacf8c9a62832d825d9c4b7d08b05399e36e4). It runs offline once the toolchain and dependency cache are populated. The in-memory modes exclude the node, RPC connections and disk databases. The optional [disk peer](disk/README.md) exercises an isolated RocksDB write path. See [Linux setup](linux/README.md) to build both peers in the same arm64 container.
 
 ## Build
 
@@ -26,6 +26,7 @@ Use `--offline` to disable Cargo network access, `--jobs N` to change the six-jo
 "$peer" persist 10000 32 251
 "$peer" restore 10000 32 251
 "$peer" relay 10000 8 512
+"$peer" seen 10 1024 65536
 "$peer" verify persist 32 251 > row.bin
 "$peer" verify relay 8 512 | "$peer" wire request > push.bin
 ```
@@ -39,6 +40,7 @@ Use `--offline` to disable Cargo network access, `--jobs N` to change the six-jo
 | `persist` | Calldata words | Tip | Encode one mempool key and transaction | Total bytes | Key followed by value |
 | `restore` | Calldata words | Tip | Decode the same pair | Total bytes | Re-encoded pair after equality check |
 | `relay` | Items | Payload bytes per item | Decode and re-encode one Push | Whole message bytes | Re-encoded envelope |
+| `seen` | Entries per cache | Events | Run B pairs of lookups and scripted updates | Sum of codes and both final lengths | One byte per event then two little-endian u64s |
 
 ### Admission
 
@@ -57,6 +59,29 @@ The synthetic Invoke V3 in [store.rs](store.rs) has two signature felts, three r
 The driver uses the public [tx-gossip-profile](https://github.com/starknet-innovation/perseverance/tree/baafacf8c9a62832d825d9c4b7d08b05399e36e4/protocol/profiles/tx-gossip-profile) `Network::decode` and `Network::encode` on a v1 Push, including allocation of owned decoded items and the encoded envelope. Genesis is 48 bytes of 0x11 and chain ID is 32 bytes of 0x22. Each item is an opaque Invoke. Byte j in item k is (j + k) % 256 with zero-based indices. The complete message must fit 256 KiB, with 1–64 nonempty items. The input wire is reused each cycle. The benchmark excludes JSON parsing, transaction validation, peer scheduling and network transport.
 
 For arbitrary byte vectors, `wire request` or `wire response` reads one binary message from stdin using the same network binding. A valid input is decoded and re-encoded on stdout. An invalid one produces no output bytes and exits with status 1.
+
+### Relay caches
+
+The driver compiles the unchanged [seen.rs and lru.rs](https://github.com/starknet-innovation/perseverance/tree/baafacf8c9a62832d825d9c4b7d08b05399e36e4/domains/admission/mc-tx-relay/src) with the `RejectionScope` enum extracted from [mc-submit-tx](https://github.com/starknet-innovation/perseverance/blob/baafacf8c9a62832d825d9c4b7d08b05399e36e4/domains/admission/mc-submit-tx/src/error.rs). Each cycle constructs and drops a fresh `SeenCaches`. Both capacities equal A. The long TTL is 4096 ms and the short TTL is 3 ms. A and B each range from 1 to 1,048,576.
+
+Event i runs at i ms starting at zero. Its group G is floor(i / 12) + 1. The identity is a felt and the synthetic digest is the big-endian 32-byte integer 4 × identity + variant. Both are precomputed. At every event, call `bytes_seen` followed by `identity_seen`. Apply the verdict with `record` and that identity unless the row says probe. This fixed schedule measures cache operations and eviction under repeated hits and churn. It excludes digest and transaction-hash computation, relay service short circuits and all transaction validation.
+
+| i % 12 | Identity | Variant | Action after lookups |
+| --- | --- | --- | --- |
+| 0 | G | 0 | Pending |
+| 1 | G | 0 | Admitted |
+| 2 | G | 1 | Transient |
+| 3 | G | 0 | Probe |
+| 4 | G | 1 | Probe |
+| 5 | G | 1 | Unattributed |
+| 6 | G | 2 | Intrinsic |
+| 7 | G | 2 | Local |
+| 8 | G | 2 | Probe |
+| 9 | G | 1 | Probe |
+| 10 | max(1, G − floor(A / 2)) | 0 | Probe |
+| 11 | 1 | 0 | Probe |
+
+The decision byte is 0 on a bytes miss, 1 on a live entry without identity or 2 on a live entry with matching identity. Add 4 on an identity hit. Verification appends the bytes cache length followed by the identity cache length. Entries expire at their deadline, but untouched expired entries remain in the reported lengths until removed or evicted. A hit refreshes recency only. A local verdict removes the digest. Only an admission records the identity. The [independent model](check.py) checks exact expiry, long-lived hits and eviction down to capacity one.
 
 ## Differential wire checks
 

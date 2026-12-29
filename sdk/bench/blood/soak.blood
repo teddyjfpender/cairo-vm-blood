@@ -1,0 +1,125 @@
+// Long-lived in-process pressure test. Each wave sends synthetic Invoke V3
+// JSON through the relay, checks duplicate suppression, round trips each
+// database row and drains the same pool in nonce order. IDs and signatures
+// are synthetic. No network, database, signing or VM execution is involved.
+namespace sdkbench
+
+priv struct LoadState {
+    pool: starknet.AdmissionPool
+    queue: starknet.ValidationQueue
+    cache: starknet.RelaySeen
+    net: starknet.RelayNetwork
+    group: starknet.RelayGroup
+    stored: starknet.StoreRow
+    packets: Vec<u8> = []
+    json: str = ""
+    removed: Vec<starknet.Admission> = []
+    nonces: Vec<u64>
+}
+
+priv fn dispatch_group(mut s: LoadState, now: u64) fails { BenchError, starknet.RelayError } {
+    s.net.encode_group_into(s.group, mut s.packets)?
+    let frame = s.net.inspect(.Request, s.packets)?
+    let it = frame.items()?
+    let i = 0u64
+    while it.next() is .Some(item) {
+        if s.queue.offer(mut s.cache, i % 8, item, now)? != .Queued { fail BenchError.Mismatch }
+        if s.queue.offer(mut s.cache, (i + 1) % 8, item, now)? != .Duplicate { fail BenchError.Mismatch }
+        i += 1
+    }
+    if s.queue.len() != s.group.len() { fail BenchError.Mismatch }
+    while s.queue.pop() is .Some(job) {
+        let raw = std.json.Cursor.new(job.item.payload)
+        let signature: Option<starknet.Felt> = try {
+            starknet.parse_felt_bytes(raw.field("signature")?.index(0)?.as_str_raw()?)?
+        }
+        let .Some(id) = signature else { fail BenchError.Mismatch }
+        if !s.pool.contains(id) || s.cache.identity_seen(id, now) { fail BenchError.Mismatch }
+        s.cache.record(job.digest, .Some(id), .Admitted, now)
+        if s.cache.bytes_seen(job.digest, now) != .Admitted(id) { fail BenchError.Mismatch }
+    }
+    if s.queue.peers() != 0 || s.queue.payload_bytes() != 0 { fail BenchError.Mismatch }
+    s.group.clear()
+}
+
+priv fn wave(mut s: LoadState, accounts: u64, depth: u64, epoch: u64)
+    fails { BenchError, starknet.RelayError, starknet.AccountError, starknet.StoreError, starknet.AdmissionError } {
+    let n = accounts * depth
+    let zero = starknet.felt(0)
+    for i in 0u64..n {
+        let offset = if epoch % 2 == 0 { i } else { n - i - 1 }
+        let row = fixture(offset, accounts)
+        let seq = epoch * n + i + 1
+        row.hash = starknet.felt(seq)
+        row.arrived_at = seq
+        row.signature.push(row.hash)
+        let .Invoke(invoke) = row.payload else { fail BenchError.Mismatch }
+        std.text.clear(mut s.json)
+        invoke.append_broadcast_json(row.signature, false, mut s.json)?
+        s.group.push(.Invoke, s.json)?
+        row.encode_into(mut s.stored)?
+        let copy = s.stored.decode()?
+        if copy.hash != row.hash || copy.signature != row.signature { fail BenchError.Mismatch }
+        let accepted = s.pool.insert(copy.admission(seq), zero, seq)?
+        if accepted.is_some() { fail BenchError.Mismatch }
+        let duplicate = try s.pool.insert(row.admission(seq), zero, seq)
+        if !(duplicate is .Err(.Duplicate)) { fail BenchError.Mismatch }
+        if s.group.len() == 64 { dispatch_group(mut s, seq)? }
+    }
+    if s.group.len() > 0 { dispatch_group(mut s, (epoch + 1) * n)? }
+    if s.pool.ready_accounts() != accounts || s.pool.len() != n { fail BenchError.Mismatch }
+    for i in 0u64..accounts { s.nonces[i] = 0 }
+    for _ in 0u64..n {
+        let .Some(next) = s.pool.pop_ready() else { fail BenchError.Mismatch }
+        let addr = next.sender.a - 1
+        if addr >= accounts || next.nonce != starknet.felt(s.nonces[addr]) { fail BenchError.Mismatch }
+        s.nonces[addr] += 1
+        s.pool.advance(next.sender, starknet.felt(s.nonces[addr]), mut s.removed)?
+    }
+    for nonce in s.nonces { if nonce != depth { fail BenchError.Mismatch } }
+    if s.pool.len() != 0 || s.pool.accounts() != 0 || s.pool.charged_bytes() != 0 ||
+        s.pool.ready_accounts() != 0 || !s.removed.is_empty() { fail BenchError.Mismatch }
+}
+
+priv fn soak(seconds: u64, accounts: u64, depth: u64, pause: u64)
+    needs { std.sys.Stdio, std.sys.Clock }
+    fails { BenchError, starknet.RelayError, starknet.AccountError, starknet.StoreError,
+        starknet.AdmissionError, std.sys.IoError } {
+    if seconds < 1 || seconds > 86400 || accounts < 1 || depth < 1 ||
+        accounts > 131072 / depth || pause > 5000 { fail BenchError.Arguments }
+    let n = accounts * depth
+    let state = LoadState {
+        pool: starknet.AdmissionPool.new(starknet.PoolLimits {
+            max_transactions: n, max_bytes: 2048 * n, ttl_ms: n * 2
+        })?,
+        queue: starknet.ValidationQueue.new(128, 1048576),
+        cache: starknet.RelaySeen.new(8192, 16384, 64),
+        net: network(), group: starknet.RelayGroup.new(.Push)?,
+        stored: starknet.StoreRow.new(), nonces: Vec.filled<u64>(accounts, 0)
+    }
+    let start = std.perf.now_ns()
+    let interval = 0u64
+    let cycles = 0u64
+    let busy = 0u64
+    std.sys.Stdio.write_out("elapsed_ns,waves,transactions,active_ns,rss_bytes,peak_bytes,byte_cache,identity_cache\n")?
+    loop {
+        let before = std.perf.now_ns()
+        wave(mut state, accounts, depth, cycles)?
+        cycles += 1
+        let end = std.perf.now_ns()
+        busy += end - before
+        let elapsed = end - start
+        let done = elapsed >= seconds * 1000000000
+        if elapsed >= interval || done {
+            let rss = std.perf.rss_bytes() ?? 0
+            let peak = std.perf.peak_rss_bytes() ?? 0
+            let (bytes, identities) = state.cache.sizes()
+            if bytes > 8192 || identities > 8192 { fail BenchError.Mismatch }
+            let total = cycles * n
+            std.sys.Stdio.write_out("$elapsed,$cycles,$total,$busy,$rss,$peak,$bytes,$identities\n")?
+            interval += 60000000000
+        }
+        if done { break }
+        if pause > 0 { std.sys.Clock.sleep(std.time.millis(pause.to_i64())) }
+    }
+}
