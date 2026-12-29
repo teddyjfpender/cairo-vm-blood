@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import platform
+import re
 import statistics
 import struct
 import subprocess
@@ -198,9 +199,15 @@ def main() -> None:
     p.add_argument("--target-ms", type=int, default=150)
     p.add_argument("--extended", action="store_true", help="up to 1,048,576 transactions, several GiB of RAM")
     p.add_argument("--out", type=Path, required=True)
+    p.add_argument("--revision", help="full SDK commit for exported source trees without Git metadata")
     args = p.parse_args()
     if args.pairs < 2 or args.pairs % 2 or not 1 <= args.target_ms <= 10000:
         p.error("pairs must be positive and even, target-ms must be 1..10000")
+    if args.revision is not None:
+        if not re.fullmatch("[0-9a-f]{40}", args.revision):
+            p.error("--revision must be a full lowercase commit ID")
+        if (ROOT / ".git").exists() and args.revision != revision():
+            p.error("--revision disagrees with the checkout")
     binaries = dict(blood=executable(args.blood), rust=executable(args.peer))
     if args.disk:
         binaries["disk"] = executable(args.disk)
@@ -213,7 +220,7 @@ def main() -> None:
         if unknown:
             p.error(f"unavailable modes {sorted(unknown)}")
         selected = [c for c in selected if c.mode in modes]
-    meta = dict(started=datetime.now(timezone.utc).isoformat(), revision=revision(),
+    meta = dict(started=datetime.now(timezone.utc).isoformat(), revision=args.revision or revision(),
                 reference=PIN, system=platform.system(), machine=platform.machine(),
                 os_release=platform.release(), cpu_count=os.cpu_count(),
                 pairs=args.pairs, target_ms=args.target_ms, extended=args.extended,
