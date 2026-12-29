@@ -1,7 +1,7 @@
 namespace quickstart
 
 pub fn main() fails { starknet.RpcError, starknet.AccountError, starknet.CodecError,
-    starknet.SignatureError, starknet.AdmissionError, starknet.JournalError,
+    starknet.SignatureError, starknet.StoreError, starknet.AdmissionError, starknet.JournalError,
     std.sys.IoError, starknet.RelayError } {
     provide { std.sys.Host } {
         let amount = demo_balance()?

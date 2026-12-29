@@ -25,8 +25,8 @@ priv fn transfer() -> starknet.StoredTransaction
 // In a service, stage several validated rows before committing the group.
 pub fn admit_and_reopen(path: str) -> starknet.Felt needs { std.sys.Fs }
     fails { starknet.AccountError, starknet.SignatureError, starknet.AdmissionError,
-        starknet.JournalError, std.sys.IoError, starknet.RelayError, starknet.RpcError } {
-    let network = starknet.RelayNetwork { genesis: [1u8; 48], chain: [2u8; 32] }
+        starknet.JournalError, std.sys.IoError, starknet.RelayError, starknet.RpcError, starknet.StoreError } {
+    let network = starknet.RelayNetwork { genesis: [1u8; 48], chain: starknet.felt_bytes(starknet.SEPOLIA) }
     let limits = starknet.PoolLimits {
         max_transactions: 1024, max_bytes: 8388608, max_per_account: 64, ttl_ms: 60000
     }
@@ -47,11 +47,11 @@ pub fn admit_and_reopen(path: str) -> starknet.Felt needs { std.sys.Fs }
     assert ready.hashes().len() == 1
     let .Some(head) = queue.find(ready.hashes()[0])? else { fail starknet.AdmissionError.Missing }
     assert head.hash == id
-    let .Invoke(tx) = head.payload else { fail starknet.JournalError.InvalidRow }
-    let json = tx.broadcast_json(head.signature, false)?
-    let group = starknet.RelayGroup.new(.Push)?
-    group.push(.Invoke, json)?
-    let wire = network.encode_group(group)?
+    let link = starknet.RelayLink.new(network, starknet.LinkLimits { connection_id: 7, linger_ms: 0 })?
+    let scratch = ""
+    assert link.offer_committed(queue, id, 1000, mut scratch)? == .Queued
+    let wire: Vec<u8> = []
+    let .Push(sent) = link.poll(1000, mut wire)? else { fail starknet.RelayError.Count }
 
     // Inspect a borrowed frame before copying any work into a bounded queue.
     let items = network.inspect(.Request, wire)?.items()?
@@ -67,6 +67,8 @@ pub fn admit_and_reopen(path: str) -> starknet.Felt needs { std.sys.Fs }
     // The demo knows this row from the local journal. An unfamiliar ID
     // must go through node validation and commit before recording Admitted.
     cache.record(job.digest, .Some(id), .Admitted, 1004)
+    let ack = network.encode(.Ack)?
+    assert link.ack(sent, ack, 1004)? is .Some(reply) && reply.delivered == 1
     assert validation.offer(mut cache, 3, item, 1005)? == .KnownTransaction(id)
     id
 }

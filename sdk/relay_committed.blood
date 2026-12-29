@@ -1,0 +1,35 @@
+namespace starknet
+
+/// Queue a validated transaction only after its journal group is committed.
+/// Known and pending IDs bypass JSON encoding. The scratch string belongs to
+/// the caller and can be reused immediately, even for another connection.
+pub fn RelayLink.offer_committed(mut link: RelayLink, q: DurablePool, hash: Felt, now: u64, mut scratch: str)
+    -> LinkOffer fails { JournalError, RelayError, AdmissionError, StoreError, AccountError } {
+    if q.network != link.network { fail JournalError.WrongNetwork }
+    if !canonical(hash) { fail RelayError.Hash }
+    let .Some(row) = q.find(hash)? else { fail AdmissionError.Missing }
+    if link.known(hash, now) { return .Known }
+    if seen_find(link.live, seen_id(hash)).is_some() { return .Pending }
+    let kind: RelayTxKind = match row.payload {
+        .Invoke(v) => {
+            if !v.proof.is_empty() || !v.proof_facts.is_empty() { fail StoreError.Unsupported }
+            .Invoke
+        }
+        .DeployAccount(_) => .DeployAccount
+        .Declare(_) => { return .Announce }
+        .L1Handler(_) => { fail StoreError.Unsupported }
+    }
+    // Each variable-length word needs at least the five bytes of "0x0".
+    // Large bodies belong on the announce/request path. Avoid materializing
+    // their JSON merely to discover they cannot fit in a Push.
+    let (_, capacity) = push_capacity(link.limits)
+    if 5 * stored_word_count(row)? + RELAY_HEADER + 7 > capacity { return .Announce }
+    if link.live.count >= link.limits.max_items || link.bytes >= link.limits.max_bytes { return .Busy }
+    std.text.clear(mut scratch)
+    match row.payload {
+        .Invoke(v) => v.append_broadcast_json(row.signature, false, mut scratch)?
+        .DeployAccount(v) => v.append_broadcast_json(row.signature, false, mut scratch)?
+        _ => { fail StoreError.Unsupported }
+    }
+    queue_push(mut link, hash, RelayItemView { kind, payload: scratch }, now)
+}

@@ -134,6 +134,11 @@ pub fn RelayLink.offer(mut link: RelayLink, hash: Felt, item: RelayItemView, now
     if n == 0 || n > RELAY_MAX_ITEM { fail .ItemSize }
     if link.known(hash, now) { return .Known }
     if seen_find(link.live, seen_id(hash)).is_some() { return .Pending }
+    queue_push(mut link, hash, item, now)
+}
+
+priv fn queue_push(mut link: RelayLink, hash: Felt, item: RelayItemView, now: u64) -> LinkOffer {
+    let n = item.payload.len()
     let (_, capacity) = push_capacity(link.limits)
     if item.kind == .Declare || RELAY_HEADER + 7 + n > capacity { return .Announce }
     if link.live.count >= link.limits.max_items || n > link.limits.max_bytes - link.bytes { return .Busy }
