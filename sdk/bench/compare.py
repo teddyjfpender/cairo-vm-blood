@@ -172,8 +172,10 @@ def compare(case: Case, executables: dict[str, Path], args, first: int) -> dict:
         stats[name] = dict(median_ns=t, mad_ns=mad,
                            median_peak_bytes=statistics.median(s["rss_bytes"] for s in rows))
     ratio = stats["rust"]["median_ns"] / stats["blood"]["median_ns"]
+    # A direct speed ratio would compare different durability primitives.
+    comparison = "syncs differ" if sys.platform == "darwin" and case.barrier else f"{ratio:.2f}x"
     print(f"{case.label:<32} {stats['blood']['median_ns']:>12,.1f} {stats['rust']['median_ns']:>12,.1f}"
-          f" {ratio:>7.2f}x", flush=True)
+          f" {comparison:>8}", flush=True)
     return dict(case=asdict(case), verify_sha256=sha, repetitions=count, counter=counter,
                 units_per_cycle=case.unit_count, summary=stats, samples=samples)
 
@@ -220,6 +222,10 @@ def main() -> None:
         if unknown:
             p.error(f"unavailable modes {sorted(unknown)}")
         selected = [c for c in selected if c.mode in modes]
+    if not any(c.mode == "disk" for c in selected):
+        binaries.pop("disk", None)
+    if all(c.mode == "disk" for c in selected):
+        binaries.pop("rust", None)
     meta = dict(started=datetime.now(timezone.utc).isoformat(), revision=args.revision or revision(),
                 reference=PIN, system=platform.system(), machine=platform.machine(),
                 os_release=platform.release(), cpu_count=os.cpu_count(),
