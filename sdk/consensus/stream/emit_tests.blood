@@ -113,3 +113,63 @@ test "entry commit rejects incomplete data and limit violations atomically" {
     tx.seal()?
     assert std.bytes.eq(tx.payload()?, frame)
 }
+
+@budget(max_heap_allocs: 0)
+priv fn same_batches(mut tx: Emitter, frame: [u8]) fails { StreamError } {
+    let split = Split.new(frame, Limits {})?
+    assert tx.extends(frame)
+    let left = frame.len() - HEADER_BYTES
+    while tx.peek() is .Some(batch) {
+        assert tx.pending_bytes() == left
+        assert split.peek() is .Some(expected) && batch.index == expected.index &&
+            std.bytes.eq(batch.bytes, expected.bytes)
+        left -= batch.bytes.len()
+        tx.advance()?
+        split.advance()?
+    }
+    assert left == 0 && tx.pending_bytes() == 0
+    assert tx.finish()? == split.finish()?
+    assert std.bytes.eq(tx.payload()?, frame)
+}
+
+test "incremental planning matches canonical packing at every candidate handoff point" {
+    let m = MAX_PART_BYTES
+    let lengths = [9u64, m - 9, m + 1, 9, m - 10, m + 17, 129]
+    let frame = fixture(lengths)
+    let tx = Emitter.with_capacity(Limits {}, frame.len())?
+    for prefix in 0u64..lengths.len() + 1 {
+        let at = HEADER_BYTES
+        for i in 0u64..prefix {
+            tx.push(frame.view_range(at, at + lengths[i]))?
+            at += lengths[i]
+            assert tx.pending_bytes() == at - HEADER_BYTES
+            assert tx.peek().is_none() && !tx.flush(MAX_PAYLOAD_BYTES)?
+            assert (try tx.advance()) is .Err(.Incomplete)
+        }
+        assert tx.extends(frame)
+        tx.seal_with(frame)?
+        same_batches(mut tx, frame)?
+        tx.reset()?
+    }
+}
+
+test "a rejected append rolls back every new batch boundary and entry count" {
+    let frame = fixture([129, MAX_PART_BYTES + 17, 129])
+    let tx = Emitter.with_capacity(Limits {}, frame.len())?
+    tx.push(frame.view_range(HEADER_BYTES, HEADER_BYTES + 129))?
+    // The second entry finalizes two boundaries before the third fails.
+    let partial = frame.view_range(HEADER_BYTES + 129, frame.len() - 1)
+    assert (try tx.push(partial)) is .Err(.Entry)
+    assert (try tx.seal_with(frame.view_range(0, frame.len() - 1))) is .Err(.Entry)
+    assert tx.pending_bytes() == 129 && tx.peek().is_none()
+    frame.set(18, 2)
+    assert !tx.extends(frame)
+    assert (try tx.seal_with(frame)) is .Err(.Count)
+    frame.set(18, 3)
+    tx.push(frame.view_range(HEADER_BYTES + 129, frame.len()))?
+    assert tx.flush(1)? && tx.extends(frame)
+    assert tx.restart()
+    tx.push(frame.view_range(HEADER_BYTES, frame.len()))?
+    tx.seal()?
+    same_batches(mut tx, frame)?
+}

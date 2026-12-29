@@ -38,9 +38,9 @@ pub fn transfer(frame: [u8], limits: proposal_stream.Limits)
 
 ## Publish while building
 
-An `Emitter` owns one growing candidate frame. Commit complete headerless entries with `push(entries)?`. A successful `flush(min_bytes)?` stages their batches and applies the upstream reserve for later entries. If it returns false, continue adding entries. Call `peek()` and `advance()?` as on a split. While a batch is waiting, another commit or flush returns `.Busy`. A build can `restart()` until its first acknowledged batch.
+An `Emitter` owns one growing candidate frame. Commit complete headerless entries with `push(entries)?`. The emitter plans boundaries as entries arrive, so flushing and sealing need no second scan. A successful `flush(min_bytes)?` stages their batches and applies the upstream reserve for later entries. If it returns false, continue adding entries. Call `peek()` and `advance()?` as on a split. While a batch is waiting, another commit or flush returns `.Busy`. A build can `restart()` until its first acknowledged batch.
 
-Use `seal()?` for an emitter-built frame or `seal_with(frame)?` to close against a separately built candidate. The latter checks the entire committed prefix, including unsent bytes. Drain the last batches, then obtain the Fin metadata from `finish()?`. Borrow `payload()?`, transfer ownership with `Emitter.into_payload(move emitter)?`, or call `reset()?` to reuse storage.
+Use `seal()?` for an emitter-built frame or `seal_with(frame)?` to close against a separately built candidate. The latter compares the entire committed prefix, including unsent bytes, then validates only the new suffix and the final header. Drain the last batches, then obtain the Fin metadata from `finish()?`. Borrow `payload()?`, transfer ownership with `Emitter.into_payload(move emitter)?`, or call `reset()?` to reuse storage.
 
 ## Frame messages
 

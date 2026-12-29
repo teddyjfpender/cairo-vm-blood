@@ -5,13 +5,11 @@ namespace proposal_stream
 pub struct Emitter {
     priv limits: Limits
     priv frame: std.bytes.Bytes
-    priv count: u32 = 0
-    priv sent_count: u32 = 0
-    priv sent: u64 = HEADER_BYTES
     priv batches: u32 = 0
     priv plan: Packing = Packing {}
     priv base: u64 = HEADER_BYTES
     priv at: u32 = 0
+    priv staged: bool = false
     priv sealed: bool = false
 }
 
@@ -23,13 +21,16 @@ pub fn Emitter.with_capacity(limits: Limits, capacity: u64) -> Emitter fails { S
     Emitter { limits, frame: frame_buffer(limits, capacity)? }
 }
 
-pub fn Emitter.pending_bytes(e: Emitter) -> u64 { e.frame.len() - e.sent }
+pub fn Emitter.pending_bytes(e: Emitter) -> u64 {
+    let accepted = if e.at == 0 { 0u64 } else { e.plan.ends[e.at.to_u64() - 1].to_u64() }
+    e.frame.len() - e.base - accepted
+}
 
 pub fn Emitter.sent_batches(e: Emitter) -> u32 { e.batches }
 
 priv fn writable(e: Emitter) fails { StreamError } {
     if e.sealed { fail .Closed }
-    if e.at < e.plan.batches { fail .Busy }
+    if e.staged { fail .Busy }
 }
 
 /// Commit whole, headerless entries. A waiting flush must be acknowledged
@@ -37,28 +38,28 @@ priv fn writable(e: Emitter) fails { StreamError } {
 pub fn Emitter.push(mut e: Emitter, entries: [u8]) fails { StreamError } {
     writable(e)?
     if entries.len() > e.limits.max_payload_bytes - e.frame.len() { fail .PayloadSize }
-    let added = pack(entries, e.count, e.limits)?
+    // Only the active prefix of the fixed offset table is significant.
+    let prior_batches = e.plan.batches
+    errdefer e.plan.batches = prior_batches
+    pack(mut e.plan, e.frame.len() - e.base, entries, e.limits)?
     e.frame.push_bytes(entries)
-    e.count += added.count
 }
 
 /// A build can restart only before the first accepted batch.
 pub fn Emitter.restart(mut e: Emitter) -> bool {
     if e.sealed || e.batches != 0 { return false }
     start_frame(mut e.frame)
-    e.count = 0
     e.plan = Packing {}
-    e.at = 0
+    e.staged = false
     true
 }
 
 priv fn stage(mut e: Emitter) fails { StreamError } {
-    let remaining = e.frame.view_of()[e.sent..e.frame.len()]
-    let plan = pack(remaining, e.sent_count, e.limits)?
-    if plan.batches > MAX_BATCHES - e.batches { fail .Batches }
-    e.base = e.sent
-    e.at = 0
-    e.plan = plan
+    let pending = e.frame.len() - e.base
+    if pending == 0 { return }
+    if e.plan.batches >= MAX_BATCHES - e.batches { fail .Batches }
+    boundary(mut e.plan, pending)?
+    e.staged = true
 }
 
 /// Return false when no data is ready, the threshold was not reached or
@@ -74,30 +75,48 @@ pub fn Emitter.flush(mut e: Emitter, min_bytes: u64) -> bool fails { StreamError
 }
 
 pub fn Emitter.peek(e: Emitter) -> Option<Batch> {
-    if e.at >= e.plan.batches { return .None }
+    if !e.staged { return .None }
     let (start, end) = interval(e.plan, e.at)
     .Some(Batch { index: e.batches, bytes: e.frame.view_of()[e.base + start..e.base + end] })
 }
 
 pub fn Emitter.advance(mut e: Emitter) fails { StreamError } {
-    if e.at >= e.plan.batches { fail .Incomplete }
-    e.sent = e.base + e.plan.ends[e.at.to_u64()].to_u64()
+    if !e.staged { fail .Incomplete }
     e.at += 1
     e.batches += 1
-    if e.at == e.plan.batches { e.sent_count = e.count }
+    if e.at == e.plan.batches {
+        e.base = e.frame.len()
+        e.plan.batches = 0
+        e.at = 0
+        e.staged = false
+    }
+}
+
+// An equal prefix is already known to contain complete, validated entries.
+// Resume from the open batch, checking just the new suffix and total count.
+priv fn extension(e: Emitter, payload: [u8]) -> Packing fails { StreamError } {
+    let count = check_header(payload, e.limits)?
+    if !std.bytes.starts_with(payload[HEADER_BYTES..payload.len()],
+        e.frame.view_range(HEADER_BYTES, e.frame.len())) { fail .Prefix }
+    let plan = e.plan
+    // When inspecting an already staged stream there is no open batch.
+    if e.staged { plan.batches = 0 }
+    let offset = if e.staged { 0u64 } else { e.frame.len() - e.base }
+    pack(mut plan, offset, payload[e.frame.len()..payload.len()], e.limits)?
+    if plan.count != count { fail .Count }
+    plan
 }
 
 /// Compare every committed byte, including entries still waiting to flush.
 pub fn Emitter.extends(e: Emitter, payload: [u8]) -> bool {
-    if (try Split.new(payload, e.limits)).is_err() { return false }
-    std.bytes.starts_with(payload[HEADER_BYTES..payload.len()], e.frame.view_of()[HEADER_BYTES..e.frame.len()])
+    (try extension(e, payload)).is_ok()
 }
 
 /// Fix the payload and stage any remaining batches regardless of threshold.
 pub fn Emitter.seal(mut e: Emitter) fails { StreamError } {
     writable(e)?
     stage(mut e)?
-    set_header(mut e.frame, e.count)
+    set_header(mut e.frame, e.plan.count)
     e.sealed = true
 }
 
@@ -105,18 +124,15 @@ pub fn Emitter.seal(mut e: Emitter) fails { StreamError } {
 /// unchanged, including when the unsent part of the prefix differs.
 pub fn Emitter.seal_with(mut e: Emitter, payload: [u8]) fails { StreamError } {
     writable(e)?
-    let split = Split.new(payload, e.limits)?
-    if !std.bytes.starts_with(split.entries, e.frame.view_of()[HEADER_BYTES..e.frame.len()]) {
-        fail .Prefix
-    }
+    let plan = extension(e, payload)?
     let before = e.frame.len()
-    let prior = e.count
+    let prior = e.plan
     errdefer {
         e.frame.truncate(before)
-        e.count = prior
+        e.plan = prior
     }
     e.frame.push_bytes(payload[before..payload.len()])
-    e.count = split.summary().count
+    e.plan = plan
     e.seal()?
 }
 
@@ -127,17 +143,14 @@ pub fn Emitter.payload(e: Emitter) -> [u8] fails { StreamError } {
 
 /// Only after the last batch has been acknowledged can a Fin be sent.
 pub fn Emitter.finish(e: Emitter) -> Summary fails { StreamError } {
-    if !e.sealed || e.at < e.plan.batches { fail .Incomplete }
-    Summary { payload_len: e.frame.len().to_u32(), count: e.count, batches: e.batches }
+    if !e.sealed || e.staged { fail .Incomplete }
+    Summary { payload_len: e.frame.len().to_u32(), count: e.plan.count, batches: e.batches }
 }
 
 /// Reuse the allocation after closing and handing off the previous proposal.
 pub fn Emitter.reset(mut e: Emitter) fails { StreamError } {
     let _ = e.finish()?
     start_frame(mut e.frame)
-    e.count = 0
-    e.sent_count = 0
-    e.sent = HEADER_BYTES
     e.batches = 0
     e.plan = Packing {}
     e.base = HEADER_BYTES
