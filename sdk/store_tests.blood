@@ -75,3 +75,18 @@ test "mc-db failures reject truncated rows, mismatched keys and trailing data" {
     assert row.key.is_empty() && row.value.is_empty()
     assert (try decode_store_row([1u8, 1], [0u8, 0, 1, 1, 253, 255, 255, 255, 255, 255, 255, 255, 255])) is .Err(.Limit)
 }
+
+test "mc-db quantities have one byte representation even when RPC accepts uppercase" {
+    let tx = example_row(42)
+    let row = tx.encode()?
+    let changed = false
+    for i in 0u64..row.value.len() - 2 {
+        if row.value[i] == 48 && row.value[i + 1] == 120 && row.value[i + 2] == 102 {
+            row.value[i + 2] = 70
+            changed = true
+            break
+        }
+    }
+    assert changed && (try row.decode()) is .Err(.NonCanonical)
+    assert parse_felt("0xF")? == felt(15)
+}

@@ -140,10 +140,21 @@ priv fn RowReader.hex(mut r: RowReader) -> U128 fails { StoreError } {
     if n < 3 || n > 34 { fail .InvalidHex }
     if n > r.remaining() { fail .Truncated }
     let digits = r.bytes[r.pos..r.pos + n]
+    if digits[0] != 48 || digits[1] != 120 { fail .InvalidHex }
     if n > 3 && digits[2] == 48 { fail .NonCanonical }
-    let .Ok(x) = try parse_felt_bytes(digits) else { fail .InvalidHex }
+    // Database quantities have exactly one representation. The general RPC
+    // parser also accepts uppercase digits, which would change on re-encode.
+    let value = U128 { low: 0 }
+    for i in 2u64..n {
+        let c = digits[i]
+        let digit = std.enc.HEX_VALUES[c.to_u64()]
+        if digit > 15 { fail .InvalidHex }
+        if c >= 65 && c <= 70 { fail .NonCanonical }
+        value.high = (value.high << 4) | (value.low >> 60)
+        value.low = (value.low << 4) | digit.to_u64()
+    }
     r.pos += n
-    U128 { low: x.a, high: x.b }
+    value
 }
 
 priv fn row_bound(mut out: Vec<u8>, b: ResourceBounds) {
