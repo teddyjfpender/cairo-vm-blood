@@ -54,13 +54,12 @@ priv fn journal_identity(fd: std.os.Fd, path: str) -> std.sys.Stat
     stat
 }
 
-priv fn initialize_journal(fd: std.os.Fd, path: str, net: RelayNetwork, size: u64) -> (u64, u64)
+priv fn initialize_journal(fd: std.os.Fd, net: RelayNetwork, size: u64) -> (u64, u64)
     needs { std.sys.Fs } fails { JournalError, std.sys.IoError } {
     let header = journal_header(net, 0, FILE_HEADER)
     if size == 0 {
         if std.sys.Fs.write_at(fd, 0, header)? != FILE_HEADER { fail JournalError.WriteFailed }
         std.sys.Fs.sync(fd, .Stable)?
-        sync_journal_dir(path)?
         return (0, FILE_HEADER)
     }
     if size < FILE_HEADER { fail JournalError.Format }
@@ -86,7 +85,10 @@ pub fn Journal.open(path: str, network: RelayNetwork) -> Journal
     errdefer std.sys.Fs.close_quiet(move fd)
     std.sys.Fs.lock(fd, .ExclusiveNonBlocking)?
     let stat = journal_identity(fd, path)?
-    let (sequence, snapshot_end) = initialize_journal(fd, path, network, stat.len)?
+    let (sequence, snapshot_end) = initialize_journal(fd, network, stat.len)?
+    // A previous writer may have left the new inode visible but exited
+    // between creation or rename and the parent directory barrier.
+    sync_journal_dir(path)?
     Journal { fd: move fd, sequence, snapshot_end, size: if stat.len == 0 { FILE_HEADER } else { stat.len } }
 }
 

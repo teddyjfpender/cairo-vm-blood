@@ -88,6 +88,9 @@ pub fn DurablePool.open(path: str, net: RelayNetwork, limits: PoolLimits, tail: 
         let reader = pending.reader()
         while reader.next()? is .Some(change) { state.restore(move change)? }
     }
+    // A previous append may have completed without a successful sync.
+    // Establish durability before exposing recovered rows to readers.
+    if log.stable_sequence() != log.sequence() { log.flush(.Stable)? }
     DurablePool { log: move log, path: path.clone(), network: net.clone(), state: move state, pending: move pending }
 }
 

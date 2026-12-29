@@ -170,3 +170,57 @@ test "a crash at any checkpoint filesystem edge preserves the whole committed po
         assert sweep.passed()
     }
 }
+
+// Model a writer exiting after a successful rename but before syncing
+// the parent directory. The next process can still see the new inode.
+test "a new writer stabilizes a visible checkpoint name before acknowledging another commit" {
+    let net = test_relay_network()
+    let cfg = checkpoint_limits()
+    for i in 1u64..17 {
+        provide { std.sim.SimDisk, std.sys.SimFs } {
+            {
+                let q = DurablePool.open("/pool", net, cfg, .Strict)?
+                defer q.discard()
+                let _ = q.stage(queued(0, 1, 1), felt(0), 1)?
+                assert q.commit()? == 1
+                let tmp = make_checkpoint(q, "/next", 1048576)?
+                defer tmp.close_quiet()
+                std.sys.Fs.rename("/next", "/pool")?
+            }
+            {
+                let q = DurablePool.open("/pool", net, cfg, .Strict)?
+                defer q.discard()
+                assert q.sequence() == 2
+                let _ = q.stage(queued(1, 1, 2), felt(0), 2)?
+                assert q.commit()? == 3
+            }
+            std.sim.Disk.crash(i)
+            checkpoint_read("/pool")?
+        }
+    }
+}
+
+test "recovered full frames are stable before the durable pool exposes them" {
+    let net = test_relay_network()
+    let cfg = checkpoint_limits()
+    for i in 1u64..17 {
+        provide { std.sim.SimDisk, std.sys.SimFs } {
+            {
+                let log = Journal.open("/pool", net)?
+                defer log.close_quiet()
+                let batch = JournalBatch.new()
+                batch.put(queued(0, 1, 1), felt(0))?
+                batch.put(queued(1, 1, 2), felt(0))?
+                let _ = log.append(mut batch, .Buffered)?
+            }
+            {
+                let q = DurablePool.open("/pool", net, cfg, .Strict)?
+                defer q.discard()
+                assert q.len()? == 2
+                assert q.log.stable_sequence() == q.sequence()
+            }
+            std.sim.Disk.crash(i)
+            checkpoint_read("/pool")?
+        }
+    }
+}
