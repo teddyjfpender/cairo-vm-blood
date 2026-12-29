@@ -242,3 +242,137 @@ test "RPC hot buffers accept full-width words without heap allocations or buffer
     rpc_warm_decode(mut decoder, raw, mut words)?
     assert words.len() == 2
 }
+
+priv fn rpc_check_batch_order(n: u64, high: bool, shift: u64) fails { RpcError } {
+    let first = if high { std.u64.MAX - (n - 1) } else { 0u64 }
+    let batch = RpcBatch.new(first)
+    let request = Rpc.block_number()
+    for i in 0..n {
+        assert batch.push(request)? == first + i
+    }
+    let wire = "["
+    for i in 0..n {
+        if i != 0 { wire.push(",") }
+        let value = (n - 1 - i + shift) % n
+        wire.push("{ \"result\": $value, \"id\": ${first + value}, \"jsonrpc\": \"2.0\" }")
+    }
+    wire.push("]")
+    let replies = batch.decode(wire)?
+    assert replies.len() == n
+    for i in 0..n { assert replies[i] is .Ok(r) && r.id == first + i && r.as_u64()? == i }
+}
+
+
+test "RPC batch permutations preserve IDs up to the unsigned limit" {
+    for n in 1u64..=12 {
+        for shift in 0..n {
+            rpc_check_batch_order(n, true, shift)?
+            rpc_check_batch_order(n, false, shift)?
+        }
+    }
+}
+
+@budget(max_heap_allocs: 1, max_buffer_copies: 0)
+priv fn rpc_compact_estimate(tx: InvokeV3) -> RpcRequest fails { AccountError, RpcError } {
+    tx.estimate_request(.Latest, [], true)?
+}
+
+@budget(max_heap_allocs: 1, max_buffer_copies: 0)
+priv fn rpc_compact_simulation(tx: InvokeV3) -> RpcRequest fails { AccountError, RpcError } {
+    tx.simulation_request(.Latest, [], SimulationFlags { skip_validate: true })?
+}
+
+test "RPC typed estimates and simulations match validated JSON for all V3 transactions and flags" {
+    let tx = TxV3.draft(felt(1), 2)?
+    let invocation = InvokeV3 {
+        tx: tx.clone(), sender_address: felt(4), calldata: [felt(5)],
+        proof_facts: [felt(6)], proof: [1, 2, 3, 4]
+    }
+    let declaration = DeclareV3 {
+        tx: tx.clone(), sender_address: felt(4), compiled_class_hash: felt(5),
+        contract_class: FlattenedSierraClass {
+            sierra_program: [felt(1)], entry_points_by_type: EntryPointsByType {},
+            abi: "[{\"name\":\"quoted\\\"name\"}]"
+        }
+    }
+    let deployment = DeployAccountV3 {
+        tx: move tx, class_hash: felt(4), contract_address_salt: felt(5), constructor_calldata: [felt(7)]
+    }
+    let signature: Vec<Felt> = [felt(2), felt(3)]
+    for skip in [false, true] {
+        let flags = SimulationFlags { skip_validate: skip }
+        let block = BlockId.Hash(felt(77))
+        let invoke = Rpc.estimate_fee([invocation.broadcast_json(signature, true)?], flags, block)?
+        let declare = Rpc.estimate_fee([declaration.broadcast_json(signature, true)?], flags, block)?
+        let deploy = Rpc.estimate_fee([deployment.broadcast_json(signature, true)?], flags, block)?
+        assert invoke.encode(1)? == invocation.estimate_request(block, signature, skip)?.encode(1)?
+        assert declare.encode(2)? == declaration.estimate_request(block, signature, skip)?.encode(2)?
+        assert deploy.encode(3)? == deployment.estimate_request(block, signature, skip)?.encode(3)?
+    }
+    for i in 0u64..8 {
+        let flags = SimulationFlags {
+            skip_validate: i & 1 != 0, skip_fee_charge: i & 2 != 0, return_initial_reads: i & 4 != 0
+        }
+        let block = BlockId.Number(100 + i)
+        let invoke = Rpc.simulate_transactions(block, [invocation.broadcast_json(signature, true)?], flags)?
+        let declare = Rpc.simulate_transactions(block, [declaration.broadcast_json(signature, true)?], flags)?
+        let deploy = Rpc.simulate_transactions(block, [deployment.broadcast_json(signature, true)?], flags)?
+        assert invoke.encode(1)? == invocation.simulation_request(block, signature, flags)?.encode(1)?
+        assert declare.encode(2)? == declaration.simulation_request(block, signature, flags)?.encode(2)?
+        assert deploy.encode(3)? == deployment.simulation_request(block, signature, flags)?.encode(3)?
+    }
+    let simulation = rpc_compact_simulation(invocation)?
+    assert simulation.method() == "starknet_simulateTransactions"
+    let compact = rpc_compact_estimate(invocation)?
+    assert compact.method() == "starknet_estimateFee"
+}
+
+test "RPC direct estimate writers still reject invalid fields, oversized inputs and noncanonical blocks" {
+    let bad = Felt { a: 1, d: 0x0800000000000011 }
+    let tx = TxV3.draft(felt(1), 2)?
+    let invocation = InvokeV3 { tx: tx.clone(), sender_address: felt(3), calldata: [] }
+    let invalid_signature = try {
+        let _ = invocation.estimate_request(.Latest, [bad], true)?
+        false
+    } catch { AccountError.InvalidFelt => true, _ => ? }
+    assert invalid_signature
+    let invalid_query = try {
+        let _ = invocation.simulation_request(.Latest, [bad], SimulationFlags { skip_validate: true })?
+        false
+    } catch { AccountError.InvalidFelt => true, _ => ? }
+    assert invalid_query
+    let bad_block = try {
+        let _ = invocation.estimate_request(.Hash(bad), [], false)?
+        false
+    } catch { RpcError.InvalidArgument("felt") => true, _ => ? }
+    assert bad_block
+    invocation.sender_address = bad
+    let invalid_sender = try {
+        let _ = invocation.estimate_request(.PreConfirmed, [], false)?
+        false
+    } catch { AccountError.InvalidAddress => true, _ => ? }
+    assert invalid_sender
+    let declaration = DeclareV3 {
+        tx: tx.clone(), sender_address: felt(1), compiled_class_hash: felt(2),
+        contract_class: FlattenedSierraClass { sierra_program: [bad], entry_points_by_type: EntryPointsByType {}, abi: "[]" }
+    }
+    let invalid_class = try {
+        let _ = declaration.estimate_request(.Latest, [], true)?
+        false
+    } catch { AccountError.InvalidFelt => true, _ => ? }
+    assert invalid_class
+    let deployment = DeployAccountV3 {
+        tx: move tx, class_hash: felt(4), contract_address_salt: felt(5),
+        constructor_calldata: Vec.filled(RPC_MAX_ITEMS + 1, felt(0))
+    }
+    let oversized = try {
+        let _ = deployment.estimate_request(.Latest, [], false)?
+        false
+    } catch { RpcError.Limit => true, _ => ? }
+    assert oversized
+    let invalid_and_oversized = try {
+        let _ = deployment.estimate_request(.Latest, [bad], false)?
+        false
+    } catch { AccountError.InvalidFelt => true, _ => ? }
+    assert invalid_and_oversized
+}

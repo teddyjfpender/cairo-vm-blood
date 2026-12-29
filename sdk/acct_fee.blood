@@ -70,21 +70,25 @@ pub fn TxV3.apply_estimate(mut tx: TxV3, response: RpcResult, policy: FeePolicy)
     tx.resource_bounds = estimates[0].resource_bounds(policy)?
 }
 
-priv fn estimate_one(move json: str, block: BlockId, skip_validate: bool) -> RpcRequest fails { RpcError } {
-    Rpc.estimate_fee([move json], SimulationFlags { skip_validate }, block)?
-}
-
+// Write the query version directly inside the estimateFee request. The
+// typed RPC writer shares validation and size limits with submission.
 pub fn InvokeV3.estimate_request(t: InvokeV3, block: BlockId, signature: [Felt], skip_validate: bool)
     -> RpcRequest fails { AccountError, RpcError } {
-    estimate_one(t.broadcast_json(signature, true)?, block, skip_validate)?
+    let params = rpc_estimate_start()
+    rpc_append_invoke(t, signature, true, mut params)?
+    rpc_estimate_finish(move params, skip_validate, block)?
 }
 
 pub fn DeclareV3.estimate_request(t: DeclareV3, block: BlockId, signature: [Felt], skip_validate: bool)
     -> RpcRequest fails { AccountError, RpcError } {
-    estimate_one(t.broadcast_json(signature, true)?, block, skip_validate)?
+    let params = rpc_estimate_start()
+    rpc_append_declare(t, signature, true, mut params)?
+    rpc_estimate_finish(move params, skip_validate, block)?
 }
 
 pub fn DeployAccountV3.estimate_request(t: DeployAccountV3, block: BlockId, signature: [Felt], skip_validate: bool)
     -> RpcRequest fails { AccountError, RpcError } {
-    estimate_one(t.broadcast_json(signature, true)?, block, skip_validate)?
+    let params = rpc_estimate_start()
+    rpc_append_deploy_account(t, signature, true, mut params)?
+    rpc_estimate_finish(move params, skip_validate, block)?
 }

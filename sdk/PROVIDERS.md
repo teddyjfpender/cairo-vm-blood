@@ -134,14 +134,21 @@ For a trace, use `result.trace()?` or `TransactionTrace.from_cursor(row)?` on a 
 
 ### Submit and simulate
 
-For a typed `InvokeV3`, `DeclareV3`, or `DeployAccountV3`, `tx.submission_request(signature)?` builds a request directly and always selects the executable version. The JSON entry points check the V3 discriminator, bounds and required fields, and reject query-only submissions. Account signing and hash checks belong to the account API. The RPC layer does not verify signatures.
+For an `InvokeV3`, `DeclareV3`, or `DeployAccountV3`, build the request directly into one JSON buffer. Choose a signature for the version in the request.
+
+| Typed request | Version |
+| --- | --- |
+| `tx.submission_request(signature)?` | Executable |
+| `tx.estimate_request(block, signature, skip_validate)?` | Query |
+| `tx.simulation_request(block, signature, flags)?` | Query |
+
+The RPC layer checks field encodings. The account API handles signing and transaction hashes. If the account requires a signature for validation, sign the query hash for estimates and simulations, then sign the executable hash separately before submission. For a sequence, pass the ordered transaction JSON strings to `Rpc.simulate_transactions` or `Rpc.estimate_fee`. JSON request builders check the V3 discriminator, bounds and required fields and reject query-only submissions.
 
 ```blood
 pub fn simulate(tx: starknet.InvokeV3, signature: [starknet.Felt])
     -> starknet.RpcRequest fails { starknet.AccountError, starknet.RpcError } {
-    let query = tx.broadcast_json(signature, true)?
     let flags = starknet.SimulationFlags { return_initial_reads: true }
-    starknet.Rpc.simulate_transactions(.Latest, [move query], flags)?
+    tx.simulation_request(.Latest, signature, flags)?
 }
 ```
 

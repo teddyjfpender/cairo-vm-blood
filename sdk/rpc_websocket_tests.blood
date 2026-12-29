@@ -179,3 +179,41 @@ test "RPC WebSocket close handshake is explicit in both directions and rejects p
     assert interrupted.receive([129, 2, 65], mut at)?.is_none()
     assert (try interrupted.eof()) is .Err(.Truncated)
 }
+
+priv fn rpc_ws_check_boundaries(text: str, split: u64, width: u64) fails { WebSocketError } {
+    let source: [u8] = text
+    assert source.len() <= 125
+    let wire = std.bytes.Bytes.new()
+    wire.push_str(RPC_WS_SWITCH)
+    wire.push_bytes([1, split.to_u8()])
+    wire.push_bytes(source[0..split])
+    wire.push_bytes([137, 1, split.to_u8()])
+    wire.push_bytes([128, (source.len() - split).to_u8()])
+    wire.push_bytes(source[split..source.len()])
+    let c = rpc_ws_fixture(WebSocketLimits {})?
+    let start = 0u64
+    let events: Vec<WebSocketEvent> = []
+    while start < wire.len() {
+        let end = std.num.min(wire.len(), start + width)
+        let chunk = wire.view_range(start, end)
+        let at = 0u64
+        while c.receive(chunk, mut at)? is .Some(event) { events.push(move event) }
+        assert at == chunk.len()
+        start = end
+    }
+    assert events.len() == 3 && events[0] == .Open
+    assert events[1] is .Ping(payload) && payload[0] == split.to_u8()
+    assert events[2] is .Text(decoded) && decoded == text
+}
+
+
+test "RPC WebSocket Unicode roundtrip is invariant under frame and read boundaries" {
+    let texts: Vec<str> = ["", "ASCII", "á", "🧪 Starknet", "α😀あ"]
+    for text in texts {
+        for split in 0..=text.len() {
+            for width in [1u64, 2, 3, 7, 127, 4096] {
+                rpc_ws_check_boundaries(text, split, width)?
+            }
+        }
+    }
+}
