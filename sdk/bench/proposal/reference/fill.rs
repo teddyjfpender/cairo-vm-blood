@@ -12,6 +12,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[allow(dead_code)] // No wall-clock tick during deterministic publication.
+#[path = "publication.rs"]
+mod publication;
 #[path = "replay.rs"]
 pub(super) mod replay;
 
@@ -275,9 +278,9 @@ fn ordered(
     })
 }
 
-/// The end-to-end in-memory path from a populated candidate pool to an
-/// identified, split payload. Prepared executable forms are indexed by arrival.
-pub fn propose(run: Run, count: usize, words: usize) -> crate::Result<()> {
+/// The end-to-end in-memory path from a populated candidate pool to a
+/// split or incrementally published payload. Executables are indexed by arrival.
+pub fn propose<const PUBLISH: bool>(run: Run, count: usize, words: usize) -> crate::Result<()> {
     let profile = LocalProfile {
         codec: payload::LIMITS,
     };
@@ -299,6 +302,13 @@ pub fn propose(run: Run, count: usize, words: usize) -> crate::Result<()> {
             cv::CandidatePayload::default(),
             cv::PAYLOAD_HEADER_BYTES,
         );
+        let mut publication = if PUBLISH {
+            let (progress, stream) = publication::Publication::start();
+            fill = fill.with_progress(Some(progress));
+            Some(stream)
+        } else {
+            None
+        };
         let mut executor = Script {
             index: 0,
             count,
@@ -325,6 +335,9 @@ pub fn propose(run: Run, count: usize, words: usize) -> crate::Result<()> {
             {
                 return Err("unexpected early close".into());
             }
+            if let Some(stream) = &mut publication {
+                stream.committed()?;
+            }
         }
         if fill.included.len() != count || fill.payload.transactions.len() != count {
             return Err("proposer failed to include every offer".into());
@@ -338,6 +351,11 @@ pub fn propose(run: Run, count: usize, words: usize) -> crate::Result<()> {
             }
         }
         black_box(&fill);
-        payload::package(&fill.payload, true, out)
+        if let Some(stream) = publication {
+            let frame = fill.payload.encode(&profile.codec)?;
+            stream.finish(&frame, out)
+        } else {
+            payload::package(&fill.payload, true, out)
+        }
     })
 }

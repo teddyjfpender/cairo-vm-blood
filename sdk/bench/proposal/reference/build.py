@@ -29,19 +29,7 @@ def prepare(ref, project):
     escaped = json.dumps(str(ref), ensure_ascii=False)[1:-1]
     write(project / "Cargo.toml", template.replace("@REF@", escaped))
 
-    # Compile the actual data-only stream operations, including private assemble.
-    # Their imports omit the network emitter, services and consensus engine.
-    stream = ref / "domains/consensus/stream/src"
-    source = (stream / "v2.rs").read_text()
-    start = source.index("pub const MAX_BATCHES:")
-    end = source.index("/// The most batches [", start)
-    imports = """use crate::error::StreamError;
-use candidate_value::{PAYLOAD_HEADER_BYTES, PAYLOAD_MAGIC, PAYLOAD_VERSION_DEV, VERSION_1};
-use consensus_profile::{MAX_PART_BYTES, StreamFinPart};
-
-"""
-    write(src / "v2.rs", imports + source[start:end] + extract(source, "pub(crate) fn assemble("))
-    write(src / "error.rs", (stream / "error.rs").read_text())
+    prepare_stream(ref, src)
 
     # InnerMempool and its reservation methods are private to the node crate.
     pool = ref / "domains/admission/mc-mempool/src"
@@ -57,6 +45,32 @@ use consensus_profile::{MAX_PART_BYTES, StreamFinPart};
 def between(source, start, end):
     left = source.index(start)
     return source[left : source.index(end, left)]
+
+
+def prepare_stream(ref, src):
+    # Use the actual stream methods and owned message types. The adapter
+    # supplies imports and an already-open emitter, excluding Init creation,
+    # signature handling, the transport and the rest of the consensus engine.
+    consensus = ref / "domains/consensus"
+    stream = consensus / "stream/src"
+    engine = ref / "third_party/vendor/malachite/code/crates/engine"
+    write(src / "streaming.rs", (engine / "src/util/streaming.rs").read_text())
+    write(src / "error.rs", (stream / "error.rs").read_text())
+    types = (consensus / "context/src/types.rs").read_text()
+    publish = (stream / "publish.rs").read_text()
+    write(src / "stream_ops.rs", "\n".join((
+        between(types, "/// One proposal part (wire", "impl<S: ConsensusScheme> mc::ProposalPart"),
+        between(publish, "#[derive(Debug)]\npub(crate) struct Outgoing", "/// The stream of the candidate"),
+        extract(publish, "pub(crate) fn payload_len("),
+        extract(publish, "pub(crate) fn active("),
+        extract(publish, "pub(crate) fn decoded("),
+        extract((stream / "split.rs").read_text(), "pub const fn batch_count("),
+        between((stream / "v2.rs").read_text(), "pub const MAX_BATCHES:", "/// The transactions of"),
+    )))
+    emit = (consensus / "application/src/driver/emit.rs").read_text()
+    write(src / "emission.rs", between(
+        emit, "pub(super) const FLUSH_BYTES:", "impl<A: ConsensusApplication",
+    ))
 
 
 def prepare_fill(ref, src):
@@ -94,7 +108,7 @@ def prepare_fill(ref, src):
         extract(timing, "#[derive(Debug, Clone, Copy, PartialEq, Eq)]\npub(crate) enum BuildClose {"),
         extract(build, "pub(super) fn convert_offer("),
         extract(build, "pub(super) trait ExecuteOffer {"),
-        between(build, "#[derive(Clone, Copy)]\npub(super) struct Ready", "    /// This fill, reporting"),
+        between(build, "#[derive(Clone, Copy)]\npub(super) struct Ready", "    /// This fill under a block capacity"),
         build[build.index("    /// Decide one offer in a parallel build"):],
         between(refused, "const WHY_CHARS:", "impl<D: ParallelRootStorage>"),
     )))

@@ -18,6 +18,8 @@ mod inner;
 mod payload;
 mod reservation;
 mod reserve;
+#[allow(dead_code)]
+mod streaming;
 mod v2;
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
@@ -28,7 +30,7 @@ const USAGE: &str = "usage:
   proposal-reference [verify] reserve|reserve-copy [LOOPS] ACCOUNTS DEPTH [BUDGET]
   proposal-reference [verify] replay [LOOPS] < payload.bin
   proposal-reference wire decode|id|split|assemble|replay-ids < data.bin
-MODE is size, encode, decode, id, split, assemble, build, bind or propose. Omit LOOPS when verifying.";
+MODE is size, encode, decode, id, split, assemble, build, bind, propose or publish. Omit LOOPS when verifying.";
 
 fn main() -> Result<()> {
     let args = env::args().skip(1).collect::<Vec<_>>();
@@ -65,7 +67,8 @@ fn main() -> Result<()> {
     };
     let (a, b) = (a.parse::<usize>()?, b.parse::<usize>()?);
     match mode {
-        "propose" if extra.is_empty() => fill::propose(run, a, b),
+        "propose" if extra.is_empty() => fill::propose::<false>(run, a, b),
+        "publish" if extra.is_empty() => fill::propose::<true>(run, a, b),
         "fill" | "fill-mixed" if extra.len() <= 1 => {
             let cap = extra.first().map(|x| x.parse()).transpose()?;
             fill::run(run, a, b, cap, mode == "fill-mixed")

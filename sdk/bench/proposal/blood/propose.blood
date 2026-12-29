@@ -24,14 +24,62 @@ priv fn populate(mut pool: starknet.AdmissionPool, count: u64, words: u64) -> Ve
     move rows
 }
 
+@derive(Copy, Eq)
+priv enum Output { Package, Publish, Shared }
+
+// Match the host's live publication cadence without a transport or a timer
+// tick. Retain independent owned messages or index the shared payload.
+priv fn publish(mut b: block_builder.Builder, mut saved: Vec<Vec<u8>>, output: Output)
+    fails { block_builder.Error } {
+    if !b.flush(block_builder.FLUSH_BYTES)? { return }
+    while b.delivery()? is .Some(d) {
+        let ticket = d.ticket
+        if output == .Shared {
+            b.retain_batch(ticket)?
+        } else {
+            let bytes = Vec.with_capacity_u8(d.batch.bytes.len())
+            bytes.push_bytes(d.batch.bytes)
+            saved.push(move bytes)
+            b.acknowledge(ticket)?
+        }
+    }
+}
+
+priv fn emit(bytes: [u8]) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let length = [0u8; 4]
+    std.bytes.store_u32_be_slice(mut length, 0, bytes.len().to_u32())
+    std.sys.Stdio.write_out(length)?
+    std.sys.Stdio.write_out(bytes)?
+}
+
+priv fn published(move b: block_builder.Builder, saved: [Vec<u8>], output: Output, verify: bool)
+    -> u64 needs { std.sys.Stdio } fails { BenchError, block_builder.Error, std.sys.IoError } {
+    let summary = b.stream_summary()?
+    let n = summary.batches.black_box()
+    if output == .Shared {
+        let recording = block_builder.Builder.into_recording(move b)?
+        if verify {
+            for i in 0u32..n {
+                let .Some(batch) = recording.batch(i) else { fail BenchError.Mismatch }
+                emit(batch.bytes)?
+            }
+        }
+    } else {
+        if saved.len().black_box() != n.to_u64() { fail BenchError.Mismatch }
+        if verify { for bytes in saved { emit(bytes)? } }
+    }
+    summary.payload_len.black_box().to_u64() + n.to_u64()
+}
+
 priv fn candidate(mut pool: starknet.AdmissionPool, rows: [starknet.StoredTransaction],
-                  deadline: u64, verify: bool) -> u64 needs { std.sys.Stdio }
+                  deadline: u64, output: Output, verify: bool) -> u64 needs { std.sys.Stdio }
     fails { BenchError, starknet.AdmissionError, block_builder.Error, proposal.Error,
             proposal_stream.StreamError, std.sys.IoError } {
     let count = rows.len().black_box()
     let lease = pool.reserve_candidate(0, count, count)?
     defer pool.close_candidate(move lease)
     if lease.len() != count { fail BenchError.Mismatch }
+    let saved: Vec<Vec<u8>> = []
     let builder = block_builder.Builder.new(1, LIMITS, deadline)?
     for i in 0u64..lease.len() {
         let .Some(item) = pool.offer(lease, i) else { fail BenchError.Mismatch }
@@ -39,6 +87,7 @@ priv fn candidate(mut pool: starknet.AdmissionPool, rows: [starknet.StoredTransa
         let next = builder.offer(std.perf.now_ns(), .Pool(item.hash), row.hash, .Stored(row, .None))?
         let .Execute(ticket) = next else { fail BenchError.Mismatch }
         builder.resolve(ticket, .Included)?
+        if output != .Package { publish(mut builder, mut saved, output)? }
     }
     let _ = builder.seal()?
     if builder.count().to_u64() != count { fail BenchError.Mismatch }
@@ -47,6 +96,10 @@ priv fn candidate(mut pool: starknet.AdmissionPool, rows: [starknet.StoredTransa
             let .Some(item) = pool.offer(lease, i) else { fail BenchError.Mismatch }
             if builder.included()[i].hash != item.hash { fail BenchError.Mismatch }
         }
+    }
+    if output != .Package {
+        publish(mut builder, mut saved, output)?
+        return published(move builder, saved, output, verify)?
     }
     package_frame(builder, verify)?
 }
@@ -63,7 +116,7 @@ priv fn package_frame(builder: block_builder.Builder, verify: bool) -> u64 needs
     bytes.len().black_box() + id[0].black_box().to_u64() + split.summary().batches.black_box().to_u64()
 }
 
-priv fn propose(run: Run, count: u64, words: u64) needs { std.sys.Stdio }
+priv fn propose(run: Run, count: u64, words: u64, output: Output) needs { std.sys.Stdio }
     fails { BenchError, starknet.AdmissionError, block_builder.Error, proposal.Error,
             proposal_stream.StreamError, std.sys.IoError } {
     check_size(count, words)?
@@ -74,7 +127,7 @@ priv fn propose(run: Run, count: u64, words: u64) needs { std.sys.Stdio }
     let deadline = std.perf.now_ns() + 3600000000000
     let sum = 0u64
     let start = std.perf.now_ns()
-    for _ in 0u64..run.loops { sum += candidate(mut pool, rows, deadline, run.verify.black_box())? }
+    for _ in 0u64..run.loops { sum += candidate(mut pool, rows, deadline, output, run.verify.black_box())? }
     report(run, start, sum)?
     if pool.len() != count || pool.ready_accounts() != std.num.min(1024, count) { fail BenchError.Mismatch }
 }

@@ -33,7 +33,9 @@ class Shape:
     archive: str | None = None
 
     def command(self, name, repetitions):
-        mode = "size" if name == "rust" and self.mode == "shape" else self.mode
+        mode = self.mode
+        if name == "rust":
+            mode = {"shape": "size", "publish-shared": "publish"}.get(mode, mode)
         args = [mode, str(repetitions)] if repetitions is not None else ["verify", mode]
         if self.archive:
             return args
@@ -57,6 +59,9 @@ def shapes(archive=False):
     for first in [False, True]:
         for n, words in block:
             yield Shape("propose", n, words, first=first)
+    for mode in ("publish", "publish-shared"):
+        for n, words in block:
+            yield Shape(mode, n, words)
     if archive:
         for label, n, length in zip(replay.LABELS, (1, 2, 72, 3161), (412, 768, 78267, 2555370)):
             yield Shape("replay", n, length, archive=label)
@@ -102,6 +107,8 @@ def work(case, data):
         return sum(v for v, in struct.iter_unpack("<Q", data))
     if mode in ("build", "bind", "propose"):
         return size + data[0] + parse_parts(data[48:], size)
+    if mode in ("publish", "publish-shared"):
+        return size + parse_parts(data, size)
     if mode == "split":
         return parse_parts(data, size)
     if mode == "id":

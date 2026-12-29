@@ -66,7 +66,7 @@ fn split(frame: &[u8]) -> Result<Vec<&[u8]>> {
     Ok(v2::pack(entries))
 }
 
-fn batches(out: &mut dyn Write, parts: &[&[u8]]) -> Result<()> {
+pub(crate) fn batches(out: &mut dyn Write, parts: &[&[u8]]) -> Result<()> {
     for part in parts {
         out.write_all(&u32::try_from(part.len())?.to_be_bytes())?;
         out.write_all(part)?;

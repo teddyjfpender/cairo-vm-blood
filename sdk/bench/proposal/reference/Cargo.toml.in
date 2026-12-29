@@ -7,6 +7,7 @@ version = "0.1.0"
 publish = false
 
 [dependencies]
+bytes = "1"
 candidate-value = { path = "@REF@/protocol/commitments/candidate-value" }
 consensus-profile = { path = "@REF@/protocol/profiles/consensus-profile" }
 pq-profile = { path = "@REF@/protocol/profiles/pq-profile" }
@@ -21,6 +22,11 @@ starknet_api = { path = "@REF@/protocol/execution/starknet_api" }
 smallvec = { version = "1.15.2", features = ["write"] }
 thiserror = "2.0"
 tracing = { version = "0.1.40", default-features = false }
+
+# The verbatim StreamMessage definitions conditionally derive Borsh
+# serialization in the engine. This peer uses only the in-memory types.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("borsh"))'] }
 
 # apps/node/Cargo.toml [profile.production]
 [profile.release]

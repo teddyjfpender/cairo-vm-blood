@@ -15,6 +15,7 @@ python3 sdk/bench/proposal/reference/check.py "$peer" --checkout "$ref"
 "$peer" reserve 10 1024 8 4096
 "$peer" fill-mixed 10 1024 8 131072
 "$peer" propose 10 4096 8
+"$peer" publish 10 4096 8
 ```
 
 The build checks the clean revision, uses the pinned node toolchain and lockfile, and rejects extra resolved packages apart from the adapter. It builds in `proposal-project` in the native peer build directory. Options include `--offline` for a populated cache, `--jobs N` for compile parallelism (default four), and `--out-dir DIR` for alternate scratch space. Give each checkout its own scratch directory. The release configuration uses the node's production settings and native CPU instructions.
@@ -44,7 +45,7 @@ Let `L = 19 + A × (233 + 32 × B)` be the frame length, `H` the 48-byte payload
 
 The peer links [candidate-value][codec], [pq-profile][digest] and [consensus-profile][profile] by path. `size` measures the encoder's sizing operation used in [Fill::offer][fill]. `id` takes the identity from a call that also returns the decoded transactions. `build` and `bind` compose three operations around the same encoded bytes. `build` trusts the local encoder and calls `pq_profile::digest("payload", bytes)` directly. `bind` rechecks the local bytes as [the node's payload binding][bind] does. Both exclude execution, state roots, other candidate frames, and consensus publication.
 
-[build.py](build.py) takes the constants, helpers, `entries_of`, `pack` and private `assemble` verbatim from [stream v2][v2], plus its error type. Only the imports needed by these functions are supplied. The split omits the 19-byte header. Each part holds at most 1 MiB. An entry exceeding that size can span multiple batches. Assembly uses the actual `StreamFinPart` type with the expected length and count. Its unused identity and signature fields are inert. Stream operations check framing and alignment only. The benchmarks operate on already ordered data and omit the surrounding protocol messages.
+[build.py](build.py) takes the constants, helpers, `entries_of`, `pack` and private `assemble` verbatim from [stream v2][v2], plus its error type. The [adapter](v2.rs) supplies the imports. The split omits the 19-byte header. Each part holds at most 1 MiB. An entry exceeding that size can span multiple batches. Assembly uses the actual `StreamFinPart` type with the expected length and count. Its unused identity and signature fields are inert. Stream operations check framing and alignment only. The isolated stream benchmarks operate on already ordered data and omit the surrounding protocol messages.
 
 ### Candidate reservations
 
@@ -87,6 +88,19 @@ Each iteration performs these steps.
 The output format and timed counter are those of `bind`. The reservation order changes the identifier and the batches. The combined path retains the same limits on scope as the individual stages. It measures the in-memory work from a prepared transaction pool to the split payload with scripted outcomes. It excludes the node's async service layer, compilation, transaction execution, commitments to execution results, state transitions and network messages.
 
 The verifier checks fourteen workloads from zero entries to a near-limit payload, including tied account scores, partial final rounds, and a single transaction spanning multiple parts. Use `--skip-propose` when testing the previous peer. `--skip-fill` also skips this combined path.
+
+### Publishing batches during a build
+
+`publish LOOPS COUNT WORDS` uses the same pool, selection, conversion and included outcomes as `propose`. It emits batches as the builder commits entries. The cycle retains the complete encoded frame and an owned list of all Batch messages. The counter adds the frame length, including the 19-byte header, to the number of batches. An empty build returns 19 and emits no batches.
+
+1. [The adapter](publication.rs) connects `Fill::with_progress` to a fresh [BuildProgress channel][progress]. It models one unheld attempt immediately after Init. After each `Fill::step` it drains the committed transaction synchronously on the same thread.
+2. [Emission::on][emit] encodes the transaction with [v2::entry][v2], pushes the bytes and calls `Emitter::flush(FLUSH_BYTES)`. At 65,536 pending bytes the emitter packs entries through the one crossing the threshold, subject to the upstream batch reserve. Each flush starts fresh. For eight calldata words, 134 entries occupy 65,526 bytes and the 135th triggers the flush.
+3. [Outgoing::batch][outgoing] copies each batch into an owned message. The node's `Emission::on` clones those messages into its retained list for restreaming. The adapter discards each transport copy and retains that list. Both copies count toward the timed cost.
+4. The peer encodes the entire payload. `Emission::closing` and `Emitter::finish` each check the committed prefix against it. The latter packs the remaining entries and constructs the final messages with inert identity and signature fields. The adapter appends the last batches to the list and releases the reservation owner.
+
+[build.py](build.py) extracts the complete upstream emission, emitter and outgoing methods, the [Part type][part] and the vendored [stream message types][messages]. The adapter supplies a zeroed stream ID, an empty token for comparing inputs at close and an already-open emitter. The cycle excludes Init, candidate hashing, signing, authentication, network transport and the async scheduler. It omits the node's 20 ms timer to make batch boundaries deterministic. It measures the byte-triggered path without retries, held attempts or execution.
+
+`verify publish COUNT WORDS` checks batch indices and message sequences, reassembles the frame with `v2::assemble`, compares it byte for byte with the locally encoded frame and returns the length-prefixed batches in `split` format. [check.py](check.py) independently computes all bytes and counters for nineteen publication shapes, covering the flush threshold, partial tails, empty input, near-limit payloads and entries spanning several batches. Use `--skip-publish` for executables without this command.
 
 ### Ordered replay from SN_MAIN
 
@@ -135,3 +149,8 @@ The archive contains 3,159 Invoke V3 and two DeployAccount V3 transactions. `wir
 [rows]: https://github.com/starknet-innovation/perseverance/blob/baafacf8c9a62832d825d9c4b7d08b05399e36e4/protocol/types/mp-transactions/src/lib.rs#L30-L31
 [offer]: https://github.com/starknet-innovation/perseverance/blob/baafacf8c9a62832d825d9c4b7d08b05399e36e4/domains/block-production/mc-block-production/src/candidate/build.rs#L105-L113
 [hash]: https://github.com/starknet-innovation/perseverance/blob/baafacf8c9a62832d825d9c4b7d08b05399e36e4/protocol/types/mp-transactions/src/compute_hash.rs
+[progress]: https://github.com/starknet-innovation/perseverance/blob/baafacf8c9a62832d825d9c4b7d08b05399e36e4/domains/block-production/mc-block-production/src/candidate/progress.rs
+[emit]: https://github.com/starknet-innovation/perseverance/blob/baafacf8c9a62832d825d9c4b7d08b05399e36e4/domains/consensus/application/src/driver/emit.rs
+[outgoing]: https://github.com/starknet-innovation/perseverance/blob/baafacf8c9a62832d825d9c4b7d08b05399e36e4/domains/consensus/stream/src/publish.rs
+[part]: https://github.com/starknet-innovation/perseverance/blob/baafacf8c9a62832d825d9c4b7d08b05399e36e4/domains/consensus/context/src/types.rs#L224-L226
+[messages]: https://github.com/starknet-innovation/perseverance/blob/baafacf8c9a62832d825d9c4b7d08b05399e36e4/third_party/vendor/malachite/code/crates/engine/src/util/streaming.rs

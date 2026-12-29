@@ -94,17 +94,40 @@ def payload(peer, count, words):
     check(peer, ("wire", "assemble"), frame, be(len(frame)) + be(count) + stream)
 
 
-def propose(peer, count, words):
+def selected(count, words):
     # A round exhausts at most one transaction from each account. The last
     # round can be sparse. Account scores remain those of the initial heads.
     heads = sorted(range(min(count, 1024)), key=lambda i: (i % 97, i), reverse=True)
     indices = [start + head for start in range(0, count, 1024)
                for head in heads if start + head < count]
-    entries = [invoke(i, words) for i in indices]
+    return [invoke(i, words) for i in indices]
+
+
+def propose(peer, count, words):
+    entries = selected(count, words)
     frame = HEADER + be(count) + b"".join(entries)
     identifier = hashlib.sha3_384(b"L1PQ/v1/payload\0" + frame).digest()
     stream, n = split(entries)
     case(peer, "propose", (count, words), identifier + stream, len(frame) + identifier[0] + n)
+
+
+def publish(peer, count, words):
+    # A flush completes the entry that crosses the threshold. Each flush
+    # packs its own batches, so the next entry starts a new batch.
+    stream = bytearray()
+    pending = []
+    frame_len, batches, size = 19, 0, 0
+    for index, entry in enumerate(selected(count, words)):
+        pending.append(entry)
+        frame_len += len(entry)
+        size += len(entry)
+        if size >= 65536 or index + 1 == count:
+            packed, n = split(pending)
+            stream.extend(packed)
+            batches += n
+            pending.clear()
+            size = 0
+    case(peer, "publish", (count, words), stream, frame_len + batches)
 
 
 def reservations(peer, accounts, depth, *budget):
@@ -158,6 +181,7 @@ def main():
     parser.add_argument("--checkout", type=Path, help="also check upstream vectors")
     parser.add_argument("--skip-fill", action="store_true", help="check a peer built without Fill")
     parser.add_argument("--skip-propose", action="store_true", help="omit combined proposal checks")
+    parser.add_argument("--skip-publish", action="store_true", help="omit progress publication checks")
     parser.add_argument("--random-fill", type=int, default=0, metavar="N",
                         help="also exercise N reproducible random offer shapes")
     args = parser.parse_args()
@@ -206,6 +230,14 @@ def main():
                 propose(peer, *shape)
             reject(peer, ("verify", "propose", 11794, 8))
             print(f"Checked {len(proposals)} proposal shapes and one invalid size.")
+            if not args.skip_publish:
+                # 134 ordinary entries fall ten bytes short. A single wide
+                # entry can also land just below or above the flush threshold.
+                streams = proposals + [(134, 8), (135, 8), (136, 8), (2, 2040), (2, 2041)]
+                for shape in streams:
+                    publish(peer, *shape)
+                reject(peer, ("verify", "publish", 11794, 8))
+                print(f"Checked {len(streams)} progress streams and one invalid size.")
     if args.checkout:
         golden(peer, args.checkout)
 

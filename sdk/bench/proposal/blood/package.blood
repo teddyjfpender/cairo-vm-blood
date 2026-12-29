@@ -5,7 +5,8 @@ Package {
         Dep { name: "starknet", caps: [.Clock, .Fs, .Net, .Random] },
         Dep { name: "block_builder", caps: [.Clock, .Fs, .Net, .Random] },
         Dep { name: "proposal", caps: [.Clock, .Fs, .Net, .Random] },
+        Dep { name: "proposal_prepare", caps: [.Clock, .Fs, .Net, .Random, .Scheduler] },
         Dep { name: "proposal_stream", caps: [.Clock, .Fs, .Net, .Random] }
     ]
-    caps: [.Clock, .Fs, .Net, .Random, .Env, .Stdio]
+    caps: [.Clock, .Fs, .Net, .Random, .Env, .Stdio, .Scheduler]
 }

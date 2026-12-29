@@ -62,7 +62,9 @@ priv fn dispatch(args: [str]) needs { std.sys.Stdio, std.sys.Clock }
         return
     }
     if args.len() != 4 { fail BenchError.Arguments }
-    if mode == "propose" { propose(run, a, b)?; return }
+    if mode == "propose" { propose(run, a, b, .Package)?; return }
+    if mode == "publish" { propose(run, a, b, .Publish)?; return }
+    if mode == "publish-shared" { propose(run, a, b, .Shared)?; return }
     let input = fixture(a, b, false)?
     match mode {
         "encode" | "size" | "shape" | "build" | "bind" => produce(run, mode, input)?
@@ -75,6 +77,11 @@ priv fn dispatch(args: [str]) needs { std.sys.Stdio, std.sys.Clock }
 }
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock } {
-    let result: Option<()> = try { dispatch(std.os.args())? }
+    let args = std.os.args()
+    let result: Option<()> = try {
+        if args.len() == 3 && args[0] == "prepare" {
+            provide { std.tasks.PoolTasks } { prepare(number(args[1])?, number(args[2])?)? }
+        } else { dispatch(args)? }
+    }
     if result.is_some() { 0 } else { 1 }
 }
