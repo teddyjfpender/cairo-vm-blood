@@ -1,0 +1,89 @@
+# Measuring starknet.blood
+
+[All timings and memory measurements](results/README.md) · [Admission and relay API](ADMISSION.md) · [Perseverance reference programs](bench/perseverance/README.md)
+
+These comparisons isolate parts of a node’s transaction path. The reference is [Perseverance at baafacf8](https://github.com/starknet-innovation/perseverance/tree/baafacf8c9a62832d825d9c4b7d08b05399e36e4). Rust and Blood run in separate processes. Each SDK benchmark calls the same public Blood APIs as an application. The SDK has no dependency on any comparison program.
+
+[![Relative admission throughput for all account counts and depths, in both input orders](results/admission.svg)](results/README.md)
+
+## What each time covers
+
+| Measurement | Work inside the timer | How to interpret it |
+| --- | --- | --- |
+| Admission | Create a pool, insert all N prevalidated Invoke V3 transactions, drain by priority, advance each sender’s nonce, drop the pool | Nanoseconds per transaction, including drain. No signature, fee, account or execution checks |
+| Gaps | Same cycle in reverse insertion order, with one rejected duplicate per transaction | Nanoseconds per original transaction, including the duplicate |
+| Encode and decode | Produce an owned database key and value, or read an owned typed row from those bytes | Nanoseconds per row. No file operations |
+| Packed relay | Decode a v1 Push to owned items and rebuild the complete envelope | Nanoseconds per item. Blood stores all payloads together. Rust retains individually owned payloads |
+| Individual relay | Same operation using individually owned payload vectors in both languages | Includes allocation and reclamation. The Rust operation is repeated in a separate set of pairs |
+| Duplicate tracking | Probe two caches for each event, apply the recorded verdict, refresh recency and evict as needed | Nanoseconds per event. Both transaction IDs and payload digests are precomputed |
+| Disk | Serialize one row per write, including requested synchronization during writes | Nanoseconds per row. Blood appends a checksummed journal frame. Perseverance writes a RocksDB memtable and WAL through mc-db |
+
+**Admission.** Both processes keep their typed inputs alive. The SDK indexes metadata with a caller-owned payload ID. The reference uses `Arc<ValidatedTransaction>` and maintains additional indexes for the node’s policy choices. Both reject new work when full. There is no contention, TTL, replacement, eviction pressure, validation or networking in these timings. A [separate trace](bench/perseverance/TRACE.md) checks decisions including replacement and expiration. These benchmarks do not predict sustained node TPS.
+
+**Storage.** Each disk sample starts in an empty temporary directory. The timer excludes opening, shutdown, verification and cleanup. Both processes close, reopen and check every row. An interval of zero leaves the writes buffered. Positive intervals add synchronization after each group and the last partial group. The driver does not combine rows into a single write on either side. Production applications can use `DurablePool.stage` and one `commit` for a group. The [storage notes](bench/perseverance/disk/README.md) explain the differences in indexing and maintenance costs.
+
+**Durability.** The macOS journal requests `F_FULLFSYNC` for positive intervals. The Rust WAL uses `fsync`. The report shows the times separately and omits ratios for those cells. On Linux both request `fdatasync` for each interval. [A separate trace](bench/perseverance/linux/README.md#check-linux-barrier-calls-separately) counts calls and the additional directory sync by RocksDB. Hardware queues, virtualization and filesystem behavior affect latency. A successful reopen or simulation does not establish physical power-loss guarantees.
+
+## Measurement protocol
+
+- [The paired runner](bench/compare.py) compares the complete outputs byte for byte before timing a case. It checks drain order, encoded keys and values, decoded rows re-encoded for comparison, relay envelopes, event decisions and cache lengths. The raw JSON records the digest, case parameters, work counter, executable sizes and checksums, and every sample.
+- Inputs are prepared before timing. In-memory repetitions are calibrated once for the pair, aiming for 150 ms on the faster side. Each side runs the same number of cycles. A disk sample runs one complete write set. One warmup per implementation precedes the measured pairs. Warmups and calibration are excluded.
+- Each sample uses a fresh child. The first implementation alternates between pairs and between successive cases. The runner checks the exit status and the units of work. No outliers are removed. Times use the executable’s monotonic clock. Outer wall times are also retained.
+- The report gives the median per unit and median absolute deviation (MAD). Throughput ratios divide the Rust median time by the Blood median time. Small differences within the spread warrant another run. The platform’s `wait4` records the high-water RSS of each individual child, including inputs, initialization, work and any readback. Memory includes the whole process. The table shows median peaks in MiB.
+- Native runs used an 18-core Apple M5 Max, 64 GiB RAM, macOS 27.3.1, Blood 0.0.25 and Rust 1.96.1. Both use optimized native builds. The additional Linux arm64 disk run used a five-CPU, 12 GiB Ubuntu guest on the same host. The host was shared. The timing runs were sequential, separate from the continuous tests, with no affinity or clock locking.
+
+## Reproduce
+
+Run from the repository root with Python 3.11 or newer. Use the SDK commit listed in the [raw results](results/README.md). Follow the [native peer setup](bench/perseverance/README.md#build) and [disk setup](bench/perseverance/disk/README.md#build-and-smoke-test) to obtain a pinned checkout in `ref` and set `peer` and `disk` to the corresponding executable paths. Use a machine with several GiB of free RAM for the extended workload.
+
+```sh
+make -C sdk bench-build
+python3 sdk/bench/compare.py --peer "$peer" --disk "$disk" \
+    --extended --pairs 8 --target-ms 150 --out build/darwin.json
+```
+
+Omit `--disk` to skip RocksDB. Omit `--extended` for a smaller sweep. Select specific operations with `--modes admission,gaps,seen`. Use the [Linux procedure](bench/perseverance/linux/README.md) for ten pairs per disk workload in a single guest.
+
+The [report generator](bench/report.py) validates the complete published sweeps and continuous checks. Run `python3 sdk/bench/report.py --check` to check the committed tables and chart. To render a new full report without changing the published one, place the two JSON files and three CSV files under a scratch directory with the same filenames, then pass that directory with `--root`.
+
+## Correctness checks
+
+```sh
+make sdk-check
+make -C sdk package-check
+make -C sdk sanitize
+python3 sdk/bench/accounts/verify.py
+python3 sdk/bench/perseverance/check.py "$peer" --seen-blood build/sdkbench
+python3 sdk/bench/perseverance/check_rows.py "$peer" build/sdkbench --random-seeds 180
+python3 sdk/bench/perseverance/check_wire.py "$peer" build/sdkbench --checkout "$ref" --mutations 3000
+python3 sdk/bench/perseverance/disk/check.py "$disk" "$peer" --blood build/sdkbench
+for first in 10000 10400 10800 11200 11600
+do
+    python3 sdk/bench/check_admission.py build/sdkbench "$peer" \
+        --seed "$first" --seeds 400 --steps 62500 --failure build/disagreement.txt
+done
+```
+
+The [account verification program](bench/accounts/README.md) needs its own pinned starknet-rust checkout. It compares fields, selectors, addresses, signatures, class hashes, signed V3 envelopes and an independently constructed storage multiproof. The [port tests](bench/perseverance/port/README.md) check the JSON used inside the relay envelope separately from binary framing.
+
+## Continuous checks
+
+These are deliberately paced, synthetic workloads. They run without a node, use generated transaction IDs and never send transactions. Every wave or round checks the observed result. Each CSV records elapsed nanoseconds, cumulative work and memory. Use the specified commit for each run. Subsequent changes have separate regression and differential checks.
+
+| Source | Command after building sdkbench | Checks |
+| --- | --- | --- |
+| `23571e55` | `build/sdkbench soak 21600 512 8 100` | Six hours of 4,096-item waves with 100 ms pauses. Alternating nonce order, duplicates, row codecs, relay groups, fair queues, cache limits, complete drains |
+| `7552d9ee` | `build/sdkbench recovery 18900 128 1000` | A temporary journal, stable commits, nonce advancement, link refusal, timeouts, stale replies, compact and reopen after each 16 rounds |
+| `ab25505f` | `build/sdkbench recovery 17100 512 1000` | The same exercise with 512 senders, synchronization after reopening and a priority check on every selected batch |
+
+Journal runs pause for one second between rounds. Each round admits two transactions per sender and consumes the earlier nonce. The writer stages a removal after each checkpoint, discards the uncommitted change and verifies the row remains present after reopening. All three runs overlap in time. They exercise long-lived state independently of the paired timing measurements.
+
+For simulated failures, [checkpoint tests](checkpoint_tests.blood) cut power on either side of modifying filesystem operations. [Recovery histories](recovery_tests.blood) compare the committed pool with an uninterrupted in-memory model across replacements, expirations, partial staging and ten simulated crashes per history. [Seeded properties](invariants_tests.blood) check Cairo values, row canonicality, malformed relay frames and ownership of every outbound queue slot. [Batch selection](ready_tests.blood) checks both priority policies against a destructive drain.
+
+```sh
+cd sdk
+blood test invariants_tests.blood ready_tests.blood --release --guard --seeds 0:5000
+blood test recovery_tests.blood --release --guard --seeds 0:125
+```
+
+Each recovery seed runs 32 independent histories, starting at 32 times the seed. The two commands above cover 5,000 cases per property and 4,000 recovery histories. Advance the two starting seeds by 5,000 and 125 respectively to extend the ranges. Use `--seed N` or the displayed replay token to reproduce a failure.
