@@ -18,6 +18,9 @@ pub struct LinkLimits {
     pub byte_burst: u64 = RELAY_MAX_PUSH
     pub pushes_per_second: u64 = 0
     pub push_burst: u64 = 2
+    /// Limit each Push to the enabled item and byte bursts. By default a
+    /// whole Push may consume a single full bucket, as in Perseverance.
+    pub strict_bursts: bool = false
 }
 
 @derive(Copy, Eq, Show)
@@ -77,11 +80,23 @@ pub struct RelayLink {
     priv messages: LinkPacer
 }
 
+priv fn push_capacity(limits: LinkLimits) -> (u64, u64) {
+    let n = if limits.strict_bursts && limits.items_per_second != 0 {
+        std.num.min(64u64, limits.item_burst)
+    } else { 64u64 }
+    let size = if limits.strict_bursts && limits.bytes_per_second != 0 {
+        std.num.min(RELAY_MAX_PUSH, limits.byte_burst)
+    } else { RELAY_MAX_PUSH }
+    (n, size)
+}
+
 pub fn RelayLink.new(network: RelayNetwork, limits: LinkLimits) -> RelayLink fails { RelayError } {
     if limits.max_items == 0 || limits.max_bytes == 0 || limits.flights == 0 ||
        limits.flights > RELAY_MAX_INBOUND_PER_PEER || limits.timeout_ms == 0 || limits.attempts == 0 {
         fail .Count
     }
+    let (_, capacity) = push_capacity(limits)
+    if capacity < RELAY_HEADER + 8 { fail .ItemSize }
     RelayLink {
         network: network.clone(), limits: limits.clone(), live: Recent<bool> { limit: limits.max_items },
         known: Recent<bool> { limit: limits.known_entries },
@@ -114,7 +129,8 @@ pub fn RelayLink.offer(mut link: RelayLink, hash: Felt, item: RelayItemView, now
     if n == 0 || n > RELAY_MAX_ITEM { fail .ItemSize }
     if link.known(hash, now) { return .Known }
     if seen_find(link.live, seen_id(hash)).is_some() { return .Pending }
-    if item.kind == .Declare || RELAY_HEADER + 7 + n > RELAY_MAX_PUSH { return .Announce }
+    let (_, capacity) = push_capacity(link.limits)
+    if item.kind == .Declare || RELAY_HEADER + 7 + n > capacity { return .Announce }
     if link.live.count >= link.limits.max_items || n > link.limits.max_bytes - link.bytes { return .Busy }
     let payload = Vec.with_capacity_u8(n)
     payload.push_bytes(item.payload)

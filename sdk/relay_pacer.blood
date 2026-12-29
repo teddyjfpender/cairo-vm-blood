@@ -48,20 +48,21 @@ pub fn RelayLink.poll(mut link: RelayLink, now: u64, mut out: Vec<u8>) -> LinkPo
     if first == NO_SLOT && link.flights.is_empty() { return .Idle }
     let cap = if link.backoff > 0 { 1u64 } else { link.limits.flights }
     if first == NO_SLOT || link.flights.len() >= cap || now >= deadline { return .WaitUntil(deadline) }
+    let (max_items, max_bytes) = push_capacity(link.limits)
     let count = 0u64
     let size = RELAY_HEADER + 2
     let at = first
     let last = first
-    while at != NO_SLOT && count < 64 {
+    while at != NO_SLOT && count < max_items {
         let bytes = link.slots[at].payload.len() + 5
-        if size + bytes > RELAY_MAX_PUSH { break }
+        if size + bytes > max_bytes { break }
         size += bytes
         count += 1
         last = at
         at = link.slots[at].next
     }
     let ready = link.resume_at
-    if at == NO_SLOT && count < 64 && size < RELAY_MAX_PUSH && link.slots[first].attempts == 0 {
+    if at == NO_SLOT && count < max_items && size < max_bytes && link.slots[first].attempts == 0 {
         ready = std.num.max(ready, link.slots[first].queued_at.saturating_add(link.limits.linger_ms))
     }
     let item_wait = wait_for_credit(mut link.items, count, now)

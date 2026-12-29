@@ -71,3 +71,34 @@ test "full pushes bypass linger and integer token buckets refill without losing 
     assert link.poll(334, mut data)? is .Push(last) && last.count == 1
     assert link.offer(felt(88), RelayItemView { kind: .Declare, payload: "b" }, 335)? == .Announce
 }
+
+test "strict relay pacing bounds the actual Push and includes the header in byte credits" {
+    let net = test_relay_network()
+    let one = RelayItemView { kind: .Invoke, payload: "a" }
+    let two = RelayItemView { kind: .Invoke, payload: "ab" }
+    let wire: Vec<u8> = []
+    let link = RelayLink.new(net, LinkLimits {
+        strict_bursts: true, linger_ms: 0, bytes_per_second: 100, byte_burst: 100
+    })?
+    assert link.offer(felt(1), two, 0)? == .Announce && link.len() == 0
+    for i in 1u64..4 { assert link.offer(felt(i), one, 0)? == .Queued }
+    assert link.poll(0, mut wire)? is .Push(a) && a.count == 1 && a.bytes == 100
+    assert link.poll(999, mut wire)? == .WaitUntil(1000)
+    assert link.poll(1000, mut wire)? is .Push(b) && b.count == 1 && b.bytes == 100
+    assert net.inspect(.Request, wire)?.len() == 1
+    let invalid = try RelayLink.new(net, LinkLimits { strict_bursts: true, bytes_per_second: 1, byte_burst: 99 })
+    assert invalid is .Err(.ItemSize)
+}
+
+test "strict item bursts split batches and ignore a disabled byte bucket" {
+    let net = test_relay_network()
+    let msg = RelayItemView { kind: .Invoke, payload: "abc" }
+    let wire: Vec<u8> = []
+    let link = RelayLink.new(net, LinkLimits {
+        strict_bursts: true, item_burst: 2, items_per_second: 5, byte_burst: 1
+    })?
+    for n in 0u64..4 { assert link.offer(felt(n), msg, 0)? == .Queued }
+    assert link.poll(0, mut wire)? is .Push(a) && a.count == 2
+    assert link.poll(201, mut wire)? == .WaitUntil(400)
+    assert link.poll(400, mut wire)? is .Push(b) && b.count == 2
+}
