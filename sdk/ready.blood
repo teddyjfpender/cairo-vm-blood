@@ -20,10 +20,17 @@ pub fn ReadyBatch.new() -> ReadyBatch { ReadyBatch {} }
 
 pub fn ReadyBatch.hashes(batch: ReadyBatch) -> [Felt] { batch.ids }
 
-priv fn visit_head(pool: AdmissionPool, index: u64, mut batch: ReadyBatch) {
+priv fn visit_head(pool: AdmissionPool, index: u64, mut frontier: std.BinaryHeap<HeadCandidate>) {
     let entry = pool.ready.entries[index]
     let address = nonce_key(pool.accounts[entry.id].address)
-    batch.frontier.push(HeadCandidate { rank: entry.rank, address, index })
+    frontier.push(HeadCandidate { rank: entry.rank, address, index })
+}
+
+priv fn enqueue_children(pool: AdmissionPool, index: u64, mut frontier: std.BinaryHeap<HeadCandidate>) {
+    let size = pool.ready.entries.len()
+    let left = 2 * index + 1
+    if left < size { visit_head(pool, left, mut frontier) }
+    if left + 1 < size { visit_head(pool, left + 1, mut frontier) }
 }
 
 /// Replace the batch with at most limit different senders' ready heads in
@@ -41,9 +48,7 @@ pub fn AdmissionPool.ready_batch(pool: AdmissionPool, limit: u64, mut batch: Rea
         let head = pool.accounts[owner].head
         batch.ids.push(pool.slots[head].tx.hash)
         if batch.ids.len() == count { break }
-        let left = 2 * index + 1
-        if left < size { visit_head(pool, left, mut batch) }
-        if left + 1 < size { visit_head(pool, left + 1, mut batch) }
+        enqueue_children(pool, index, mut batch.frontier)
         let .Some(best) = batch.frontier.pop() else { break }
         index = best.index
     }

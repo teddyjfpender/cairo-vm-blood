@@ -1,0 +1,160 @@
+namespace starknet
+
+priv fn offered(p: AdmissionPool, lease: CandidateLease, ids: [u64]) -> bool {
+    if lease.len() != ids.len() { return false }
+    for i in 0u64..ids.len() {
+        let .Some(tx) = p.offer(lease, i) else { return false }
+        if tx.hash != felt(ids[i]) { return false }
+    }
+    p.offer(lease, ids.len()) is .None
+}
+
+test "candidates preserve initial priority across rounds, gaps and per-account limits" {
+    let p = pool_fixture()?
+    let z = felt(0)
+    for i in 0u64..12 {
+        if i == 4 { continue }
+        let score = if i < 3 { i / 2 } else { 100 - i }
+        let _ = p.insert(ticket(i % 3 + 1, i / 3, score, i + 1), z, 100)?
+    }
+    let a = p.reserve_candidate(9, std.u64.MAX, 4)?
+    defer p.close_candidate(move a)
+    assert offered(p, a, [3, 2, 1, 6, 4, 9, 7, 12, 10])
+    let b = p.reserve_candidate(9, 8, 0)?
+    defer p.close_candidate(move b)
+    assert offered(p, b, [3, 2, 1])
+    let c = p.reserve_candidate(9, 5, 3)?
+    defer p.close_candidate(move c)
+    assert offered(p, c, [3, 2, 1, 6, 4])
+    let d = p.reserve_candidate(10, 0, 10)?
+    defer p.close_candidate(move d)
+    assert offered(p, d, [])
+    assert p.release_offer(a, 0) && !p.release_offer(a, 0)
+    assert p.offer(a, 0) is .None && offered(p, b, [3, 2, 1])
+    assert (try p.remove(felt(3))) is .Err(.Reserved)
+    assert (try p.insert(ticket(3, 0, 1000, 99), z, 100)) is .Err(.Reserved)
+    assert p.pop_ready() is .None
+    assert p.confirm_height(9) == 3 && p.confirm_height(8) == 0
+    assert p.offer(c, 0) is .None && p.remove(felt(3))? is .Some(_)
+    let next = p.reserve_candidate(10, 1, 1)?
+    defer p.close_candidate(move next)
+    assert p.offer(a, 0) is .None && offered(p, next, [2])
+}
+
+test "slot reuse and height invalidation never release another proposal or exclusive lease" {
+    let p = pool_fixture()?
+    let z = felt(0)
+    let removed: Vec<Admission> = []
+    let _ = p.insert(ticket(3, 0, 7, 1), z, 1)?
+    let a = p.reserve_candidate(1, 1, 1)?
+    errdefer p.close_candidate(move a)
+    p.advance(felt(3), felt(1), mut removed)?
+    let _ = p.insert(ticket(8, 0, 4, 2), z, 2)?
+    let b = p.reserve_next()?
+    let valid = p.offer(a, 0) is .None && !p.release_offer(a, 0)
+    p.close_candidate(move a)
+    assert p.release(move b) && valid
+}
+
+test "reusing an owner after confirmation cannot invalidate a later candidate" {
+    let p = pool_fixture()?
+    let _ = p.insert(ticket(8, 0, 4, 2), felt(0), 2)?
+    let c = p.reserve_candidate(10, 1, 1)?
+    errdefer p.close_candidate(move c)
+    assert p.confirm_height(10) == 1
+    let d = p.reserve_candidate(11, 1, 1)?
+    p.close_candidate(move c)
+    assert offered(p, d, [2])
+    p.close_candidate(move d)
+    assert p.pop_ready() is .Some(tx) && tx.hash == felt(2)
+}
+
+test "expiry skips held rows, stops a run and requeues after the last release" {
+    let p = AdmissionPool.new(PoolLimits { max_transactions: 64, max_bytes: 1048576, ttl_ms: 100 })?
+    let z = felt(0)
+    let removed: Vec<Admission> = []
+    let _ = p.insert(ticket(3, 0, 5, 80), z, 90)?
+    let _ = p.insert(ticket(3, 1, 4, 1), z, 90)?
+    let _ = p.insert(ticket(3, 2, 4, 2), z, 90)?
+    let a = p.reserve_candidate(1, 2, 2)?
+    defer p.close_candidate(move a)
+    let b = p.reserve_candidate(2, 2, 2)?
+    defer p.close_candidate(move b)
+    p.expire(120, 2, mut removed)
+    assert offered(p, a, [80, 1]) && removed.len() == 1 && removed[0].hash == felt(2)
+    let c = p.reserve_candidate(3, 10, 10)?
+    assert offered(p, c, [80])
+    p.close_candidate(move c)
+    assert p.confirm_height(1) == 1
+    p.expire(120, 10, mut removed)
+    assert removed.len() == 1 && offered(p, b, [80, 1])
+    assert p.confirm_height(2) == 1
+    p.expire(120, 10, mut removed)
+    assert removed.len() == 2 && removed[1].hash == felt(1)
+    let d = p.reserve_candidate(4, 1, 1)?
+    p.expire(181, 1, mut removed)
+    assert p.ready_accounts() == 0 && offered(p, d, [80])
+    p.close_candidate(move d)
+    let _ = p.insert(ticket(3, 0, 80, 190), z, 190)?
+    assert p.ready_accounts() == 1
+    p.expire(291, 1, mut removed)
+    assert removed.len() == 3 && p.len() == 0
+}
+
+test "durable candidate visibility follows the commit barrier and canonical removals" {
+    provide { std.sim.SimDisk, std.sys.SimFs } {
+        let limits = PoolLimits { max_transactions: 16, max_bytes: 1048576, ttl_ms: 100 }
+        let q = DurablePool.open("/proposals", test_relay_network(), limits, .Strict)?
+        defer q.discard()
+        let _ = q.stage(queued(0, 1, 1), felt(0), 10)?
+        let _ = q.stage(queued(1, 4, 2), felt(0), 10)?
+        let _ = q.commit()?
+        let a = q.reserve_candidate(1, 3, 3)?
+        defer q.close_candidate(move a)
+        assert a.len() == 2 && q.offer(a, 1)? is .Some(row) && row.hash == felt(2)
+        assert q.stage_expired(120, 2)? == 0 && q.pending() == 0
+        assert q.stage_advance(felt(42), felt(1))? == 1
+        assert (try q.offer(a, 1)) is .Err(.Uncommitted)
+        let _ = q.commit()?
+        assert q.offer(a, 0)? is .None && q.offer(a, 1)? is .Some(_)
+        assert q.confirm_height(1)? == 1 && q.offer(a, 1)? is .None
+        assert q.stage_expired(120, 2)? == 1
+        let _ = q.commit()?
+        assert q.len()? == 0
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn repeat_offer(mut p: AdmissionPool, expected: [u64], limit: u64, per_sender: u64)
+    fails { AdmissionError } {
+    let again = p.reserve_candidate(7, limit, per_sender)?
+    assert offered(p, again, expected)
+    p.close_candidate(move again)
+}
+
+test "round-robin matches a nonce matrix and reuses the selection allocation" (seed: u64) {
+    let gen = std.rand.seeded(seed)
+    let p = pool_fixture()?
+    let limit = gen.below(301)
+    let per_sender = gen.below(10)
+    let depth: [u64; 32] = [0; 32]
+    for i in 0u64..32 {
+        let gap = gen.below(10)
+        depth[i] = gap
+        for j in 0u64..10 {
+            if j == gap { continue }
+            let _ = p.insert(ticket(i, j, if j == 0 { i % 4 } else { gen.below(100) }, 32*j+i+1), felt(0), 1000)?
+        }
+    }
+    let expected: Vec<u64> = []
+    for j in 0u64..std.num.max(1, per_sender) {
+        for k in 0u64..32 {
+            let i = 31 - (k / 8) - (k % 8) * 4
+            if depth[i] > j && expected.len() < limit { expected.push(32*j+i+1) }
+        }
+    }
+    let first = p.reserve_candidate(7, limit, per_sender)?
+    assert offered(p, first, expected)
+    p.close_candidate(move first)
+    repeat_offer(mut p, expected, limit, per_sender)?
+}

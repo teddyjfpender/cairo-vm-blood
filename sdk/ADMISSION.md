@@ -24,9 +24,34 @@ Each pool expects **already validated** transactions. Verify account authorizati
 5. After consuming a transaction, call `advance` with the new chain nonce. This removes stale transactions and returns their metadata into a reusable vector. Neither `pop_ready` nor reservation commit invents a new chain nonce. Once an account empties the host supplies its next starting nonce.
 6. Sweep with `expire(now, budget, mut removed)`. Use the same timestamp epoch and millisecond units for every arrival and sweep. Use persisted time for durable arrivals. An insertion at the cutoff is rejected. Sweeps remove transactions strictly older than it.
 
-To select several senders for parallel work, keep a reusable `ReadyBatch.new()`. Call `pool.ready_batch(64, mut batch)` or `queue.ready_batch(64, mut batch)?` for a durable queue. Iterate through `batch.hashes()` and call `find` for each ID. Selection walks just the relevant part of the ready heap. For *k* returned IDs it takes O(*k* log(*k* + 1)) time and O(*k*) temporary space. Only the first unreserved, ready nonce per account is eligible. A batch is a snapshot. Recheck membership and readiness if the pool changes before execution.
+To select several senders for parallel work, keep a reusable `ReadyBatch.new()`. Call `pool.ready_batch(64, mut batch)` or `queue.ready_batch(64, mut batch)?` for a durable queue. Iterate through `batch.hashes()` and call `find` for each ID. Selection walks just the relevant part of the ready heap. For *k* returned IDs it takes O(*k* log(*k* + 1)) time and O(*k*) temporary space. Only the ready head of each account is eligible, including heads already offered to other proposals. Exclusive reservations hide a head. A batch is a snapshot. Recheck membership and readiness if the pool changes before execution.
 
 The byte budget charges 512 bytes of logical metadata per transaction plus `payload_bytes`. `StoredTransaction.admission(id)` includes owned vector capacities. Index capacity, allocator rounding, process overhead and retained scratch buffers affect RSS. Use both limits and measure process memory. Before a reorganization, stop writes and reconstruct the pool against the replacement state. Nonces advance monotonically.
+
+## Select transactions for a proposal
+
+```blood
+namespace app
+
+pub fn proposal_ids(mut pool: starknet.AdmissionPool, height: u64, budget: u64)
+    -> Vec<starknet.Felt> fails { starknet.AdmissionError } {
+    let lease = pool.reserve_candidate(height, budget, budget)?
+    defer pool.close_candidate(move lease)
+    let ids = Vec.with_capacity<starknet.Felt>(lease.len())
+    for i in 0u64..lease.len() {
+        let .Some(tx) = pool.offer(lease, i) else { fail .Missing }
+        ids.push(tx.hash)
+    }
+    move ids
+}
+```
+
+The example collects an ID snapshot. For production, keep the linear lease open during the proposal and pass each borrowed row to the builder in place. Put the `defer` immediately after opening the lease so every exit releases it. For `DurablePool`, `offer(lease, i)?` lends the stored transaction directly. Supply a distinct pool ID for every live writer and every reopened instance that might receive an old handle.
+
+- Each candidate starts at the ready heads in priority order. Later rounds take one consecutive nonce per account, keeping the initial order. A gap or a deferred expiry ends that run. The last parameter caps each account, with zero meaning one. Each lease has a fixed number of positions. `release_offer(lease, i)` releases just one without renumbering the rest.
+- Up to 62 candidates can share a transaction. They pin its replacement and postpone expiry until the first sweep after the last release. A sweep charges one unit of budget for visiting a held entry. When the best head is held, `pop_ready` returns `.None` and `reserve_next` fails with `.Reserved`. Use the candidate API throughout a proposal round.
+- Confirmed state takes precedence. Apply canonical nonce advances and removals under the same writer, commit durable changes, then call `confirm_height(height)` to retire all candidates through that height. An invalidated position returns `.None` even after slot reuse. A durable `stage_remove` is authoritative and can invalidate a held row. The height fence and leases live in memory. Restore the fence from the chain on startup.
+- A lease retains one eight-byte slot index per offer plus shared scratch space proportional to the selected heads. Buffers keep their high-water capacity for reuse. Bound the per-proposal budget and number of concurrent proposals according to available memory. Selection starts at the pool nonce and does not incorporate speculative parent state.
 
 ## Acknowledge after committing
 

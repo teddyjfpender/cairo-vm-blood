@@ -162,11 +162,13 @@ pub fn DurablePool.stage_advance(mut q: DurablePool, sender: Felt, nonce: Felt) 
 pub fn DurablePool.stage_expired(mut q: DurablePool, now: u64, budget: u64) -> u64 fails { JournalError } {
     if q.failed { fail .WriteFailed }
     let count = 0u64
-    while count < budget && !q.state.pool.expiry.entries.is_empty() {
+    for _ in 0u64..budget {
+        if q.state.pool.expiry.entries.is_empty() { break }
         let id = q.state.pool.expiry.entries[0].id
         let when = q.state.pool.slots[id].tx.arrived_at
         if !ttl_expired(q.state.pool.limits.ttl_ms, when, now) { break }
         if q.pending.len() == JOURNAL_MAX_CHANGES || q.pending.bytes() > JOURNAL_MAX_FRAME - 33 { break }
+        if defer_expiry(mut q.state.pool, id) { continue }
         let hash = q.state.pool.slots[id].tx.hash
         let _ = q.stage_remove(hash)?
         count += 1
