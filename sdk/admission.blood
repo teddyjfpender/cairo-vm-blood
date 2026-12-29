@@ -147,9 +147,9 @@ priv fn refresh_ready(mut pool: AdmissionPool, owner: u64) {
             .Tip => pool.slots[id].tx.tip
             .Oldest => std.u64.MAX - pool.slots[id].tx.arrived_at
         }
-        heap_put(mut pool.ready, owner, rank, pool.accounts)
+        heap_put(mut pool.ready, owner, rank, .Ready(pool.accounts))
     } else {
-        heap_drop(mut pool.ready, owner, pool.accounts)
+        heap_drop(mut pool.ready, owner, .Ready(pool.accounts))
     }
 }
 
@@ -200,6 +200,12 @@ priv fn too_old(ttl: u64, arrived_at: u64, now: u64) -> bool {
     ttl != 0 && arrived_at <= (if now > ttl { now - ttl } else { 0 })
 }
 
+// Perseverance rejects an insertion *at* the cutoff but sweeps transactions
+// strictly older than it. Keep the two boundaries independent.
+priv fn ttl_expired(ttl: u64, arrival: u64, now: u64) -> bool {
+    ttl != 0 && now > ttl && arrival < now - ttl
+}
+
 @derive(Copy)
 priv struct AdmissionPlan { owner: u64, replace: u64 }
 
@@ -207,12 +213,12 @@ priv fn plan_admission(pool: AdmissionPool, tx: Admission, nonce: Felt, now: u64
     fails { AdmissionError } {
     if !canonical(tx.hash) || !canonical(tx.nonce) || !canonical(nonce) { fail .InvalidFelt }
     if tx.sender.d >> 59 != 0 { fail .InvalidAddress }
-    if pool.by_hash.contains(tx.hash) { fail .Duplicate }
     if too_old(pool.limits.ttl_ms, tx.arrived_at, now) { fail .TooOld }
     let owner = pool.by_address.get_cloned(tx.sender) ?? NO_SLOT
     let current = if owner == NO_SLOT { nonce } else { pool.accounts[owner].nonce }
     if felt_lt(tx.nonce, current) { fail .Stale }
     if tx.kind == .Declare && tx.nonce != current { fail .PendingDeclare }
+    if pool.by_hash.contains(tx.hash) { fail .Duplicate }
     let replace = if owner == NO_SLOT { NO_SLOT } else { slot_with_nonce(pool, owner, tx.nonce) }
     let available = pool.limits.max_bytes - pool.bytes
     let declares = pool.declares
@@ -220,14 +226,15 @@ priv fn plan_admission(pool: AdmissionPool, tx: Admission, nonce: Felt, now: u64
         if pool.slots[replace].reservation != 0 { fail .Reserved }
         available += pool.slots[replace].tx.payload_bytes + POOL_ENTRY_CHARGE
         if pool.slots[replace].tx.kind == .Declare { declares -= 1 }
-    } else {
+    }
+    if tx.kind == .Declare && declares >= pool.limits.max_declares { fail .DeclareLimit }
+    if replace == NO_SLOT {
         if pool.len() >= pool.limits.max_transactions { fail .Full }
         if owner != NO_SLOT && pool.accounts[owner].pending.len() + 1 >= pool.limits.max_per_account {
             fail .AccountLimit
         }
     }
     if available < POOL_ENTRY_CHARGE || tx.payload_bytes > available - POOL_ENTRY_CHARGE { fail .ByteLimit }
-    if tx.kind == .Declare && declares >= pool.limits.max_declares { fail .DeclareLimit }
     if replace != NO_SLOT {
         match pool.limits.order {
             .Tip => {
@@ -274,7 +281,7 @@ priv fn apply_admission(mut pool: AdmissionPool, plan: AdmissionPlan, move tx: A
     pool.bytes += pool.slots[id].tx.payload_bytes + POOL_ENTRY_CHARGE
     if pool.slots[id].tx.kind == .Declare { pool.declares += 1 }
     if pool.limits.ttl_ms != 0 {
-        heap_put(mut pool.expiry, id, std.u64.MAX - pool.slots[id].tx.arrived_at, [])
+        heap_put(mut pool.expiry, id, std.u64.MAX - pool.slots[id].tx.arrived_at, .Expiry(pool.slots))
     }
     if id == pool.accounts[owner].head { refresh_ready(mut pool, owner) }
     move replaced
@@ -292,7 +299,7 @@ priv fn unlink_slot(mut pool: AdmissionPool, id: u64) -> Admission {
     let owner = pool.slots[id].owner
     let tx = pool.slots[id].tx.clone()
     forget_slot(mut pool, id)
-    if pool.limits.ttl_ms != 0 { heap_drop(mut pool.expiry, id, []) }
+    if pool.limits.ttl_ms != 0 { heap_drop(mut pool.expiry, id, .Expiry(pool.slots)) }
     if id != pool.accounts[owner].head {
         let _ = pool.accounts[owner].pending.remove(nonce_key(tx.nonce))
     } else if pool.accounts[owner].pending.pop_first() is .Some(pair) {
@@ -300,7 +307,7 @@ priv fn unlink_slot(mut pool: AdmissionPool, id: u64) -> Admission {
         pool.accounts[owner].head = head
         refresh_ready(mut pool, owner)
     } else {
-        heap_drop(mut pool.ready, owner, pool.accounts)
+        heap_drop(mut pool.ready, owner, .Ready(pool.accounts))
         let _ = pool.by_address.remove(tx.sender)
         pool.accounts[owner].head = pool.free_account
         pool.free_account = owner
@@ -354,7 +361,7 @@ pub fn AdmissionPool.expire(mut pool: AdmissionPool, now: u64, budget: u64, mut 
     for _ in 0u64..budget {
         if pool.expiry.entries.is_empty() { break }
         let id = pool.expiry.entries[0].id
-        if !too_old(pool.limits.ttl_ms, pool.slots[id].tx.arrived_at, now) { break }
+        if !ttl_expired(pool.limits.ttl_ms, pool.slots[id].tx.arrived_at, now) { break }
         removed.push(unlink_slot(mut pool, id))
     }
 }
@@ -377,8 +384,8 @@ pub fn AdmissionPool.reserve_next(mut pool: AdmissionPool) -> Reservation fails 
     let owner = pool.ready.entries[0].id
     let slot = pool.accounts[owner].head
     pool.slots[slot].reservation = pool.sequence
-    heap_drop(mut pool.ready, owner, pool.accounts)
-    if pool.limits.ttl_ms != 0 { heap_drop(mut pool.expiry, slot, []) }
+    heap_drop(mut pool.ready, owner, .Ready(pool.accounts))
+    if pool.limits.ttl_ms != 0 { heap_drop(mut pool.expiry, slot, .Expiry(pool.slots)) }
     Reservation { slot, token: pool.sequence, hash: pool.slots[slot].tx.hash }
 }
 
@@ -394,7 +401,7 @@ pub fn AdmissionPool.release(mut pool: AdmissionPool, move lease: Reservation) -
     let owner = pool.slots[slot].owner
     pool.slots[slot].reservation = 0
     if pool.limits.ttl_ms != 0 {
-        heap_put(mut pool.expiry, slot, std.u64.MAX - pool.slots[slot].tx.arrived_at, [])
+        heap_put(mut pool.expiry, slot, std.u64.MAX - pool.slots[slot].tx.arrived_at, .Expiry(pool.slots))
     }
     refresh_ready(mut pool, owner)
     true

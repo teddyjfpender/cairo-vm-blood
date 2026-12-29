@@ -13,21 +13,31 @@ priv struct PoolHeap {
     positions: Vec<u64> = []
 }
 
+@derive(Copy)
+priv enum HeapOrder { Ready([PoolAccount]), Expiry([PoolSlot]) }
+
 @inline(always)
-priv fn ahead(a: RankedId, b: RankedId, accounts: [PoolAccount]) -> bool {
+priv fn ahead(a: RankedId, b: RankedId, order: HeapOrder) -> bool {
     if a.rank != b.rank { return a.rank > b.rank }
-    if accounts.len() == 0 { return a.id < b.id }
-    felt_lt(accounts[b.id].address, accounts[a.id].address)
+    match order {
+        .Ready(accounts) => felt_lt(accounts[b.id].address, accounts[a.id].address)
+        .Expiry(slots) => {
+            let first = slots[a.id].tx.sender
+            let second = slots[b.id].tx.sender
+            if eqf(first, second) { felt_lt(slots[a.id].tx.nonce, slots[b.id].tx.nonce) }
+            else { felt_lt(first, second) }
+        }
+    }
 }
 
 // Move the hole until candidate belongs there. Update reverse indexes only
 // for entries actually moved, once per level.
-priv fn repair_heap(mut heap: PoolHeap, start: u64, candidate: RankedId, accounts: [PoolAccount]) {
+priv fn repair_heap(mut heap: PoolHeap, start: u64, candidate: RankedId, order: HeapOrder) {
     let at = start
     while at > 0 {
         let parent = (at - 1) / 2
         let item = heap.entries[parent]
-        if !ahead(candidate, item, accounts) { break }
+        if !ahead(candidate, item, order) { break }
         heap.entries[at] = item
         heap.positions[item.id] = at
         at = parent
@@ -36,9 +46,9 @@ priv fn repair_heap(mut heap: PoolHeap, start: u64, candidate: RankedId, account
         let n = heap.entries.len()
         while at < n / 2 {
             let child = at * 2 + 1
-            if child + 1 < n && ahead(heap.entries[child + 1], heap.entries[child], accounts) { child += 1 }
+            if child + 1 < n && ahead(heap.entries[child + 1], heap.entries[child], order) { child += 1 }
             let item = heap.entries[child]
-            if !ahead(item, candidate, accounts) { break }
+            if !ahead(item, candidate, order) { break }
             heap.entries[at] = item
             heap.positions[item.id] = at
             at = child
@@ -48,7 +58,7 @@ priv fn repair_heap(mut heap: PoolHeap, start: u64, candidate: RankedId, account
     heap.positions[candidate.id] = at
 }
 
-priv fn heap_put(mut heap: PoolHeap, id: u64, rank: u64, accounts: [PoolAccount]) {
+priv fn heap_put(mut heap: PoolHeap, id: u64, rank: u64, order: HeapOrder) {
     if heap.positions.len() <= id {
         heap.positions.reserve(id + 1 - heap.positions.len())
         while heap.positions.len() <= id { heap.positions.push(NO_SLOT) }
@@ -61,10 +71,10 @@ priv fn heap_put(mut heap: PoolHeap, id: u64, rank: u64, accounts: [PoolAccount]
     } else if heap.entries[at].rank == rank {
         return
     }
-    repair_heap(mut heap, at, item, accounts)
+    repair_heap(mut heap, at, item, order)
 }
 
-priv fn heap_drop(mut heap: PoolHeap, id: u64, accounts: [PoolAccount]) {
+priv fn heap_drop(mut heap: PoolHeap, id: u64, order: HeapOrder) {
     if id >= heap.positions.len() { return }
     let at = heap.positions[id]
     if at == NO_SLOT { return }
@@ -72,5 +82,5 @@ priv fn heap_drop(mut heap: PoolHeap, id: u64, accounts: [PoolAccount]) {
     let last = heap.entries.len() - 1
     let item = heap.entries[last]
     heap.entries.truncate(last)
-    if at != last { repair_heap(mut heap, at, item, accounts) }
+    if at != last { repair_heap(mut heap, at, item, order) }
 }

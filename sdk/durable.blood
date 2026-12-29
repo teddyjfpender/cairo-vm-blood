@@ -160,7 +160,7 @@ pub fn DurablePool.stage_expired(mut q: DurablePool, now: u64, budget: u64) -> u
     while count < budget && !q.state.pool.expiry.entries.is_empty() {
         let id = q.state.pool.expiry.entries[0].id
         let when = q.state.pool.slots[id].tx.arrived_at
-        if !too_old(q.state.pool.limits.ttl_ms, when, now) { break }
+        if !ttl_expired(q.state.pool.limits.ttl_ms, when, now) { break }
         if q.pending.len() == JOURNAL_MAX_CHANGES || q.pending.bytes() > JOURNAL_MAX_FRAME - 33 { break }
         let hash = q.state.pool.slots[id].tx.hash
         let _ = q.stage_remove(hash)?

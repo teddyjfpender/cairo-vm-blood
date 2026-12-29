@@ -103,3 +103,22 @@ test "admission orders deep shuffled queues and reuses released slots" {
         assert p.slots.len() == 1024 && p.accounts.len() == 1
     }
 }
+
+test "admission expiry sweeps strictly before cutoff ordered by address then nonce" {
+    let p = AdmissionPool.new(PoolLimits { max_transactions: 64, max_bytes: 65536, ttl_ms: 10 })?
+    let z = felt(0)
+    let removed: Vec<Admission> = []
+    for i in 0u64..12 {
+        let n = (i * 5 + 1) % 12
+        let tx = ticket(n / 3, n % 3, 0, n)
+        tx.arrived_at = 45
+        let _ = p.insert(move tx, z, 50)?
+    }
+    p.expire(55, 12, mut removed)
+    assert removed.is_empty()
+    p.expire(56, 5, mut removed)
+    assert removed.len() == 5
+    p.expire(56, 12, mut removed)
+    assert removed.len() == 12 && p.len() == 0
+    for i in 0u64..12 { assert removed[i].payload_id == i }
+}

@@ -73,7 +73,8 @@ test "durable pool never publishes an uncertain write" {
         defer q.discard()
         assert q.len()? == 1 && q.find(felt(99))? is .None
         assert q.stage_expired(179, 1)? == 0
-        assert q.stage_expired(180, 1)? == 1
+        assert q.stage_expired(180, 1)? == 0
+        assert q.stage_expired(181, 1)? == 1
         let _ = q.commit()?
         assert q.len()? == 0
     }
