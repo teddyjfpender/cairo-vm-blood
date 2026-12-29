@@ -52,7 +52,7 @@ N = accounts × depth, from 1 to 1,048,576. The zero-based index i determines a 
 
 The driver compiles `bincode_opts`, `serialize` and `deserialize` verbatim from [mc-db's RocksDB module](https://github.com/starknet-innovation/perseverance/blob/baafacf8c9a62832d825d9c4b7d08b05399e36e4/domains/state/mc-db/src/rocksdb/mod.rs) and uses the hash key and validated transaction stored by [mempool.rs](https://github.com/starknet-innovation/perseverance/blob/baafacf8c9a62832d825d9c4b7d08b05399e36e4/domains/state/mc-db/src/rocksdb/mempool.rs). `restore` also decodes the key to test the full pair. The node's reload iterator reads just the values. This comparison excludes journaling, fsync, crash recovery and RocksDB. It measures encoding or decoding a repeated in-memory row.
 
-The synthetic Invoke V3 in [store.rs](store.rs) has two signature felts, three resource bounds, an alternating mix of compact and full-width calldata words, and a caller-selected u64 tip. Up to 1,048,576 words are accepted by this driver. The on-disk encoding uses bincode 1.3.3 default options and the node's existing serde adapters. The key is a length-prefixed felt.
+The synthetic Invoke V3 in [store.rs](store.rs) has two signature felts, three resource bounds, an alternating mix of compact and full-width calldata words, and a caller-selected u64 tip. The Rust driver accepts up to 1,048,576 calldata words. Use at most 1,048,574 when comparing both peers, since the Blood limit includes both signature words. The on-disk encoding uses bincode 1.3.3 default options and the node's existing serde adapters. The key is a length-prefixed felt.
 
 ### Differential storage checks
 

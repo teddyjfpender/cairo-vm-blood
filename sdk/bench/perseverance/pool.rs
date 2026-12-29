@@ -19,6 +19,10 @@ fn fixture(i: u64, accounts: u64) -> Arc<ValidatedTransaction> {
             sender_address: contract_address,
             nonce: Felt::from(i / accounts),
             tip: (i * 73 + 19) % 251,
+            resource_bounds: mp_transactions::ResourceBoundsMapping {
+                l1_data_gas: Some(Default::default()),
+                ..Default::default()
+            },
             ..Default::default()
         }
         .into(),
