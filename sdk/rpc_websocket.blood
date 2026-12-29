@@ -96,13 +96,17 @@ pub fn WebSocketClient.new(host: str, path: str, nonce: [u8; 16], limits: WebSoc
     }
 }
 
-pub fn WebSocketClient.fresh(host: str, path: str, limits: WebSocketLimits)
-    -> WebSocketClient needs { std.sys.Random } fails { WebSocketError } {
+priv fn rpc_ws_nonce() -> [u8; 16] needs { std.sys.Random } fails { WebSocketError } {
     let data = std.sys.Random.bytes(16) catch { std.os.Errno { .. } => fail .Random }
     if data.len() != 16 { fail .Random }
     let nonce = [0u8; 16]
     for i in 0..16 { nonce[i] = data[i] }
-    WebSocketClient.new(host, path, nonce, limits)?
+    nonce
+}
+
+pub fn WebSocketClient.fresh(host: str, path: str, limits: WebSocketLimits)
+    -> WebSocketClient needs { std.sys.Random } fails { WebSocketError } {
+    WebSocketClient.new(host, path, rpc_ws_nonce()?, limits)?
 }
 
 pub fn WebSocketClient.state(c: WebSocketClient) -> WebSocketState { c.state }

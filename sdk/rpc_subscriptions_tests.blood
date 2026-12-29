@@ -46,3 +46,46 @@ test "RPC stream routing validates string subscription IDs, notification kinds a
     assert (try request.decode(3, r#"{"jsonrpc":"2.0","id":3,"result":4}"#)).is_err()
     assert (try RpcNotification.decode(notice.replace("\"jsonrpc\"", "\"id\":3,\"jsonrpc\""))).is_err()
 }
+
+test "subscription parser preserves the exact result range across key order, escaping and nested values" {
+    let json = r#" { "par\u0061ms" : { "res\u0075lt" :  { "block_number": 5, "block_hash":"0x7", "extra": ["π","😃",{"a":1}] }  , "subscription_id":"s\ud83d\ude03" }, "method":"starknet_subscriptionNew\u0048eads", "jsonrpc":"2.\u0030" } "#
+    let expected = r#"{ "block_number": 5, "block_hash":"0x7", "extra": ["π","😃",{"a":1}] }"#
+    let first = RpcNotification.decode(json)?
+    let second = RpcNotification.decode_owned(move json)?
+    assert first.json() == expected && second.json() == expected
+    assert first.subscription_id == "s😃" && second.subscription_id == first.subscription_id
+    assert first.head()?.block_number == 5 && first.head()? == second.head()?
+    let invalid: Vec<str> = [
+        r#"{"jsonrpc":"2.0","method":"starknet_subscriptionEvents","params":{"subscription_id":"e","result":{}},"id":null}"#,
+        r#"{"jsonrpc":"2.0","method":"starknet_subscriptionEvents","params":{"subscription_id":"e","result":{}},"result":{}}"#,
+        r#"{"jsonrpc":"2.0","method":"starknet_subscriptionEvents","params":{"subscription_id":"e","result":{}},"error":null}"#,
+        r#"{"jsonrpc":"2.0","method":"starknet_subscriptionEvents","params":{"subscription_id":"e","result":null}}"#,
+        r#"{"jsonrpc":"2.0","method":"starknet_subscriptionEvents","params":{"subscription_id":"e","result":{},"res\u0075lt":{}}}"#,
+        r#"{"jsonrpc":"2.0","method":"starknet_subscriptionEvents","params":{"subscription_id":"e","result":{}},"jsonrpc":"2.0"}"#,
+        r#"{"jsonrpc":"2.0","method":"starknet_subscriptionEvents","params":{"subscription_id":"e"}}"#,
+        r#"{"jsonrpc":"2.0","method":"starknet_subscriptionEvents","params":{"result":{}}}"#,
+        r#"{"jsonrpc":"2.0","params":{"subscription_id":"e","result":{}}}"#,
+        r#"{"method":"starknet_subscriptionEvents","params":{"subscription_id":"e","result":{}}}"#
+    ]
+    for item in invalid {
+        assert (try RpcNotification.decode(item)).is_err()
+        assert (try RpcNotification.decode_owned(item.clone())).is_err()
+    }
+}
+
+
+test "subscription tokens are bounded after JSON decoding and round-trip escaped characters" {
+    let req = Rpc.subscribe_new_heads(.None)?
+    let raw = ""
+    for _ in 0..4096 { raw.push("\\u0061") }
+    let ack = "{\"id\":0,\"jsonrpc\":\"2.0\",\"result\":\"$raw\"}"
+    let sub = req.decode(0, ack)?
+    assert sub.id().len() == 4096
+    assert sub.unsubscribe()?.parameters().contains(sub.id())
+    let notice = WS_HEAD_NOTICE.replace("\"head\"", "\"$raw\"")
+    assert sub.receive(notice)?.head()?.block_number == 77
+    let over = ack.replace("\\u0061\"", "\\u0061a\"")
+    assert (try req.decode(0, over)) is .Err(.InvalidResult)
+    let long = notice.replace(raw, "${sub.id()}a")
+    assert (try RpcNotification.decode(long)) is .Err(.InvalidResult)
+}

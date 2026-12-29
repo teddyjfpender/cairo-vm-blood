@@ -196,7 +196,7 @@ pub fn count_events(provider: starknet.HttpProvider, address: starknet.Felt) -> 
 
 ### Subscription messages
 
-If your transport already exchanges complete WebSocket messages, use the JSON codecs directly. Use `subscribe_new_heads`, `subscribe_events`, `subscribe_transaction_status`, `subscribe_new_transactions`, or `subscribe_new_transaction_receipts`. Send the subscription request and its unsubscribe request on the same socket. For multiple streams, decode once via `RpcNotification.decode(json)?` and route using `subscription.matches(notice)`.
+If your transport already exchanges complete WebSocket messages, use the JSON codecs directly. With an owned string, `RpcNotification.decode_owned(move text)?` keeps the message and borrows its result through `notice.json()` or `notice.cursor()`. Use `subscribe_new_heads`, `subscribe_events`, `subscribe_transaction_status`, `subscribe_new_transactions`, or `subscribe_new_transaction_receipts`. Send the subscription request and its unsubscribe request on the same socket. For multiple streams, decode once via `RpcNotification.decode(json)?` and route using `subscription.matches(notice)`.
 
 ```blood
 test "track one transaction subscription" {
@@ -210,6 +210,66 @@ test "track one transaction subscription" {
 ```
 
 Handle `.Reorg` before interpreting an ordinary notification. `notice.reorg()?` gives the first and last affected blocks. Use `.head()?`, `.event()?`, `.receipt()?`, `.status()?`, `.transaction()?`, or `.cursor()` for the remaining notification types.
+
+### Keep subscriptions on one connection
+
+Use `WebSocketSession.fresh(host, path, limits, now_ms)?` for a byte stream. This handles the upgrade, frame masking, routing, heartbeat and cancellation. Your application supplies the socket or TLS transport, a monotonic clock in milliseconds, and `std.sys.Random`. Use a fresh session after each reconnect. The session owns request IDs on a subscription connection. To multiplex other JSON-RPC methods on that socket, use the lower-level frame codec and route those responses in your application.
+
+1. Write the bytes from `session.output()`. After each successful write, call `session.written(count, now_ms)?` with the actual positive count and borrow the remaining bytes again. The first output is the HTTP upgrade request. If a nonblocking write would block, wait for readiness.
+2. Start each received chunk with `let at = 0u64`. Call `session.receive(chunk, mut at, now_ms)?` repeatedly. `.Input` means the entire chunk was consumed. On `.Output`, drain the pending writes and resume with the **same chunk and offset**. Advance to the next chunk only when the old one has been consumed.
+3. On `.Open`, submit a request with `let handle = session.subscribe(request, now_ms)?`. Drain the resulting output. You can send several requests before their acknowledgements arrive. Keep the handle for routing or cancellation. Its request ID and the server's opaque subscription ID are separate.
+4. Schedule `session.tick(now_ms)?` for the absolute time from `session.deadline()`, including when no data arrives. Recheck the deadline and pending output after every operation. The session replies to a peer Ping with the exact payload. A local `session.ping(now_ms)?` or scheduled heartbeat requires a matching Pong.
+5. On local shutdown, call `session.close(info, now_ms)?` and continue the event loop until `.Close(info)`. A peer-initiated close automatically queues the echo. Flush remaining output before closing the transport. Call `session.eof()?` at end of input or `session.abort()` on a transport failure. Both close directions invalidate all handles.
+
+The application receives one event at a time. Pause reads if the consumer needs time. The session retains one outgoing frame and one extra slot for protocol traffic. A full writer returns `SessionError.Busy` for new commands. A full subscription table returns `SessionError.SubscriptionLimit`. Retry once capacity is available. The session never buffers a queue of unconsumed notifications.
+
+| Event | Handling |
+| --- | --- |
+| `.Subscribed(handle)` | The stream is active. `session.remote_id(handle)` borrows its decoded server ID. |
+| `.Notification(handle, notice)` | The session checked ID and kind, plus the requested hash for transaction status. Inspect `.Reorg` before processing ordinary notices. |
+| `.Rejected(handle, fault)` | The server rejected this subscription. Other subscriptions remain active. |
+| `.Cancelled(handle)` | The server confirmed removal. The slot and handle are released. |
+| `.CancelRejected(handle, fault)` | The stream stays active. A false result has no fault. A JSON-RPC error includes its code and data. |
+| `.Pong(matched)` | Only a matching reply satisfies the heartbeat deadline. |
+
+`session.cancel(handle, now_ms)?` returns `.Complete` when it retracts an unwritten frame. Otherwise it returns `.Waiting`. A pending subscription waits for its server ID and automatically queues the unsubscribe. Repeated cancellation is idempotent while waiting. Notifications already in flight still arrive until confirmation.
+
+Default `SessionLimits` allow 128 streams, including pending and cancelling streams. Configure 1 through 4,096. `socket` sets the frame codec limits below. `timeout_ms` defaults to 30,000 for each upgrade, frame write, request reply, Pong or close. `heartbeat_ms` defaults to 30,000 and zero disables automatic Pings. Positive intervals are capped at 86,400,000 ms. Numeric request IDs start at `first_id` (default 1) and never wrap. Opaque server IDs must be nonempty strings up to 4,096 decoded bytes.
+
+Malformed JSON or envelopes, unknown or duplicated IDs, mismatched notifications, binary data and timeouts end the session. Decode the notice payload with its typed accessor when you process it. A `.Failed` session has discarded all pending output. Close its transport, reconnect and resume from an application checkpoint. Recovery and replay are application decisions.
+
+This local fixture uses recorded bytes and deterministic randomness **only for testing**. In an application, use `.fresh` with the host random source.
+
+```blood
+test "subscribe over a recorded WebSocket" {
+    provide { std.sys.Random.Fixed } {
+        let nonce: [u8; 16] = [116, 104, 101, 32, 115, 97, 109, 112, 108, 101, 32, 110, 111, 110, 99, 101]
+        let session = starknet.WebSocketSession.new("node", "/ws", nonce, starknet.SessionLimits {}, 0)?
+        let upgrade_bytes = session.output().len()
+        session.written(upgrade_bytes, 1)?
+        let upgrade = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n"
+        let at = 0u64
+        assert session.receive(upgrade, mut at, 2)? is .Open
+        let handle = session.subscribe(starknet.Rpc.subscribe_new_heads(.None)?, 3)?
+        let request_bytes = session.output().len()
+        session.written(request_bytes, 4)?
+        let reply = r#"{"jsonrpc":"2.0","id":1,"result":"head"}"#
+        let wire = std.bytes.Bytes.new()
+        wire.push_byte(0x81)
+        wire.push_byte(reply.len().to_u8())
+        wire.push_str(reply)
+        at = 0
+        let event = session.receive(wire, mut at, 5)?
+        assert event is .Subscribed(stream) && stream == handle
+        assert session.remote_id(handle) is .Some(id) && id == "head"
+        assert session.cancel(handle, 6)? == .Waiting
+        assert !session.output().is_empty()
+    }
+}
+```
+
+The [flow tests](rpc_ws_flow_tests.blood) cover short writes, control frames and absolute deadlines. The [session tests](rpc_ws_session_tests.blood) exercise reordered replies, cancellation races and ID reuse across connections. The allocation tests allow one message buffer for an unfragmented head notice and no new heap allocations for routing the owned message. They cover a short subscription ID and a result up to 128 KiB of extra data. Fragmented input, long IDs and larger sets of JSON keys can require additional memory.
+
 
 ### WebSocket framing over transport bytes
 

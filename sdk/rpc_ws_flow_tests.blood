@@ -1,0 +1,218 @@
+namespace starknet
+
+test "session handshake supports short writes with exact suffixes and rejects invalid byte counts" {
+    provide { std.sys.Random.Fixed } {
+        let s = ws_session_fixture(SessionLimits { timeout_ms: 10, heartbeat_ms: 0 })?
+        let request = std.text.from_utf8_slice(s.output())?
+        assert request.starts_with("GET /ws HTTP/1.1\r\nHost: server.example.com\r\n")
+        assert s.state() == .Handshake && s.deadline() == .Some(10)
+        assert (try s.written(0, 0)) is .Err(.InvalidCount)
+        assert (try s.written(request.len() + 1, 0)) is .Err(.InvalidCount)
+        assert (try s.subscribe(Rpc.subscribe_new_heads(.None)?, 0)) is .Err(.NotOpen)
+        let at = 0u64
+        assert s.receive(RPC_WS_SWITCH, mut at, 1)? is .Output && at == 0
+        for i in 0..request.len() {
+            assert s.output().len() == request.len() - i && s.output()[0] == request.byte(i)
+            s.written(1, 1)?
+        }
+        assert s.output().is_empty()
+        assert (try s.tick(0)) is .Err(.ClockReversed)
+        at = RPC_WS_SWITCH.len() + 1
+        assert (try s.receive(RPC_WS_SWITCH, mut at, 2)) is .Err(.InvalidCount)
+        assert s.state() == .Handshake
+        for i in 0..RPC_WS_SWITCH.len() {
+            at = 0
+            let step = s.receive([RPC_WS_SWITCH.byte(i)], mut at, 3)?
+            assert at == 1
+            if i + 1 == RPC_WS_SWITCH.len() { assert step is .Open } else { assert step is .Input }
+        }
+        assert s.state() == .Open && s.deadline().is_none()
+    }
+}
+
+test "session backpressure preserves the next input byte while a control response waits behind a short write" {
+    provide { std.sys.Random.Fixed } {
+        let (s, active) = ws_head_session(SessionLimits {})?
+        let req = Rpc.subscribe_new_heads(.None)?
+        let next = s.subscribe(req, 1)?
+        let original = std.bytes.Bytes.new()
+        original.push_bytes(s.output())
+        s.written(7, 1)?
+        let wire = std.bytes.Bytes.new()
+        ws_push_server_frame(mut wire, 0x01, WS_HEAD_NOTICE[0..10])
+        ws_push_server_frame(mut wire, 0x89, [3, 4])
+        let paused_at = wire.len()
+        ws_push_server_frame(mut wire, 0x80, WS_HEAD_NOTICE[10..WS_HEAD_NOTICE.len()])
+        ws_push_server_frame(mut wire, 0x89, [5, 6])
+        let at = 0u64
+        assert s.receive(wire, mut at, 2)? is .Output && at == paused_at
+        assert s.receive(wire, mut at, 2)? is .Output && at == paused_at
+        assert (try s.cancel(active, 2)) is .Err(.Busy)
+        assert s.status(active) == .Some(.Active)
+        assert s.output().len() + 7 == original.len()
+        for i in 0..s.output().len() { assert s.output()[i] == original.byte(7 + i) }
+        ws_flush_one(mut s, 2)?
+        assert std.enc.hex_str(ws_unmask(s.output(), 0x8a)) == "0304"
+        let notice = s.receive(wire, mut at, 2)?
+        assert notice is .Notification(stream, n) && stream == active && n.head()?.block_hash == felt(0x17)
+        assert at == wire.len() - 4
+        assert s.receive(wire, mut at, 2)? is .Output && at == wire.len()
+        assert std.enc.hex_str(ws_unmask(s.output(), 0x8a)) == "0304"
+        ws_flush_one(mut s, 3)?
+        assert std.enc.hex_str(ws_unmask(s.output(), 0x8a)) == "0506"
+        ws_flush_one(mut s, 3)?
+        assert s.output().is_empty() && s.status(next) == .Some(.Pending)
+        let ack = ws_json(mut s, r#"{"jsonrpc":"2.0","id":2,"result":"other"}"#, 3)?
+        assert ack is .Subscribed(stream) && stream == next
+    }
+}
+
+test "session heartbeat accepts only a matching Pong and echoes simultaneous Ping data" {
+    provide { std.sys.Random.Fixed } {
+        let s = ws_open_session(SessionLimits { timeout_ms: 10, heartbeat_ms: 25 })?
+        assert s.deadline() == .Some(25)
+        s.tick(24)?
+        assert s.output().is_empty()
+        s.tick(25)?
+        assert s.deadline() == .Some(35)
+        let payload = ws_unmask(s.output(), 0x89)
+        assert std.enc.hex_str(payload) == "0000000000000001"
+        ws_flush_one(mut s, 26)?
+        assert s.deadline() == .Some(36)
+        assert (try s.ping(27)) is .Err(.Busy)
+        let input = std.bytes.Bytes.new()
+        ws_push_server_frame(mut input, 0x8a, [])
+        ws_push_server_frame(mut input, 0x89, [0, 255, 127])
+        ws_push_server_frame(mut input, 0x8a, payload)
+        let at = 0u64
+        assert s.receive(input, mut at, 27)? is .Pong(false)
+        assert s.deadline() == .Some(36)
+        assert s.receive(input, mut at, 28)? is .Output
+        assert std.enc.hex_str(ws_unmask(s.output(), 0x8a)) == "00ff7f"
+        ws_flush_one(mut s, 29)?
+        assert s.receive(input, mut at, 30)? is .Pong(true) && at == input.len()
+        assert s.deadline() == .Some(55)
+        s.ping(32)?
+        assert std.enc.hex_str(ws_unmask(s.output(), 0x89)) == "0000000000000002"
+        ws_flush_one(mut s, 32)?
+        at = input.len() - 10
+        assert s.receive(input, mut at, 41)? is .Pong(false)
+        assert (try s.tick(42)) is .Err(.Timeout(.Pong))
+        assert s.state() == .Failed && s.deadline().is_none() && s.output().is_empty()
+    }
+}
+
+test "session absolute deadlines cover handshakes, partial writes and the oldest pending request" {
+    provide { std.sys.Random.Fixed } {
+        let limits = SessionLimits { timeout_ms: 10, heartbeat_ms: 0 }
+        let handshake = ws_session_fixture(limits)?
+        ws_flush_one(mut handshake, 5)?
+        let at = 0u64
+        assert handshake.receive("HTTP/1.1", mut at, 9)? is .Input
+        assert (try handshake.tick(10)) is .Err(.Timeout(.Handshake))
+        let write = ws_open_session(limits)?
+        let req = Rpc.subscribe_new_heads(.None)?
+        let h = write.subscribe(req, 1)?
+        write.written(1, 10)?
+        assert write.deadline() == .Some(11)
+        assert (try write.written(1, 11)) is .Err(.Timeout(.Write))
+        assert write.status(h).is_none() && write.output().is_empty()
+        let active = ws_open_session(limits)?
+        let a = active.subscribe(req, 1)?
+        ws_flush_one(mut active, 2)?
+        let b = active.subscribe(req, 3)?
+        ws_flush_one(mut active, 4)?
+        let c = active.subscribe(req, 5)?
+        ws_flush_one(mut active, 6)?
+        assert active.deadline() == .Some(12)
+        assert ws_json(mut active, r#"{"jsonrpc":"2.0","id":2,"result":"b"}"#, 9)? is .Subscribed(_)
+        assert active.deadline() == .Some(12)
+        assert ws_json(mut active, WS_HEAD_REPLY, 11)? is .Subscribed(_)
+        assert active.deadline() == .Some(16)
+        assert (try active.tick(16)) is .Err(.Timeout(.Reply(3)))
+        assert active.state() == .Failed && active.len() == 0
+        assert active.status(a).is_none() && active.status(b).is_none() && active.status(c).is_none()
+        let (cancel, stream) = ws_head_session(limits)?
+        assert cancel.cancel(stream, 3)? == .Waiting
+        ws_flush_one(mut cancel, 3)?
+        assert (try cancel.tick(13)) is .Err(.Timeout(.Reply(2)))
+        assert cancel.len() == 0
+    }
+}
+
+test "session handles local and peer close, including short writes, timeout and premature EOF" {
+    provide { std.sys.Random.Fixed } {
+        let limits = SessionLimits { timeout_ms: 10 }
+        let peer: Vec<u8> = [0x88, 5, 3, 232, 'b', 'y', 'e']
+        let (s, h) = ws_head_session(limits)?
+        let req = Rpc.subscribe_new_heads(.None)?
+        let _ = s.subscribe(req, 1)?
+        s.written(2, 1)?
+        let left = s.output().len()
+        let at = 0u64
+        let closed = s.receive(peer, mut at, 2)?
+        assert closed is .Close(info) && info.code == .Some(1000) && info.reason == "bye"
+        assert s.state() == .PeerClosing && s.len() == 0 && s.status(h).is_none()
+        assert s.output().len() == left
+        ws_flush_one(mut s, 2)?
+        assert std.enc.hex_str(ws_unmask(s.output(), 0x88)) == "03e8627965"
+        ws_flush_one(mut s, 3)?
+        assert s.state() == .Closed && s.output().is_empty()
+        s.eof()?
+        let client = ws_open_session(limits)?
+        client.close(WebSocketClose { code: .Some(1000), reason: "bye" }, 0)?
+        assert client.state() == .Closing
+        assert std.enc.hex_str(ws_unmask(client.output(), 0x88)) == "03e8627965"
+        ws_flush_one(mut client, 1)?
+        at = 0
+        assert client.receive(peer, mut at, 2)? is .Close(_)
+        assert client.output().is_empty() && client.state() == .Closed
+        client.eof()?
+        let interrupted = ws_open_session(limits)?
+        let _ = interrupted.subscribe(req, 0)?
+        at = 0
+        assert interrupted.receive(peer, mut at, 1)? is .Close(_)
+        assert interrupted.output()[0] == 0x88
+        assert (try interrupted.eof()) is .Err(.Wire(.Truncated))
+        assert interrupted.state() == .Failed
+        let slow = ws_open_session(limits)?
+        slow.close(WebSocketClose {}, 2)?
+        ws_flush_one(mut slow, 3)?
+        assert (try slow.tick(12)) is .Err(.Timeout(.Close))
+        let (broken, _) = ws_head_session(limits)?
+        broken.abort()
+        assert broken.len() == 0 && broken.state() == .Failed
+        assert (try broken.subscribe(req, 2)) is .Err(.NotOpen)
+    }
+}
+
+
+test "a delayed subscribe acknowledgement can queue cancellation behind an unrelated request" {
+    provide { std.sys.Random.Fixed } {
+        let req = Rpc.subscribe_new_heads(.None)?
+        let s = ws_open_session(SessionLimits {})?
+        let old = s.subscribe(req, 1)?
+        ws_flush_one(mut s, 1)?
+        assert s.cancel(old, 2)? == .Waiting
+        let next = s.subscribe(req, 3)?
+        s.written(2, 3)?
+        let wire = std.bytes.Bytes.new()
+        ws_push_server_frame(mut wire, 0x81, WS_HEAD_REPLY)
+        let paused = wire.len()
+        ws_push_server_frame(mut wire, 0x81, WS_HEAD_NOTICE)
+        let at = 0u64
+        assert s.receive(wire, mut at, 4)? is .Output && at == paused
+        assert s.receive(wire, mut at, 4)? is .Output && at == paused
+        ws_flush_one(mut s, 5)?
+        let cancel = ws_unmask(s.output(), 0x81).to_str()?
+        assert cancel.contains("\"id\":3") && cancel.contains("starknet_unsubscribe")
+        assert s.receive(wire, mut at, 6)? is .Notification(stream, _) && stream == old
+        assert at == wire.len()
+        let active = ws_json(mut s, r#"{"jsonrpc":"2.0","id":2,"result":"fresh"}"#, 6)?
+        assert active is .Subscribed(stream) && stream == next
+        ws_flush_one(mut s, 7)?
+        let ack = ws_json(mut s, r#"{"jsonrpc":"2.0","id":3,"result":true}"#, 8)?
+        assert ack is .Cancelled(stream) && stream == old
+        assert s.len() == 1 && s.status(next) == .Some(.Active)
+    }
+}

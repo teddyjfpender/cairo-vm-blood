@@ -1,0 +1,251 @@
+// Transport-independent subscription session. The caller owns the byte stream,
+// a monotonic millisecond clock and the choice of scheduler.
+namespace starknet
+
+@derive(Copy, Eq, Show)
+pub struct SessionLimits {
+    pub socket: WebSocketLimits = WebSocketLimits {}
+    /// Pending subscriptions and cancellations retain their slots.
+    pub subscriptions: u64 = 128
+    pub first_id: u64 = 1
+    /// Absolute limit for each handshake, frame write, reply, Pong and close.
+    pub timeout_ms: u64 = 30000
+    /// Set to zero to use only explicit ping().
+    pub heartbeat_ms: u64 = 30000
+}
+
+@derive(Copy, Eq, Show)
+pub enum SessionTimeout { Handshake, Write, Reply(u64), Pong, Close }
+
+@derive(Eq, Show)
+pub enum SessionError {
+    Wire(WebSocketError)
+    Rpc(RpcError)
+    Timeout(SessionTimeout)
+    InvalidLimits
+    InvalidCount
+    ClockReversed
+    NotOpen
+    Busy
+    SubscriptionLimit
+    IdExhausted
+    UnknownHandle
+    DuplicateSubscription
+    UnknownSubscription
+    MismatchedNotification
+    Binary
+}
+
+/// The opening handshake nonce scopes a handle to one connection. Request
+/// IDs are never recycled, even when cancellation retracts an unsent frame.
+@derive(Copy, Eq, Show)
+pub struct SubscriptionHandle {
+    priv nonce: [u8; 16]
+    priv id: u64
+}
+
+pub fn SubscriptionHandle.request_id(handle: SubscriptionHandle) -> u64 { handle.id }
+
+@derive(Copy, Eq, Show)
+pub enum SubscriptionState { Pending, Active, Cancelling }
+
+@derive(Copy, Eq, Show)
+pub enum Cancellation { Complete, Waiting }
+
+/// One event per receive(). Input means the supplied bytes have been
+/// consumed. Output asks the caller to flush before passing more input.
+pub enum SessionEvent {
+    Input
+    Output
+    Open
+    Subscribed(SubscriptionHandle)
+    Notification(SubscriptionHandle, RpcNotification)
+    Rejected(SubscriptionHandle, RpcFault)
+    Cancelled(SubscriptionHandle)
+    CancelRejected(SubscriptionHandle, Option<RpcFault>)
+    /// True only for the exact payload of our outstanding Ping.
+    Pong(bool)
+    Close(WebSocketClose)
+}
+
+priv struct WsStream {
+    kind: NotificationKind
+    status_hash: Option<Felt>
+    state: SubscriptionState = .Pending
+    token: str = ""
+}
+
+@derive(Copy)
+priv struct WsPending {
+    stream: u64
+    deadline: u64
+}
+
+@derive(Copy)
+priv enum WsWriteKind { Idle, Handshake, Subscribe(u64), Cancel(u64, u64), Ping, Pong, Close }
+
+priv struct WsWrite {
+    kind: WsWriteKind = .Idle
+    frame: std.bytes.Bytes = std.bytes.Bytes.new()
+    offset: u64 = 0
+    deadline: u64 = 0
+}
+
+/// One write plus one reserved slot for protocol traffic. No incoming event
+/// queue. The application can stop receiving after every delivered notice.
+pub struct WebSocketSession {
+    priv socket: WebSocketClient
+    priv nonce: [u8; 16]
+    priv limits: SessionLimits
+    priv now: u64
+    priv state_deadline: u64
+    priv next_id: Option<u64>
+    priv reserved_ids: u64 = 0
+    priv streams: Map<u64, WsStream> = Map.new<u64, WsStream>()
+    priv routes: std.BTreeMap<str, u64> = std.BTreeMap.new<str, u64>()
+    priv pending: std.BTreeMap<u64, WsPending> = std.BTreeMap.new<u64, WsPending>()
+    priv writing: WsWrite
+    priv deferred: WsWrite = WsWrite {}
+    priv ping_serial: u64 = 0
+    priv pong_deadline: Option<u64> = .None
+    priv next_ping: u64 = 0
+    priv decoder: RpcDecoder = RpcDecoder.new()
+}
+
+priv fn ws_wire<T: ?Discard>(move r: Result<T, WebSocketError>) -> T fails { SessionError } {
+    match move r {
+        .Ok(value) => move value
+        .Err(e) => fail .Wire(e)
+    }
+}
+
+priv fn ws_rpc<T>(move r: Result<T, RpcError>) -> T fails { SessionError } {
+    match move r {
+        .Ok(value) => move value
+        .Err(e) => fail .Rpc(move e)
+    }
+}
+
+/// Supply a unique unpredictable nonce for each connection, or use fresh().
+/// The HTTP upgrade request is available in output() immediately.
+pub fn WebSocketSession.new(host: str, path: str, nonce: [u8; 16], limits: SessionLimits, now_ms: u64)
+    -> WebSocketSession fails { SessionError } {
+    if limits.subscriptions == 0 || limits.subscriptions > RPC_MAX_BATCH ||
+        limits.timeout_ms == 0 || limits.timeout_ms > 86400000 || limits.heartbeat_ms > 86400000 {
+        fail .InvalidLimits
+    }
+    let socket = ws_wire(try WebSocketClient.new(host, path, nonce, limits.socket))?
+    let frame = std.text.into_bytes(std.mem.replace(mut socket.request, ""))
+    let deadline = now_ms.saturating_add(limits.timeout_ms)
+    WebSocketSession {
+        socket: move socket, nonce, limits, now: now_ms, state_deadline: deadline,
+        next_id: .Some(limits.first_id),
+        writing: WsWrite { kind: .Handshake, frame: move frame, deadline }
+    }
+}
+
+pub fn WebSocketSession.fresh(host: str, path: str, limits: SessionLimits, now_ms: u64)
+    -> WebSocketSession needs { std.sys.Random } fails { SessionError } {
+    let nonce = ws_wire(try rpc_ws_nonce())?
+    WebSocketSession.new(host, path, nonce, limits, now_ms)?
+}
+
+pub fn WebSocketSession.state(s: WebSocketSession) -> WebSocketState {
+    if s.socket.state is .Closed && !(s.writing.kind is .Idle) { return .PeerClosing }
+    s.socket.state
+}
+
+/// Includes pending and cancelling subscriptions.
+pub fn WebSocketSession.len(s: WebSocketSession) -> u64 { s.streams.len() }
+
+pub fn WebSocketSession.status(s: WebSocketSession, handle: SubscriptionHandle) -> Option<SubscriptionState> {
+    if handle.nonce != s.nonce { return .None }
+    let .Some(entry) = s.streams.get_view(handle.id) else { return .None }
+    .Some(entry.state)
+}
+
+pub fn WebSocketSession.remote_id(s: WebSocketSession, handle: SubscriptionHandle) -> Option<view str> {
+    if handle.nonce != s.nonce { return .None }
+    let .Some(entry) = s.streams.get_view(handle.id) else { return .None }
+    if entry.token.is_empty() { return .None }
+    .Some(entry.token)
+}
+
+/// Borrow only until written(). A nonblocking transport can acknowledge any
+/// nonempty prefix, then borrow the remaining suffix on its next write.
+pub fn WebSocketSession.output(s: WebSocketSession) -> [u8] from { s } {
+    let bytes = s.writing.frame.view_of()
+    bytes[s.writing.offset..bytes.len()]
+}
+
+priv fn ws_end_streams(mut s: WebSocketSession) {
+    s.streams.clear()
+    s.routes.clear()
+    s.pending.clear()
+    s.pong_deadline = .None
+    s.reserved_ids = 0
+}
+
+/// Discard all stream handles and unsent output after transport failure.
+pub fn WebSocketSession.abort(mut s: WebSocketSession) {
+    ws_end_streams(mut s)
+    s.writing = WsWrite {}
+    s.deferred = WsWrite {}
+    s.socket.state = .Failed
+    s.socket.head = std.bytes.Bytes.new()
+    s.socket.message = std.bytes.Bytes.new()
+    s.socket.control = std.bytes.Bytes.new()
+}
+
+/// EOF is clean only after both Close frames, including the final write.
+pub fn WebSocketSession.eof(mut s: WebSocketSession) fails { SessionError } {
+    if !(s.state() is .Closed) {
+        s.abort()
+        fail .Wire(.Truncated)
+    }
+}
+
+priv fn ws_heartbeat_ready(s: WebSocketSession) -> bool {
+    s.socket.state is .Open && s.limits.heartbeat_ms != 0 && s.pong_deadline.is_none() &&
+        s.writing.kind is .Idle
+}
+
+// Request IDs and fully written frames are ordered. A common timeout makes
+// the smallest pending ID the earliest outstanding reply deadline.
+priv fn ws_expiry(s: WebSocketSession) -> Option<(u64, SessionTimeout)> {
+    let state = s.state()
+    if state is .Closed | .Failed { return .None }
+    if state is .Handshake { return .Some((s.state_deadline, .Handshake)) }
+    if state is .Closing | .PeerClosing { return .Some((s.state_deadline, .Close)) }
+    let result: Option<(u64, SessionTimeout)> = .None
+    if !(s.writing.kind is .Idle) { result = .Some((s.writing.deadline, .Write)) }
+    if s.pending.first_key_value_cloned() is .Some((id, p)) {
+        if !(result is .Some((at, _)) && at <= p.deadline) {
+            result = .Some((p.deadline, .Reply(id)))
+        }
+    }
+    if s.pong_deadline is .Some(d) && !(result is .Some((at, _)) && at <= d) {
+        result = .Some((d, .Pong))
+    }
+    result
+}
+
+/// Earliest absolute wake-up for tick(), including the optional heartbeat.
+pub fn WebSocketSession.deadline(s: WebSocketSession) -> Option<u64> {
+    if ws_expiry(s) is .Some((at, _)) {
+        if ws_heartbeat_ready(s) && s.next_ping < at { return .Some(s.next_ping) }
+        return .Some(at)
+    }
+    if ws_heartbeat_ready(s) { return .Some(s.next_ping) }
+    .None
+}
+
+priv fn ws_advance(mut s: WebSocketSession, now_ms: u64) fails { SessionError } {
+    if now_ms < s.now { fail .ClockReversed }
+    if s.state() is .Closed | .Failed { fail .NotOpen }
+    s.now = now_ms
+    if ws_expiry(s) is .Some((at, cause)) && now_ms >= at {
+        s.abort()
+        fail .Timeout(cause)
+    }
+}
