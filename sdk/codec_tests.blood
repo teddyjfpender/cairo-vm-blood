@@ -1,0 +1,51 @@
+namespace starknet
+
+test "felt text is strict on input and minimal on output" {
+    assert hex(felt(0)) == "0x0"
+    assert hex(parse_felt("0x00ABCD")?) == "0xabcd"
+    let highest = "0x800000000000011000000000000000000000000000000000000000000000000"
+    assert hex(parse_felt(highest)?) == highest
+    assert (try parse_felt("0x800000000000011000000000000000000000000000000000000000000000001")) is .Err(.OutOfRange)
+    assert (try parse_felt("0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff")) is .Err(.OutOfRange)
+    for bad in ["", "0", "0x", "0X21", "0xg", "0x-1", "0x0 ", "0x１"] {
+        assert (try parse_felt(bad)) is .Err(.InvalidHex)
+    }
+}
+
+test "felt bytes and hex round trip across word boundaries" {
+    let x = felt(1)
+    for i in 0u64..252 {
+        assert parse_felt(hex(x))? == x
+        let bytes = felt_bytes(x)
+        assert felt_from_be(bytes)? == x
+        if i < 251 { x = addf(x, x) }
+    }
+    assert (try felt_from_be([0u8; 33])) is .Err(.Length)
+    assert (try felt_from_be([255u8; 32])) is .Err(.OutOfRange)
+}
+
+test "Cairo short strings encode ASCII and reject embedded nulls on decode" {
+    for text in ["", "SN_SEPOLIA", "Starknet", "1234567890123456789012345678901"] {
+        assert decode_short_string(short_string(text)?)? == text
+    }
+    assert (try short_string("π")) is .Err(.InvalidAscii)
+    assert (try short_string("12345678901234567890123456789012")) is .Err(.Length)
+    assert (try decode_short_string(felt(256))) is .Err(.EmbeddedNull)
+    assert (try decode_short_string(Felt { a: 0, d: 1u64 << 56 })) is .Err(.OutOfRange)
+}
+
+test "decimal quantities and known networks" {
+    assert short_string("SN_MAIN")? == MAINNET
+    assert short_string("SN_SEPOLIA")? == SEPOLIA
+    let highest = "3618502788666131213697322783095070105623107215331596699973092056135872020480"
+    assert decimal(negf(felt(1))) == highest
+    assert parse_decimal(highest)? == negf(felt(1))
+    assert (try parse_decimal("3618502788666131213697322783095070105623107215331596699973092056135872020481")) is .Err(.OutOfRange)
+    for bad in ["", "0x1", " 1", "-1", "+9"] { assert (try parse_decimal(bad)).is_err() }
+    assert decimal(felt(0)) == "0"
+    let x = felt(1)
+    for _ in 0u64..300 {
+        assert parse_decimal(decimal(x))? == x
+        x = addf(x, x)
+    }
+}

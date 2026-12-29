@@ -1,0 +1,202 @@
+// Wire values are validated at the boundary. Field arithmetic expects canonical limbs.
+namespace starknet
+
+@derive(Copy, Eq, Show)
+pub enum CodecError {
+    InvalidHex, InvalidDecimal, OutOfRange, Length, InvalidAscii, EmbeddedNull,
+    InvalidUtf8, Truncated, TrailingData, InvalidTag, NonCanonical
+}
+
+@derive(Copy, Eq, Show, Hash)
+pub struct U128 { pub low: u64, pub high: u64 = 0 }
+
+@derive(Copy, Eq, Show, Hash)
+pub struct U256 { pub low: U128, pub high: U128 }
+
+pub fn U128.to_felt(x: U128) -> Felt { Felt { a: x.low, b: x.high } }
+
+pub fn Felt.to_u128(x: Felt) -> U128 fails { CodecError } {
+    if (x.c | x.d) != 0 { fail .OutOfRange }
+    U128 { low: x.a, high: x.b }
+}
+
+pub fn Felt.to_u64(x: Felt) -> u64 fails { CodecError } {
+    if (x.b | x.c | x.d) != 0 { fail .OutOfRange }
+    x.a
+}
+
+// Most instructions fit in one limb. Parse each chunk independently so
+// short words never shift through three empty limbs.
+@inline(always)
+priv fn hex_limb(s: [u8], lo: u64, hi: u64) -> u64 fails { CodecError }
+    requires lo <= hi && hi <= s.len() && hi - lo <= 16 {
+    let value = 0u64
+    for i in lo..hi {
+        let digit = std.enc.HEX_VALUES[s[i].to_u64()]
+        if digit > 15 { fail .InvalidHex }
+        value = (value << 4) | digit.to_u64()
+    }
+    value
+}
+
+pub fn parse_felt(s: str) -> Felt fails { CodecError } {
+    parse_felt_bytes(s)?
+}
+
+pub fn parse_felt_bytes(s: [u8]) -> Felt fails { CodecError } {
+    if s.len() < 3 || s.len() > 66 || s[0] != 48 || s[1] != 120 { fail .InvalidHex }
+    let n = s.len()
+    if n <= 18 { return felt(hex_limb(s, 2, n)?) }
+    let x = felt(hex_limb(s, n - 16, n)?)
+    if n <= 34 {
+        x.b = hex_limb(s, 2, n - 16)?
+    } else {
+        x.b = hex_limb(s, n - 32, n - 16)?
+        if n <= 50 {
+            x.c = hex_limb(s, 2, n - 32)?
+        } else {
+            x.c = hex_limb(s, n - 48, n - 32)?
+            x.d = hex_limb(s, 2, n - 48)?
+            if !canonical(x) { fail .OutOfRange }
+        }
+    }
+    x
+}
+
+// Write directly into a JSON buffer without allocating a temporary string per felt.
+pub fn push_hex(mut out: str, x: Felt) {
+    std.text.push(mut out, "0x")
+    if x.d != 0 { std.text.push_hex_u64(mut out, x.d, 1) }
+    if (x.c | x.d) != 0 { std.text.push_hex_u64(mut out, x.c, if x.d == 0 { 1 } else { 16 }) }
+    if (x.b | x.c | x.d) != 0 { std.text.push_hex_u64(mut out, x.b, if (x.c | x.d) == 0 { 1 } else { 16 }) }
+    std.text.push_hex_u64(mut out, x.a, if (x.b | x.c | x.d) == 0 { 1 } else { 16 })
+}
+
+pub fn hex(x: Felt) -> str {
+    let out = if (x.b | x.c | x.d) == 0 { "" } else { std.text.with_capacity(66) }
+    push_hex(mut out, x)
+    out
+}
+
+pub fn felt_from_be(bytes: [u8]) -> Felt fails { CodecError } {
+    if bytes.len() > 32 { fail .Length }
+    if bytes.len() == 32 {
+        let value = Felt {
+            a: std.bytes.load_u64_be(bytes, 24), b: std.bytes.load_u64_be(bytes, 16),
+            c: std.bytes.load_u64_be(bytes, 8), d: std.bytes.load_u64_be(bytes, 0)
+        }
+        if !canonical(value) { fail .OutOfRange }
+        return value
+    }
+    let f = felt(0)
+    for i in 0u64..bytes.len() {
+        f.d = (f.d << 8) | (f.c >> 56)
+        f.c = (f.c << 8) | (f.b >> 56)
+        f.b = (f.b << 8) | (f.a >> 56)
+        f.a = (f.a << 8) | bytes[i].to_u64()
+    }
+    if !canonical(f) { fail .OutOfRange }
+    f
+}
+
+pub fn felt_bytes(x: Felt) -> [u8; 32] {
+    let b = [0u8; 32]
+    for i in 0u64..8 {
+        b[7 - i] = (x.d >> (8 * i)).to_u8()
+        b[15 - i] = (x.c >> (8 * i)).to_u8()
+        b[23 - i] = (x.b >> (8 * i)).to_u8()
+        b[31 - i] = (x.a >> (8 * i)).to_u8()
+    }
+    b
+}
+
+pub fn short_string(text: str) -> Felt fails { CodecError } {
+    if text.len() > 31 { fail .Length }
+    for i in 0u64..text.len() {
+        if text.byte(i) >= 128 { fail .InvalidAscii }
+    }
+    felt_from_be(text)?
+}
+
+pub fn decode_short_string(value: Felt) -> str fails { CodecError } {
+    let bytes = felt_bytes(value)
+    if bytes[0] != 0 { fail .OutOfRange }
+    let out = ""
+    for i in 1u64..32 {
+        let b = bytes[i]
+        if b == 0 {
+            if out.len() != 0 { fail .EmbeddedNull }
+        } else {
+            std.text.push_scalar(mut out, b.to_u32())
+        }
+    }
+    out
+}
+
+// Starknet short strings SN_MAIN and SN_SEPOLIA, in canonical limbs.
+pub const MAINNET: Felt = Felt { a: 0x534e5f4d41494e }
+pub const SEPOLIA: Felt = Felt { a: 0x5f5345504f4c4941, b: 0x534e }
+
+pub fn felt_lt(x: Felt, y: Felt) -> bool {
+    if x.d != y.d { return x.d < y.d }
+    if x.c != y.c { return x.c < y.c }
+    if x.b != y.b { return x.b < y.b }
+    x.a < y.a
+}
+
+priv fn decimal_limb(x: u64, carry_in: u64) -> (u64, u64) {
+    let p = std.u64.mul_wide(x, 10)
+    let (lo, carry) = std.u64.add_carry(p.lo, carry_in, 0)
+    (lo, p.hi + carry)
+}
+
+/// Unsigned base ten. Reject out-of-field quantities before reduction.
+pub fn parse_decimal(s: str) -> Felt fails { CodecError } {
+    if s.is_empty() || s.len() > 76 { fail .InvalidDecimal }
+    let x = felt(0)
+    for i in 0u64..s.len() {
+        let digit = s.byte(i)
+        if digit < 48 || digit > 57 { fail .InvalidDecimal }
+        let (a, k) = decimal_limb(x.a, digit.to_u64() - 48)
+        let (b, k) = decimal_limb(x.b, k)
+        let (c, k) = decimal_limb(x.c, k)
+        let (d, carry) = decimal_limb(x.d, k)
+        x = Felt { a, b, c, d }
+        if carry != 0 || !canonical(x) { fail .OutOfRange }
+    }
+    x
+}
+
+// Two base-2^32 digits at a time, maintaining a remainder below 10^9.
+priv fn decimal_div(x: u64, rem: u64) -> (u64, u64) {
+    let hi = (rem << 32) | (x >> 32)
+    let lo = ((hi % 1000000000) << 32) | (x & 0xffffffff)
+    (((hi / 1000000000) << 32) | (lo / 1000000000), lo % 1000000000)
+}
+
+pub fn decimal(value: Felt) -> str {
+    let x = value
+    let parts = [0u64; 9]
+    let n = 0u64
+    while (x.b | x.c | x.d) != 0 {
+        let (d, k) = decimal_div(x.d, 0)
+        let (c, k) = decimal_div(x.c, k)
+        let (b, k) = decimal_div(x.b, k)
+        let (a, r) = decimal_div(x.a, k)
+        x = Felt { a, b, c, d }
+        parts[n] = r
+        n += 1
+    }
+    let s = std.text.with_capacity(20 + n * 9)
+    std.text.push_u64(mut s, x.a)
+    while n != 0 {
+        n -= 1
+        std.text.push_u64_pad_start(mut s, parts[n], 9, std.text.Char(48))
+    }
+    s
+}
+
+priv fn valid_words(words: [Felt]) -> bool {
+    for word in words { if !canonical(word) { return false } }
+    true
+}
