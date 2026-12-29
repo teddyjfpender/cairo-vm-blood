@@ -59,7 +59,7 @@ For a vectored send, `id.write_batch_header(batch, mut out)?` appends just the 6
 
 ## Handle reordered delivery
 
-Create one `Assembler.new(id, expected_proposer, limits)?` per admitted publisher and stream. Pass each complete message to `assembler.offer(wire)?`. The assembler accepts Init, batches, Fin and End in any order. In-order batch bytes go directly to the final frame. Only batches beyond a gap require temporary storage.
+Create one `Assembler.new(id, expected_proposer, limits)?` per admitted publisher and stream. Pass each complete message to `assembler.offer(wire)?`. The assembler accepts Init, batches, Fin and End in any order. In-order batch bytes go directly to the final frame. Only batches beyond a gap require temporary storage. They share a reusable byte buffer and a table of at most 1,024 offsets.
 
 | Progress | Next step |
 | --- | --- |
@@ -68,9 +68,9 @@ Create one `Assembler.new(id, expected_proposer, limits)?` per admitted publishe
 | `.Busy` | Keep this message. Drain ready entries or supply the missing `next_index()` batch, then retry. |
 | `.Complete` | Read `init()`, `fin()` and `payload()?` for application validation. |
 
-`Assembler.with_window(id, expected_proposer, limits, window)?` sets local caps on queued bytes and batch count. Missing batches can still close a full window. Set `ahead_batches: 0` for ordered delivery only. `reserve_bytes` optionally reserves frame capacity from a local size hint. Set `read_ahead: true` only for a stream from its authenticated proposer. This exposes `ready()` after Init and applies backpressure until `drain()`.
+`Assembler.with_window(id, expected_proposer, limits, window)?` sets local caps on live queued bytes and batch count. The gap buffer compacts in place when its length would exceed twice the configured window, including eight bytes of internal metadata per slot. Missing batches can still close a full window. Set `ahead_batches: 0` for ordered delivery only. `reserve_bytes` optionally reserves frame capacity from a local size hint. Set `read_ahead: true` only for a stream from its authenticated proposer. This exposes `ready()` after Init and applies backpressure until `drain()`.
 
-A malformed or conflicting message invalidates the stream and any early results. An assembler in `.Failed` or `.Complete` rejects additional messages. Call `reset(id, expected_proposer)?` to reuse capacity. The [assembly tests](assemble_tests.blood) cover every ordering of a five-message stream, late and repeated parts, bounded gaps and allocation reuse.
+A malformed or conflicting message invalidates the stream and any early results. An assembler in `.Failed` or `.Complete` rejects additional messages. Call `reset(id, expected_proposer)?` to reuse capacity. The [assembly tests](assemble_tests.blood) cover every ordering of a five-message stream, late and repeated parts, bounded gaps and allocation-free reuse across a 1,024-batch reverse delivery.
 
 ## Scope
 

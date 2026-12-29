@@ -32,11 +32,12 @@ pub struct Assembler {
     priv summary: Option<Summary> = .None
     priv ended: bool = false
     priv expected: Option<u32> = .None
-    priv reach: u32 = 0
-    priv waiting: Map<u32, std.bytes.Bytes> = Map.new<u32, std.bytes.Bytes>()
+    // Batch index -> endpoint in the output for delivered batches, or
+    // start of the byte range in the gap buffer. A zero denotes a hole.
+    priv offsets: Vec<u32> = []
+    priv gaps: std.bytes.Bytes = std.bytes.Bytes.new()
+    priv queued: u64 = 0
     priv parked: u64 = 0
-    // Compare repeats against bytes already in the output frame.
-    priv ends: Vec<u32> = []
 }
 
 pub fn Assembler.new(id: StreamId, proposer: [u8; 48], limits: Limits)
@@ -53,7 +54,7 @@ pub fn Assembler.with_window(id: StreamId, proposer: [u8; 48], limits: Limits, w
 
 pub fn Assembler.state(a: Assembler) -> AssemblyState { a.state }
 pub fn Assembler.next_index(a: Assembler) -> u32 { a.rx.next_index() }
-pub fn Assembler.queued_batches(a: Assembler) -> u64 { a.waiting.len() }
+pub fn Assembler.queued_batches(a: Assembler) -> u64 { a.queued }
 pub fn Assembler.queued_bytes(a: Assembler) -> u64 { a.parked }
 
 pub fn Assembler.init(a: Assembler) -> Option<Init> {
@@ -90,12 +91,12 @@ priv fn discard(mut a: Assembler) {
     a.rx.reset()
     a.inputs.clear()
     a.closing.clear()
-    a.waiting.clear()
-    a.ends.clear()
+    a.gaps.clear()
+    a.offsets.clear()
     a.summary = .None
     a.ended = false
     a.expected = .None
-    a.reach = 0
+    a.queued = 0
     a.parked = 0
     a.state = .Failed
 }
@@ -111,7 +112,7 @@ pub fn Assembler.reset(mut a: Assembler, id: StreamId, proposer: [u8; 48]) fails
 }
 
 priv fn bind_count(mut a: Assembler, n: u32) fails { StreamError } {
-    if n < a.reach || (a.expected is .Some(previous) && previous != n) { fail .Sequence }
+    if n.to_u64() < a.offsets.len() || (a.expected is .Some(previous) && previous != n) { fail .Sequence }
     a.expected = .Some(n)
 }
 
@@ -145,51 +146,101 @@ priv fn accept_end(mut a: Assembler, n: u32) -> Progress fails { StreamError } {
     .Accepted
 }
 
+// Each parked record starts with the checked batch index and length. This
+// local prefix lets compaction skip drained records and update live offsets.
+priv const RECORD: u64 = 8
+
+priv fn parked_slice(a: Assembler, start: u64) -> [u8] {
+    let n = std.bytes.load_u32_le(a.gaps, start - 4).to_u64()
+    a.gaps.view_range(start, start + n)
+}
+
 priv fn duplicate(a: Assembler, batch: Batch) -> bool fails { StreamError } {
     let i = batch.index.to_u64()
-    if i < a.ends.len() {
-        let start = if i == 0 { HEADER_BYTES } else { a.ends[i - 1].to_u64() }
-        let end = a.ends[i].to_u64()
-        if !std.bytes.eq(a.rx.frame.view_of()[start..end], batch.bytes) { fail .Conflict }
-        return true
+    if i >= a.offsets.len() || a.offsets[i] == 0 { return false }
+    let mark = a.offsets[i].to_u64()
+    if batch.index < a.next_index() {
+        let start = if i == 0 { HEADER_BYTES } else { a.offsets[i - 1].to_u64() }
+        if !std.bytes.eq(a.rx.frame.view_range(start, mark), batch.bytes) { fail .Conflict }
+    } else if !std.bytes.eq(parked_slice(a, mark), batch.bytes) { fail .Conflict }
+    true
+}
+
+// Reclaim drained records without allocating a second buffer. An unfinished
+// window compacts only after at least one window's worth of bytes has drained,
+// so small alternating gaps cannot force repeated moves of a large batch.
+priv fn compact(mut a: Assembler) {
+    let read = 0u64
+    let write = 0u64
+    while read < a.gaps.len() {
+        let index = std.bytes.load_u32_le(a.gaps, read)
+        let n = RECORD + std.bytes.load_u32_le(a.gaps, read + 4).to_u64()
+        if index >= a.next_index() {
+            if write != read {
+                a.gaps.copy_within(write, read, n)
+                a.offsets[index.to_u64()] = (write + RECORD).to_u32()
+            }
+            write += n
+        }
+        read += n
     }
-    if a.waiting.get_view(batch.index) is .Some(held) {
-        if !std.bytes.eq(held.view_of(), batch.bytes) { fail .Conflict }
-        return true
+    a.gaps.truncate(write)
+}
+
+priv fn park(mut a: Assembler, batch: Batch) {
+    let budget = a.window.ahead_bytes + RECORD * a.window.ahead_batches.to_u64()
+    if a.gaps.len() + RECORD + batch.bytes.len() > 2 * budget { compact(mut a) }
+    let slot = batch.index.to_u64()
+    if slot >= a.offsets.len() {
+        a.offsets.reserve(slot + 1 - a.offsets.len())
+        while slot >= a.offsets.len() { a.offsets.push(0) }
     }
-    false
+    a.gaps.push_u32_le(batch.index)
+    a.gaps.push_u32_le(batch.bytes.len().to_u32())
+    a.offsets[slot] = a.gaps.len().to_u32()
+    a.gaps.push_bytes(batch.bytes)
+    a.queued += 1
+    a.parked += batch.bytes.len()
 }
 
 priv fn append_ordered(mut a: Assembler, bytes: [u8]) fails { StreamError } {
-    let next = a.rx.next_index()
+    let next = a.next_index()
     a.rx.push(next, bytes)?
-    a.ends.push(a.rx.frame.len().to_u32())
+    if next.to_u64() == a.offsets.len() {
+        a.offsets.push(a.rx.frame.len().to_u32())
+        return
+    }
+    a.offsets[next.to_u64()] = a.rx.frame.len().to_u32()
+    while a.queued != 0 {
+        let index = a.next_index().to_u64()
+        let mark = a.offsets[index].to_u64()
+        if mark == 0 { break }
+        let n = std.bytes.load_u32_le(a.gaps, mark - 4).to_u64()
+        a.rx.push(index.to_u32(), a.gaps.view_range(mark, mark + n))?
+        a.offsets[index] = a.rx.frame.len().to_u32()
+        a.queued -= 1
+        a.parked -= n
+    }
+    if a.queued == 0 { a.gaps.clear() }
 }
 
 priv fn accept_batch(mut a: Assembler, batch: Batch) -> Progress fails { StreamError } {
     if a.expected is .Some(count) && batch.index >= count { fail .Sequence }
-    if duplicate(a, batch)? { return .Duplicate }
+    let ordered = batch.index == a.next_index()
+    if !ordered && duplicate(a, batch)? { return .Duplicate }
     let n = batch.bytes.len()
     let total = a.rx.frame.len() + a.parked + n
     if total > a.rx.limits.max_payload_bytes ||
         (a.summary is .Some(fin) && total > fin.payload_len.to_u64()) { fail .PayloadSize }
     if a.ready().is_some() { return .Busy }
-    if batch.index == a.rx.next_index() {
+    if ordered {
         // Never refuse the gap-closing batch merely because the window is full.
         append_ordered(mut a, batch.bytes)?
-        while a.waiting.remove(a.rx.next_index()) is .Some(queued) {
-            a.parked -= queued.len()
-            append_ordered(mut a, queued)?
-        }
     } else {
-        if a.waiting.len() >= a.window.ahead_batches.to_u64() ||
+        if a.queued >= a.window.ahead_batches.to_u64() ||
             n > a.window.ahead_bytes - a.parked { return .Busy }
-        let held = std.bytes.Bytes.with_capacity(n)
-        held.push_bytes(batch.bytes)
-        a.waiting.insert(batch.index, move held)
-        a.parked += n
+        park(mut a, batch)
     }
-    a.reach = std.num.max(a.reach, batch.index + 1)
     .Accepted
 }
 
@@ -199,7 +250,7 @@ priv fn completion(mut a: Assembler) -> Progress fails { StreamError } {
     let .Some(fin) = a.summary else { return .Accepted }
     let claimed = fin.payload_len.to_u64()
     let held = a.rx.frame.len() + a.parked
-    let missing = fin.batches.to_u64() - a.ends.len() - a.waiting.len()
+    let missing = fin.batches.to_u64() - a.next_index().to_u64() - a.queued
     if held + missing > claimed || held + missing * MAX_PART_BYTES < claimed { fail .PayloadSize }
     if a.rx.count > fin.count { fail .Count }
     if missing != 0 || !a.ended || a.inputs.is_empty() { return .Accepted }

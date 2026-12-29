@@ -149,3 +149,76 @@ test "assembler reuses ordered input buffers and completes an empty stream in re
     assert a.offer(packets[0])? == .Complete
     assert std.bytes.eq(a.payload()?, empty)
 }
+
+priv fn numbered(frame: [u8], count: u64) -> Vec<std.bytes.Bytes> fails { StreamError } {
+    let packets = Vec.with_capacity<std.bytes.Bytes>(count)
+    for i in 0u64..count {
+        let start = HEADER_BYTES + i * 129
+        packets.push(sample_batch(sample_id(), i.to_u32(), frame[start..start + 129])?)
+    }
+    move packets
+}
+
+priv fn replay_reversed(mut a: Assembler, packets: [std.bytes.Bytes], frame: [u8]) fails { StreamError } {
+    a.reset(sample_id(), [9; 48])?
+    for i in 0u64..packets.len() {
+        let index = packets.len() - 1 - i
+        let progress = a.offer(packets[index])?
+        if index != 0 {
+            assert progress == .Accepted && a.offer(packets[index])? == .Duplicate
+        } else { assert progress == .Complete }
+    }
+    assert a.queued_batches() == 0 && a.queued_bytes() == 0
+    assert std.bytes.eq(a.payload()?, frame)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn replay_warm(mut a: Assembler, packets: [std.bytes.Bytes], frame: [u8]) fails { StreamError } {
+    replay_reversed(mut a, packets, frame)?
+}
+
+test "all 1024 reverse-ordered batches reuse the frame and gap storage after reset" {
+    let id = sample_id()
+    let frame = fixture([129; 1024])
+    for i in 0u64..1024 { frame.put_u32_be(HEADER_BYTES + i * 129 + 5, i.to_u32()) }
+    let packets = numbered(frame, 1024)?
+    let fin = Summary { payload_len: frame.len().to_u32(), count: 1024, batches: 1024 }
+    packets.insert(0, sample_init(id)?)?
+    packets.push(sample_fin(id, fin)?)
+    packets.push(sample_end(id, 1024)?)
+    let a = Assembler.new(id, [9; 48], Limits {})?
+    replay_reversed(mut a, packets, frame)?
+    replay_warm(mut a, packets, frame)?
+}
+
+test "a small window compacts around a distant batch and leaves blocked messages retryable" {
+    let id = sample_id()
+    let frame = fixture([129; 32])
+    for i in 0u64..32 { frame.put_u32_be(HEADER_BYTES + i * 129 + 5, i.to_u32()) }
+    let packets = numbered(frame, 32)?
+    let fin = Summary { payload_len: frame.len().to_u32(), count: 32, batches: 32 }
+    let window = Window { ahead_batches: 2, ahead_bytes: 258, read_ahead: true }
+    let a = Assembler.with_window(id, [9; 48], Limits {}, window)?
+    assert a.offer(sample_init(id)?)? == .Accepted
+    assert a.offer(sample_fin(id, fin)?)? == .Accepted
+    for i in 0u64..15 {
+        let index = 2 * i
+        assert a.offer(packets[index + 1])? == .Accepted
+        if i == 0 { assert a.offer(packets[31])? == .Accepted }
+        assert a.offer(packets[31])? == .Duplicate
+        assert a.queued_batches() == 2 && a.queued_bytes() == 258
+        assert a.offer(packets[index + 2])? == .Busy
+        assert a.offer(packets[index])? == .Accepted
+        assert a.queued_batches() == 1 && a.queued_bytes() == 129
+        assert a.next_index().to_u64() == index + 2
+        assert a.ready() is .Some(g) && g.first.to_u64() == index && g.count == 2
+        assert a.offer(packets[index + 2])? == .Busy
+        assert a.offer(packets[index + 1])? == .Duplicate
+        a.drain()
+    }
+    assert a.offer(packets[30])? == .Accepted
+    assert a.ready() is .Some(g) && g.first == 30 && g.count == 2
+    assert a.queued_batches() == 0 && a.queued_bytes() == 0
+    assert a.offer(sample_end(id, 32)?)? == .Complete
+    assert std.bytes.eq(a.payload()?, frame)
+}
