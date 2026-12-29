@@ -20,7 +20,7 @@ pub fn Limits.v1(max_txs: u32, max_payload_bytes: u64, max_class_bytes: u64) -> 
 @derive(Copy, Eq, Show)
 pub enum Error {
     BadMagic, BadVersion, Truncated, Trailing, LengthMismatch, UnknownTag,
-    NonCanonicalFelt, BadOption, BadEnum, EmptyProofFacts, ProofFacts, NotAscii, NotUtf8,
+    NonCanonicalFelt, BadOption, BadEnum, EmptyProofFacts, ProofFacts, FeeMode, NotAscii, NotUtf8,
     Transactions, PayloadBytes, ClassBytes, MissingClass, UnexpectedClass, Unsupported,
     WrongSender, InvalidRollback, InvalidHeight, BlockHashEntry, DeclaredClasses, MigratedClasses,
     Unsorted, Duplicate, Overlap, HeightMismatch, TransactionCountMismatch,

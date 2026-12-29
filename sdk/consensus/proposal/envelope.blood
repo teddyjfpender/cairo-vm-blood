@@ -68,11 +68,21 @@ pub struct CandidateFrames {
     pub classes: [u8]
 }
 
-priv fn checked_frames(x: CandidateFrames, limits: Limits) -> (u64, CandidateId) fails { Error } {
+/// The exact Init inputs, execution result and its class list. These can
+/// share storage with the host's immutable execution and publication records.
+@derive(Copy)
+pub struct ExecutionFrames {
+    pub inputs: [u8]
+    pub result: [u8]
+    pub classes: [u8]
+}
+
+priv fn link_frames(x: ExecutionFrames, payload: PayloadView, limits: Limits, charge: bool)
+    -> (u64, CandidateId) fails { Error } {
     let inputs = CandidateInputs.decode(x.inputs)?
+    if charge && inputs.fee_mode != .Charge { fail .FeeMode }
     let result = ResultFrame.decode(x.result)?
     if inputs.height != result.height { fail .HeightMismatch }
-    let payload = inspect(x.payload, limits)?
     if payload.count().to_u64() != result.transaction_count { fail .TransactionCountMismatch }
     if classes_id_of(x.classes, limits)? != result.classes_id { fail .ClassesIdMismatch }
     if payload.commitment() != result.payload_commitment { fail .PayloadCommitmentMismatch }
@@ -82,17 +92,39 @@ priv fn checked_frames(x: CandidateFrames, limits: Limits) -> (u64, CandidateId)
     (inputs.height, move id)
 }
 
+priv fn checked_frames(x: CandidateFrames, limits: Limits, production: bool)
+    -> (u64, CandidateId) fails { Error } {
+    let payload = if production { inspect_candidate(x.payload, limits)? } else { inspect(x.payload, limits)? }
+    let frames = ExecutionFrames { inputs: x.inputs, result: x.result, classes: x.classes }
+    link_frames(frames, payload, limits, production)?
+}
+
+/// Link a local canonical payload without scanning the entries a second
+/// time. Enforces fee charging. The caller enforces transaction policy on
+/// insertion, as block_builder does for all of its input forms.
+pub fn PayloadBuilder.bind_execution(b: PayloadBuilder, frames: ExecutionFrames)
+    -> (u64, CandidateId) fails { Error } {
+    link_frames(frames, PayloadView { data: b.data, count: b.count }, b.limits, true)?
+}
+
+/// Link received frames, checking every entry, proof facts and fee charging.
+/// The host still validates the chain context and reproduces execution.
+pub fn CandidateFrames.bind_candidate(x: CandidateFrames, limits: Limits) -> CandidateId fails { Error } {
+    let (_, id) = checked_frames(x, limits, true)?
+    move id
+}
+
 /// Check canonicality, heights, count and byte commitments before binding
 /// the three identities. The caller still verifies the execution outcome.
 pub fn CandidateFrames.id(x: CandidateFrames, limits: Limits) -> CandidateId fails { Error } {
-    let (_, id) = checked_frames(x, limits)?
+    let (_, id) = checked_frames(x, limits, false)?
     move id
 }
 
 /// Check the envelope's height and candidate IDs against the supplied frames.
 /// The caller verifies genesis, parent and manifest under its own chain context.
 pub fn ValueEnvelope.check_frames(x: ValueEnvelope, frames: CandidateFrames, limits: Limits) fails { Error } {
-    let (height, id) = checked_frames(frames, limits)?
+    let (height, id) = checked_frames(frames, limits, false)?
     if height != x.height { fail .HeightMismatch }
     if id != x.candidate { fail .CandidateIdMismatch }
 }

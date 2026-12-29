@@ -43,3 +43,36 @@ pub fn forward_batches(mut b: block_builder.Builder, mut rx: proposal_stream.Rec
 ```
 
 For a transport, use the same loop and acknowledge only after the write succeeds. While a batch is pending, the builder accepts additional transactions. A second flush reports `.Busy` until the outstanding batches are acknowledged. Each retry lends the same content. A ticket is bound to the builder ID, round and batch. After a reset, use a new stream identity and discard any prior partial result. `stream_summary()?` becomes available once the candidate is sealed and all committed bytes have been acknowledged.
+
+## Bind the final stream to execution
+
+Use the same stream position and exact input bytes sent in Init. Once the local executor has produced its canonical result and class frames, finish the stream. This requires a sealed builder and a completely acknowledged payload.
+
+```blood
+namespace app
+
+pub fn close_proposal(b: block_builder.Builder, position: proposal_stream.StreamId,
+                      inputs: [u8], result: [u8], classes: [u8]) -> block_builder.Closing
+    fails { block_builder.Error, proposal.Error, proposal_stream.StreamError } {
+    let frames = proposal.ExecutionFrames { inputs, result, classes }
+    b.finish_stream(position, frames)?
+}
+```
+
+The close checks the stream height, execution inputs, fee charging, result height, transaction count, class identity and payload commitment. It hashes the builder's canonical bytes directly. The fixed-size result retains the stream position, delivery summary and candidate ID. This lets the host reset the builder and retry the same Fin without retaining the old payload.
+
+Use `closing.envelope(genesis, parent, manifest)` to build the value under the host's expected context. Authenticate using your consensus protocol. Supply the 64-byte authenticator to `closing.write_fin(authenticator, mut bytes)?`. Send it, then use `closing.write_end(mut bytes)?` in a fresh or cleared message buffer.
+
+On receipt, wait for a complete stream. Validate the incoming payload with `proposal.inspect_candidate` before execution. With the locally reproduced result and classes, call the following function.
+
+```blood
+namespace app
+
+pub fn match_execution(rx: proposal_stream.Assembler, result: [u8], classes: [u8],
+                       limits: proposal.Limits) -> proposal.CandidateId
+    fails { proposal.Error, proposal_stream.StreamError } {
+    block_builder.check_stream(rx, result, classes, limits)?
+}
+```
+
+This compares all 144 bytes of the advertised ID against the actual Init, received payload and local execution frames. Separately check the proposer, authenticator, network, profile, parent, value and consensus decision. [Guarded tests](closing_tests.blood) exercise the full exchange and enforce zero heap allocations for both linkage calls.

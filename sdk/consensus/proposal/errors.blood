@@ -14,6 +14,7 @@ pub fn Error.code(e: Error) -> str {
         .BadOption => "bad_option_tag"
         .BadEnum => "bad_enum"
         .EmptyProofFacts | .InvalidHeight | .BlockHashEntry => "inconsistent_field"
+        .FeeMode => "fee_mode"
         .ProofFacts => "proof_facts"
         .NotAscii => "not_ascii"
         .NotUtf8 => "not_utf8"

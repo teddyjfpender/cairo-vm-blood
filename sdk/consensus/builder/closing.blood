@@ -1,0 +1,55 @@
+// Bind the exact stream position, agreed execution inputs, result, classes
+// and published prefix. Consensus authentication remains with the host.
+namespace block_builder
+
+pub struct Closing {
+    priv position: proposal_stream.StreamId
+    priv summary: proposal_stream.Summary
+    priv candidate: [u8; 144]
+}
+
+/// Complete delivery first. Pass the byte string sent in Init, and the
+/// canonical result and classes frames from the host's execution.
+pub fn Builder.finish_stream(b: Builder, position: proposal_stream.StreamId, frames: proposal.ExecutionFrames)
+    -> Closing fails { Error, proposal.Error, proposal_stream.StreamError } {
+    let summary = b.stream_summary()?
+    if position.round > proposal_stream.MAX_ROUND { fail proposal_stream.StreamError.Position }
+    let (height, id) = b.payload.bind_execution(frames)?
+    if height != position.height { fail proposal.Error.HeightMismatch }
+    Closing { position, summary, candidate: id.to_bytes() }
+}
+
+pub fn Closing.position(c: Closing) -> proposal_stream.StreamId { c.position }
+pub fn Closing.summary(c: Closing) -> proposal_stream.Summary { c.summary }
+pub fn Closing.id(c: Closing) -> proposal.CandidateId { proposal.CandidateId.from_bytes(c.candidate) }
+
+pub fn Closing.envelope(c: Closing, genesis: [u8; 48], parent: [u8; 48], manifest: [u8; 48])
+    -> proposal.ValueEnvelope {
+    proposal.ValueEnvelope { genesis, height: c.position.height, parent, manifest, candidate: c.id() }
+}
+
+/// Append the authenticated Fin. A retry emits the same bytes for the same
+/// signature, even if the host has already reset the builder.
+pub fn Closing.write_fin(c: Closing, authenticator: [u8; 64], mut out: std.bytes.Bytes)
+    fails { proposal_stream.StreamError } {
+    let fin = proposal_stream.Fin { summary: c.summary, candidate_id: c.candidate, authenticator }
+    c.position.write_fin(fin, mut out)?
+}
+
+pub fn Closing.write_end(c: Closing, mut out: std.bytes.Bytes) fails { proposal_stream.StreamError } {
+    c.position.write_end(c.summary.batches, mut out)?
+}
+
+/// Compare the received Fin with the exact Init and reassembled payload,
+/// using the result and class frames computed by the local executor.
+/// Verify the proposer, authenticator and application context separately.
+pub fn check_stream(rx: proposal_stream.Assembler, result: [u8], classes: [u8], limits: proposal.Limits)
+    -> proposal.CandidateId fails { proposal.Error, proposal_stream.StreamError } {
+    if rx.state() != .Complete { fail proposal_stream.StreamError.Incomplete }
+    let .Some(init) = rx.init() else { fail proposal_stream.StreamError.Incomplete }
+    let .Some(fin) = rx.fin() else { fail proposal_stream.StreamError.Incomplete }
+    let frames = proposal.CandidateFrames { inputs: init.inputs, payload: rx.payload()?, result, classes }
+    let id = frames.bind_candidate(limits)?
+    if !std.bytes.eq(id.to_bytes(), fin.candidate_id) { fail proposal.Error.CandidateIdMismatch }
+    move id
+}
