@@ -11,6 +11,9 @@ use std::hint::black_box;
 // build.py extracts these private functions verbatim from mc-db.
 include!("codec.rs");
 
+#[path = "rows.rs"]
+pub mod rows;
+
 fn fixture(words: usize, tip: u64) -> ValidatedTransaction {
     let contract_address = Felt::from_bytes_be(&[1; 32]);
     let bound = ResourceBounds {

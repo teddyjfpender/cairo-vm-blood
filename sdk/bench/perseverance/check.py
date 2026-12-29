@@ -5,6 +5,7 @@ import argparse
 from collections import OrderedDict
 from hashlib import sha256
 from pathlib import Path
+import random
 import struct
 import subprocess
 
@@ -50,10 +51,36 @@ def seen_model(capacity, events):
     return bytes(codes), len(bodies), len(hashes)
 
 
+def differential_seen(rust, blood):
+    # Probe near the first long expiry and the sizes where lane 10 changes
+    # from a hit to an expired look-up (12 ms per group, 4096 ms lifetime).
+    caps = (1, 2, 3, 4, 63, 64, 65, 340, 341, 342, 681, 682, 683, 1_048_576)
+    lengths = (1, 2, 7, 13, 4096, 4104, 12299)
+    cases = [(cap, n) for cap in caps for n in lengths]
+    rng = random.Random(0x996C95)
+    cases.extend((rng.randint(1, 300), rng.randint(50, 12000)) for _ in range(80))
+    for cap, n in cases:
+        codes, bodies, hashes = seen_model(cap, n)
+        expected = codes + struct.pack("<QQ", bodies, hashes)
+        for peer in [rust, blood]:
+            output = subprocess.check_output(
+                [peer, "verify", "seen", str(cap), str(n)], timeout=30
+            )
+            if output != expected:
+                offset = next(
+                    (i for i, (a, b) in enumerate(zip(output, expected)) if a != b),
+                    min(len(output), len(expected)),
+                )
+                raise ValueError(f"{peer} seen {cap} {n} differs at byte {offset}")
+    print(f"Relay cache checks passed for {len(cases)} cases and {sum(n for _, n in cases)} events")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("peer", type=Path)
-    peer = parser.parse_args().peer.resolve()
+    parser.add_argument("--seen-blood", type=Path, help="compare relay caches with this SDK binary")
+    args = parser.parse_args()
+    peer = args.peer.resolve()
 
     def run(*args, data=None, reject=False):
         result = subprocess.run(
@@ -152,6 +179,8 @@ def main():
         raise ValueError("admission trace differs from expected decisions")
     run("trace", data=b"4\n", reject=True)
 
+    if args.seen_blood:
+        differential_seen(peer, args.seen_blood.resolve())
     print("Perseverance peer checks passed")
 
 

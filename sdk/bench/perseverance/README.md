@@ -54,6 +54,19 @@ The driver compiles `bincode_opts`, `serialize` and `deserialize` verbatim from 
 
 The synthetic Invoke V3 in [store.rs](store.rs) has two signature felts, three resource bounds, an alternating mix of compact and full-width calldata words, and a caller-selected u64 tip. Up to 1,048,576 words are accepted by this driver. The on-disk encoding uses bincode 1.3.3 default options and the node's existing serde adapters. The key is a length-prefixed felt.
 
+### Differential storage checks
+
+Use a release build of `sdkbench.main`. Run from the repository root.
+
+```sh
+python3 sdk/bench/perseverance/check_rows.py "$peer" build/sdkbench
+"$peer" row declare-class 251 | build/sdkbench row declare-class 251 > recovered.bin
+```
+
+`row KIND SEED` has no timer. Kinds are `invoke`, `deploy`, `declare`, `declare-class` and `handler`. The seed is a u64. The [Rust generator](rows.rs) builds the real `ValidatedTransaction` type, checks typed equality after decoding with the pinned mc-db codec and emits the serialized key followed by its value. The [Blood verifier](../blood/verify_rows.blood) accepts the pair on stdin, decodes it, constructs the same transaction independently and compares both encodings before returning the bytes. Converted classes are opaque in Blood. The `declare-class` fixture uses the actual Rust `ConvertedClass::Sierra` serializer. The script checks that the class tag and payload are the only changes from the corresponding plain declare. Program and compiled fields are synthetic and only exercise serialization.
+
+The default sweep includes 20 boundary seeds and 12 deterministic random seeds per kind. It covers variable-width u64 and u128 values, full-width felts, optional proof facts, signatures, calldata count boundaries, data availability modes, fees and converted class bytes. Set `--random-seeds N` to change the random count. Four independently packed row fingerprints also check one fixture per transaction kind. Another 30 malformed inputs exercise the SDK decoder directly via `row recode 0`. These rejection checks target SDK integrity rules separately from the Rust-generated valid corpus.
+
 ### Relay codec
 
 The driver uses the public [tx-gossip-profile](https://github.com/starknet-innovation/perseverance/tree/baafacf8c9a62832d825d9c4b7d08b05399e36e4/protocol/profiles/tx-gossip-profile) `Network::decode` and `Network::encode` on a v1 Push, including allocation of owned decoded items and the encoded envelope. Genesis is 48 bytes of 0x11 and chain ID is 32 bytes of 0x22. Each item is an opaque Invoke. Byte j in item k is (j + k) % 256 with zero-based indices. The complete message must fit 256 KiB, with 1–64 nonempty items. The input wire is reused each cycle. The benchmark excludes JSON parsing, transaction validation, peer scheduling and network transport.
@@ -64,7 +77,7 @@ For arbitrary byte vectors, `wire request` or `wire response` reads one binary m
 
 The driver compiles the unchanged [seen.rs and lru.rs](https://github.com/starknet-innovation/perseverance/tree/baafacf8c9a62832d825d9c4b7d08b05399e36e4/domains/admission/mc-tx-relay/src) with the `RejectionScope` enum extracted from [mc-submit-tx](https://github.com/starknet-innovation/perseverance/blob/baafacf8c9a62832d825d9c4b7d08b05399e36e4/domains/admission/mc-submit-tx/src/error.rs). Each cycle constructs and drops a fresh `SeenCaches`. Both capacities equal A. The long TTL is 4096 ms and the short TTL is 3 ms. A and B each range from 1 to 1,048,576.
 
-Event i runs at i ms starting at zero. Its group G is floor(i / 12) + 1. The identity is a felt and the synthetic digest is the big-endian 32-byte integer 4 × identity + variant. Both are precomputed. At every event, call `bytes_seen` followed by `identity_seen`. Apply the verdict with `record` and that identity unless the row says probe. This fixed schedule measures cache operations and eviction under repeated hits and churn. It excludes digest and transaction-hash computation, relay service short circuits and all transaction validation.
+Event i runs at i ms starting at zero. Its group G is floor(i / 12) + 1. The identity is a felt and the synthetic digest is the big-endian 32-byte integer 4 × identity + variant. Both are precomputed. Each implementation uses the loop index as the event clock. At every event, call `bytes_seen` followed by `identity_seen`. Apply the verdict with `record` and that identity unless the row says probe. This fixed schedule measures cache operations and eviction under repeated hits and churn. It excludes digest and transaction-hash computation, relay service short circuits and all transaction validation.
 
 | i % 12 | Identity | Variant | Action after lookups |
 | --- | --- | --- | --- |
@@ -82,6 +95,12 @@ Event i runs at i ms starting at zero. Its group G is floor(i / 12) + 1. The ide
 | 11 | 1 | 0 | Probe |
 
 The decision byte is 0 on a bytes miss, 1 on a live entry without identity or 2 on a live entry with matching identity. Add 4 on an identity hit. Verification appends the bytes cache length followed by the identity cache length. Entries expire at their deadline, but untouched expired entries remain in the reported lengths until removed or evicted. A hit refreshes recency only. A local verdict removes the digest. Only an admission records the identity. The [independent model](check.py) checks exact expiry, long-lived hits and eviction down to capacity one.
+
+To compare both cache implementations with the model, run the optional sweep of 178 cases. It includes 80 seeded workloads and 98 combinations of capacity and length around the expiry and eviction boundaries.
+
+```sh
+python3 sdk/bench/perseverance/check.py "$peer" --seen-blood build/sdkbench
+```
 
 ## Differential wire checks
 

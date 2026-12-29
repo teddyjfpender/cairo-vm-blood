@@ -9,7 +9,6 @@ use std::{hint::black_box, time::Duration};
 struct Event {
     digest: ByteDigest,
     id: Felt,
-    now: Duration,
     verdict: Option<Verdict>,
 }
 
@@ -36,7 +35,6 @@ fn event(i: usize, capacity: usize) -> Event {
     Event {
         digest,
         id: Felt::from(id as u64),
-        now: Duration::from_millis(i as u64),
         verdict,
     }
 }
@@ -54,10 +52,10 @@ pub fn run(run: Run, capacity: usize, count: usize) -> Result<()> {
             Duration::from_millis(3),
         );
         let mut total = 0;
-        for event in black_box(&events) {
+        for (i, event) in black_box(&events).iter().enumerate() {
             // Always query both caches, even on a byte hit. This isolates their
             // behavior from early exits and validation in the relay service.
-            let now = event.now;
+            let now = Duration::from_millis(i as u64);
             let bytes = match seen.bytes_seen(&event.digest, now) {
                 None => 0,
                 Some(None) => 1,

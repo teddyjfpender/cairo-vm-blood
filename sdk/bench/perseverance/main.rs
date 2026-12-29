@@ -27,12 +27,18 @@ const USAGE: &str = "usage:
   perseverance-peer [verify] MODE [COUNT] ARG1 ARG2
   perseverance-peer wire request|response < message.bin
   perseverance-peer trace < commands.txt
+  perseverance-peer row KIND SEED
 MODE is admission, gaps, persist, restore, relay or seen. Omit COUNT when verifying.";
 
 fn main() -> Result<()> {
     let args = env::args().skip(1).collect::<Vec<_>>();
     if args == ["trace"] {
         return trace::run();
+    }
+    if let [mode, kind, seed] = &args[..] {
+        if mode == "row" {
+            return store::rows::run(kind, seed.parse()?);
+        }
     }
     if let [mode, direction] = &args[..] {
         if mode == "wire" {
