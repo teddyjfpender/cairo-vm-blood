@@ -1,0 +1,334 @@
+// Canonical subset of mc-db's bincode DefaultOptions. Database rows use
+// compact big-endian field elements and little-endian length discriminants.
+namespace starknet
+
+@derive(Copy, Eq, Show)
+pub enum StoreError {
+    Truncated, Trailing, Limit, InvalidFelt, InvalidTag, NonCanonical, InvalidHex,
+    WrongKey, WrongSender, Unsupported
+}
+
+pub const STORE_MAX_WORDS: u64 = 1048576
+
+@derive(Copy)
+priv struct RowReader {
+    bytes: [u8]
+    pos: u64 = 0
+    words: u64 = 0
+}
+
+priv fn RowReader.remaining(r: RowReader) -> u64 { r.bytes.len() - r.pos }
+
+@inline(always)
+priv fn RowReader.byte(mut r: RowReader) -> u8 fails { StoreError } {
+    if r.pos >= r.bytes.len() { fail .Truncated }
+    let x = r.bytes[r.pos]
+    r.pos += 1
+    x
+}
+
+priv fn RowReader.boolean(mut r: RowReader) -> bool fails { StoreError } {
+    match r.byte()? { 0 => false, 1 => true, _ => { fail .InvalidTag } }
+}
+
+priv fn row_varint(mut out: Vec<u8>, x: u64) {
+    if x <= 250 {
+        out.push_byte(x.to_u8())
+    } else if x <= 65535 {
+        out.push_byte(251)
+        out.push_u16_le(x.to_u16())
+    } else if x <= 0xffffffff {
+        out.push_byte(252)
+        out.push_u32_le(x.to_u32())
+    } else {
+        out.push_byte(253)
+        out.push_u64_le(x)
+    }
+}
+
+priv fn RowReader.varint(mut r: RowReader) -> u64 fails { StoreError } {
+    let tag = r.byte()?
+    if tag <= 250 { return tag.to_u64() }
+    if tag == 251 {
+        if r.remaining() < 2 { fail .Truncated }
+        let x = std.bytes.load_u16_le(r.bytes, r.pos).to_u64()
+        if x <= 250 { fail .NonCanonical }
+        r.pos += 2
+        return x
+    }
+    if tag == 252 {
+        if r.remaining() < 4 { fail .Truncated }
+        let x = std.bytes.load_u32_le(r.bytes, r.pos).to_u64()
+        if x <= 65535 { fail .NonCanonical }
+        r.pos += 4
+        return x
+    }
+    if tag != 253 { fail .InvalidTag }
+    if r.remaining() < 8 { fail .Truncated }
+    let x = std.bytes.load_u64_le(r.bytes, r.pos)
+    if x <= 0xffffffff { fail .NonCanonical }
+    r.pos += 8
+    x
+}
+
+@inline(always)
+priv fn row_word(mut out: Vec<u8>, x: Felt) fails { StoreError } {
+    if !canonical(x) { fail .InvalidFelt }
+    if (x.b | x.c | x.d) == 0 && x.a <= 255 {
+        out.push_byte(1)
+        out.push_byte(x.a.to_u8())
+    } else if x.d >> 56 != 0 {
+        out.push_byte(32)
+        out.push_u64_be(x.d)
+        out.push_u64_be(x.c)
+        out.push_u64_be(x.b)
+        out.push_u64_be(x.a)
+    } else {
+        let start = if x.d != 0 { x.d.leading_zeros() / 8 }
+            else if x.c != 0 { 8 + x.c.leading_zeros() / 8 }
+            else if x.b != 0 { 16 + x.b.leading_zeros() / 8 }
+            else { 24 + x.a.leading_zeros() / 8 }
+        let bytes = felt_bytes(x)
+        out.push_byte((32 - start).to_u8())
+        out.push_bytes(bytes[start..])
+    }
+}
+
+@inline(always)
+priv fn RowReader.word(mut r: RowReader) -> Felt fails { StoreError } {
+    let n = r.byte()?.to_u64()
+    if n == 0 || n > 32 { fail .InvalidFelt }
+    if n > r.remaining() { fail .Truncated }
+    let i = r.pos
+    r.pos += n
+    if n == 1 { return felt(r.bytes[i].to_u64()) }
+    if r.bytes[i] == 0 { fail .NonCanonical }
+    if n == 32 {
+        let x = read_relay_hash(r.bytes, i)
+        if !canonical(x) { fail .InvalidFelt }
+        return x
+    }
+    let .Ok(x) = try felt_from_be(r.bytes[i..i + n]) else { fail .InvalidFelt }
+    x
+}
+
+priv fn row_words(mut out: Vec<u8>, words: [Felt]) fails { StoreError } {
+    row_varint(mut out, words.len())
+    for x in words { row_word(mut out, x)? }
+}
+
+priv fn RowReader.list(mut r: RowReader) -> Vec<Felt> fails { StoreError } {
+    let n = r.varint()?
+    if n > STORE_MAX_WORDS - r.words { fail .Limit }
+    if n > r.remaining() / 2 { fail .Truncated }
+    r.words += n
+    let words = Vec.with_capacity<Felt>(n)
+    for _ in 0u64..n { words.push(r.word()?) }
+    move words
+}
+
+priv fn row_hex(mut out: Vec<u8>, x: U128) {
+    let width = if x.high == 0 { (x.low | 1).leading_zeros() / 4 + 16 } else { x.high.leading_zeros() / 4 }
+    out.push_byte((34 - width).to_u8())
+    out.push_str("0x")
+    if x.high != 0 { out.push_hex(x.high, 1, .Lower) }
+    out.push_hex(x.low, if x.high == 0 { 1 } else { 16 }, .Lower)
+}
+
+priv fn RowReader.hex(mut r: RowReader) -> U128 fails { StoreError } {
+    let n = r.byte()?.to_u64()
+    if n < 3 || n > 34 { fail .InvalidHex }
+    if n > r.remaining() { fail .Truncated }
+    let digits = r.bytes[r.pos..r.pos + n]
+    if n > 3 && digits[2] == 48 { fail .NonCanonical }
+    let .Ok(x) = try parse_felt_bytes(digits) else { fail .InvalidHex }
+    r.pos += n
+    U128 { low: x.a, high: x.b }
+}
+
+priv fn row_bound(mut out: Vec<u8>, b: ResourceBounds) {
+    row_hex(mut out, U128 { low: b.max_amount })
+    row_hex(mut out, b.max_price_per_unit)
+}
+
+priv fn RowReader.bound(mut r: RowReader) -> ResourceBounds fails { StoreError } {
+    let amount = r.hex()?
+    if amount.high != 0 { fail .InvalidHex }
+    ResourceBounds { max_amount: amount.low, max_price_per_unit: r.hex()? }
+}
+
+priv fn row_da(mut out: Vec<u8>, mode: DataAvailabilityMode) {
+    out.push_byte(if mode == .L1 { 0 } else { 1 })
+}
+
+priv fn RowReader.da(mut r: RowReader) -> DataAvailabilityMode fails { StoreError } {
+    if r.boolean()? { .L2 } else { .L1 }
+}
+
+priv fn row_fee(mut out: Vec<u8>, n: U128) {
+    if n.high == 0 {
+        row_varint(mut out, n.low)
+    } else {
+        out.push_byte(254)
+        out.push_u64_le(n.low)
+        out.push_u64_le(n.high)
+    }
+}
+
+priv fn RowReader.fee(mut r: RowReader) -> U128 fails { StoreError } {
+    if r.remaining() == 0 { fail .Truncated }
+    if r.bytes[r.pos] != 254 { return U128 { low: r.varint()? } }
+    if r.remaining() < 17 { fail .Truncated }
+    let low = std.bytes.load_u64_le(r.bytes, r.pos + 1)
+    let high = std.bytes.load_u64_le(r.bytes, r.pos + 9)
+    if high == 0 { fail .NonCanonical }
+    r.pos += 17
+    U128 { low, high }
+}
+
+priv fn row_resources(mut out: Vec<u8>, tx: TxV3) fails { StoreError } {
+    row_bound(mut out, tx.resource_bounds.l1_gas)
+    row_bound(mut out, tx.resource_bounds.l2_gas)
+    out.push_byte(1)
+    row_bound(mut out, tx.resource_bounds.l1_data_gas)
+    row_varint(mut out, tx.tip)
+    row_words(mut out, tx.paymaster_data)?
+}
+
+priv fn row_modes(mut out: Vec<u8>, tx: TxV3) {
+    row_da(mut out, tx.nonce_data_availability_mode)
+    row_da(mut out, tx.fee_data_availability_mode)
+}
+
+priv fn RowReader.resources(mut r: RowReader, nonce: Felt) -> TxV3 fails { StoreError } {
+    let l1_gas = r.bound()?
+    let l2_gas = r.bound()?
+    if !r.boolean()? { fail .Unsupported }
+    let l1_data_gas = r.bound()?
+    let tip = r.varint()?
+    let paymaster_data = r.list()?
+    TxV3 {
+        nonce, tip, resource_bounds: ResourceBoundsMapping { l1_gas, l2_gas, l1_data_gas },
+        paymaster_data: move paymaster_data
+    }
+}
+
+priv fn RowReader.modes(mut r: RowReader, mut tx: TxV3) fails { StoreError } {
+    tx.nonce_data_availability_mode = r.da()?
+    tx.fee_data_availability_mode = r.da()?
+}
+
+priv fn RowReader.invoke(mut r: RowReader) -> (StoredPayload, Vec<Felt>) fails { StoreError } {
+    let sender_address = r.word()?
+    let calldata = r.list()?
+    let signature = r.list()?
+    let nonce = r.word()?
+    let tx = r.resources(nonce)?
+    let account_deployment_data = r.list()?
+    r.modes(mut tx)?
+    let proof_facts: Vec<Felt> = []
+    if r.boolean()? {
+        proof_facts = r.list()?
+        if proof_facts.is_empty() { fail .NonCanonical }
+    }
+    if r.boolean()? { fail .Unsupported }
+    let v = InvokeV3 {
+        sender_address, tx: move tx, calldata: move calldata,
+        account_deployment_data: move account_deployment_data, proof_facts: move proof_facts
+    }
+    (.Invoke(move v), move signature)
+}
+
+priv fn RowReader.deploy(mut r: RowReader) -> (StoredPayload, Vec<Felt>) fails { StoreError } {
+    let signature = r.list()?
+    let nonce = r.word()?
+    let contract_address_salt = r.word()?
+    let constructor_calldata = r.list()?
+    let class_hash = r.word()?
+    let tx = r.resources(nonce)?
+    r.modes(mut tx)?
+    if r.boolean()? { fail .Unsupported }
+    let v = DeployAccountV3 {
+        tx: move tx, contract_address_salt, constructor_calldata: move constructor_calldata, class_hash
+    }
+    (.DeployAccount(move v), move signature)
+}
+
+priv fn RowReader.declare(mut r: RowReader) -> (StoredPayload, Vec<Felt>) fails { StoreError } {
+    let sender_address = r.word()?
+    let compiled_class_hash = r.word()?
+    let signature = r.list()?
+    let nonce = r.word()?
+    let class_hash = r.word()?
+    let tx = r.resources(nonce)?
+    let account_deployment_data = r.list()?
+    r.modes(mut tx)?
+    if r.boolean()? { fail .Unsupported }
+    let v = StoredDeclare {
+        tx: move tx, sender_address, compiled_class_hash, class_hash,
+        account_deployment_data: move account_deployment_data
+    }
+    (.Declare(move v), move signature)
+}
+
+priv fn RowReader.handler(mut r: RowReader) -> (StoredPayload, Vec<Felt>) fails { StoreError } {
+    let version = r.word()?
+    let nonce = r.varint()?
+    let contract_address = r.word()?
+    let entry_point_selector = r.word()?
+    let calldata = r.list()?
+    if !r.boolean()? { fail .Unsupported }
+    let paid_fee_on_l1 = r.fee()?
+    let v = StoredHandler {
+        version, nonce, contract_address, entry_point_selector, calldata: move calldata, paid_fee_on_l1
+    }
+    (.L1Handler(move v), [])
+}
+
+priv fn RowReader.payload(mut r: RowReader) -> (StoredPayload, Vec<Felt>) fails { StoreError } {
+    let variant = r.byte()?
+    if variant == 1 { return r.handler()? }
+    if r.byte()? != 0 { fail .Unsupported }
+    match variant {
+        0 => r.invoke()?
+        2 => r.declare()?
+        3 => r.deploy()?
+        _ => { fail .InvalidTag }
+    }
+}
+
+/// Read one trusted database entry. Bounds and key integrity are checked even
+/// for trusted input. Converted declare classes are retained as opaque bytes.
+/// Signature, class validity and account state still require node validation.
+pub fn decode_store_row(key: [u8], value: [u8]) -> StoredTransaction fails { StoreError } {
+    let k = RowReader { bytes: key }
+    let hash = k.word()?
+    if k.remaining() != 0 { fail .Trailing }
+    let r = RowReader { bytes: value }
+    let (payload, signature) = r.payload()?
+    let contract_address = r.word()?
+    let arrived_at = r.varint()?
+    let result: StoredPayload = if r.boolean()? {
+        let .Declare(decl) = move payload else { fail .InvalidTag }
+        // mc-db ends a validated row with its key and a one-byte fee flag.
+        // The converted class between the tag and that suffix is not framed.
+        if r.remaining() <= key.len() + 1 { fail .Truncated }
+        let n = r.remaining() - key.len() - 1
+        if n > RELAY_MAX_ITEM { fail .Limit }
+        decl.converted_class.push_bytes(r.bytes[r.pos..r.pos + n])
+        r.pos += n
+        .Declare(move decl)
+    } else { move payload }
+    if r.word()? != hash { fail .WrongKey }
+    let charge_fee = r.boolean()?
+    if r.remaining() != 0 { fail .Trailing }
+    let row = StoredTransaction {
+        hash, contract_address, arrived_at, charge_fee, signature: move signature, payload: move result
+    }
+    let _ = stored_word_count(row)?
+    move row
+}
+
+pub fn StoreRow.decode(row: StoreRow) -> StoredTransaction fails { StoreError } {
+    decode_store_row(row.key, row.value)?
+}

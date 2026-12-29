@@ -1,0 +1,58 @@
+namespace sdkbench
+
+priv fn store_input(words: u64, tip: u64) -> starknet.StoredTransaction fails { BenchError } {
+    if words > 1048576 { fail .Arguments }
+    let sender = starknet.Felt { a: 0x0101010101010101, b: 0x0101010101010101, c: 0x0101010101010101, d: 0x0101010101010101 }
+    let hash = starknet.addf(sender, sender)
+    let calldata = Vec.with_capacity<starknet.Felt>(words)
+    for i in 0u64..words {
+        let x = if i % 2 == 0 { 0u64 } else { 0x0505050505050505u64 }
+        calldata.push(starknet.Felt { a: i, b: x, c: x, d: x })
+    }
+    let b = starknet.ResourceBounds.new(100, 1000)
+    let tx = starknet.TxV3 {
+        nonce: starknet.felt(7), tip,
+        resource_bounds: starknet.ResourceBoundsMapping { l1_gas: b, l2_gas: b, l1_data_gas: b }
+    }
+    let invoke = starknet.InvokeV3 { sender_address: sender, calldata: move calldata, tx: move tx }
+    starknet.StoredTransaction {
+        hash, contract_address: sender, arrived_at: 1700000000000,
+        signature: [starknet.addf(sender, hash), starknet.addf(hash, hash)], payload: .Invoke(move invoke)
+    }
+}
+
+priv fn output_row(row: starknet.StoreRow) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out(row.key)?
+    std.sys.Stdio.write_out(row.value)?
+}
+
+priv fn persist(run: Run, words: u64, tip: u64) needs { std.sys.Stdio }
+    fails { BenchError, starknet.StoreError, std.sys.IoError } {
+    let input = store_input(words, tip)?
+    let sum = 0u64
+    let start = std.perf.now_ns()
+    for _ in 0u64..run.count {
+        let output = input.encode()?
+        if run.verify { output_row(output)? }
+        sum += output.key.len().black_box() + output.value.len().black_box()
+    }
+    report(run, start, sum)?
+}
+
+priv fn restore(run: Run, words: u64, tip: u64) needs { std.sys.Stdio }
+    fails { BenchError, starknet.StoreError, std.sys.IoError } {
+    let input = store_input(words, tip)?
+    let row = input.encode()?
+    let sum = 0u64
+    let start = std.perf.now_ns()
+    for _ in 0u64..run.count {
+        let decoded = starknet.decode_store_row(row.key, row.value[..row.value.len().black_box()])?
+        if run.verify {
+            if decoded.hash != input.hash { fail BenchError.Mismatch }
+            output_row(decoded.encode()?)?
+        }
+        let _ = decoded.arrived_at.black_box()
+        sum += row.key.len() + row.value.len()
+    }
+    report(run, start, sum)?
+}
