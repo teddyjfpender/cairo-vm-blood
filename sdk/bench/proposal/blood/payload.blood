@@ -46,10 +46,10 @@ priv fn produce(run: Run, mode: str, txs: [proposal.Transaction]) needs { std.sy
     let start = std.perf.now_ns()
     for _ in 0u64..run.loops {
         let input = txs[..txs.len().black_box()]
-        if mode == "size" {
+        if mode == "size" || mode == "shape" {
             let bytes: Vec<u8> = []
             for tx in input {
-                let size = proposal.entry_len(tx, LIMITS)?
+                let size = if mode == "shape" { proposal.entry_size(tx, LIMITS)? } else { proposal.entry_len(tx, LIMITS)? }
                 sum += size
                 if run.verify { bytes.push_u32_be(size.to_u32()) }
             }

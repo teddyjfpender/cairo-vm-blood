@@ -1,0 +1,39 @@
+namespace proposalbench
+
+priv fn read_frame() -> Vec<proposal.Transaction> needs { std.sys.Stdio }
+    fails { proposal.Error, std.sys.IoError } {
+    let frame = std.sys.Stdio.read_all_bytes(LIMITS.max_payload_bytes + 1)?
+    proposal.decode(frame, LIMITS)?
+}
+
+priv fn prepare_ids(txs: [proposal.Transaction]) -> Vec<starknet.Felt>
+    fails { BenchError, starknet.AccountError } {
+    let ids = Vec.with_capacity<starknet.Felt>(txs.len())
+    let seen = Map.with_capacity<starknet.Felt, bool>(txs.len())
+    for tx in txs {
+        match tx {
+            .Invoke(t) => { if t.proof_facts.is_some() { fail BenchError.Arguments } }
+            .DeployAccount(_) => {}
+            _ => { fail BenchError.Arguments }
+        }
+        let id = tx.hash(starknet.MAINNET)?
+        if seen.contains(id) { fail BenchError.Arguments }
+        seen.insert(id, true)
+        ids.push(id)
+    }
+    move ids
+}
+
+priv fn replay(run: Run, write_ids: bool) needs { std.sys.Stdio }
+    fails { BenchError, starknet.AccountError, block_builder.Error, proposal.Error,
+            proposal_stream.StreamError, std.sys.IoError } {
+    let txs = read_frame()?
+    let hashes = prepare_ids(txs)?
+    if write_ids {
+        let out = Vec.with_capacity_u8(hashes.len() * 32)
+        for h in hashes { out.push_bytes(starknet.felt_bytes(h)) }
+        std.sys.Stdio.write_out(out)?
+        return
+    }
+    ordered(run, txs, hashes, LIMITS, false, true)?
+}

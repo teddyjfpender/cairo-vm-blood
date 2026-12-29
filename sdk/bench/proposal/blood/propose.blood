@@ -42,6 +42,11 @@ priv fn candidate(mut pool: starknet.AdmissionPool, rows: [starknet.StoredTransa
     }
     let _ = builder.seal()?
     if builder.count().to_u64() != count { fail BenchError.Mismatch }
+    package_frame(builder, verify)?
+}
+
+priv fn package_frame(builder: block_builder.Builder, verify: bool) -> u64 needs { std.sys.Stdio }
+    fails { block_builder.Error, proposal.Error, proposal_stream.StreamError, std.sys.IoError } {
     let bytes = builder.bytes()?
     let id = proposal.payload_id_of(bytes, LIMITS)?
     let split = builder.split()?

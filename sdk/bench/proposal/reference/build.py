@@ -80,6 +80,8 @@ def prepare_fill(ref, src):
     # Preserve complete method bodies. Omit BuildJob and fill_block, whose
     # service and scheduling dependencies the ready-offer path does not use.
     build = (production / "build.rs").read_text()
+    compile_source = (production / "compile.rs").read_text()
+    write(src / "provable.rs", extract(compile_source, "fn provable("))
     facts = (production / "proof_facts.rs").read_text()
     write(src / "proof_facts.rs", extract(facts, "pub(super) fn carries("))
     errors = (production / "error.rs").read_text()

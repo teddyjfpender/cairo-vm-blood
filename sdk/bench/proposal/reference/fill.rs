@@ -12,6 +12,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[path = "replay.rs"]
+pub(super) mod replay;
+
 #[allow(dead_code, unexpected_cfgs)]
 mod executable {
     use blockifier::{
@@ -184,11 +187,28 @@ pub fn run(
         .enumerate()
         .map(|(i, tx)| prepare(validated(i, tx)?))
         .collect::<crate::Result<Vec<_>>>()?;
+    ordered(run, &profile, &offered, &prepared, Ordered::Fill { mixed })
+}
+
+enum Ordered {
+    Fill { mixed: bool },
+    Replay,
+}
+
+fn ordered(
+    run: Run,
+    profile: &LocalProfile,
+    offered: &[cv::Transaction],
+    prepared: &[Prepared],
+    mode: Ordered,
+) -> crate::Result<()> {
+    let count = offered.len();
+    let mixed = matches!(mode, Ordered::Fill { mixed: true });
     let deadline = Instant::now() + Duration::from_secs(3600);
 
     run.measure(|out| {
         let mut fill = Fill::new(
-            &profile,
+            profile,
             cv::CandidatePayload::default(),
             cv::PAYLOAD_HEADER_BYTES,
         );
@@ -198,9 +218,9 @@ pub fn run(
             mixed,
         };
         let mut prefix_open = true;
-        for (index, (tx, item)) in black_box(&offered)
+        for (index, (tx, item)) in black_box(offered)
             .iter()
-            .zip(black_box(&prepared))
+            .zip(black_box(prepared))
             .enumerate()
         {
             executor.index = index;
@@ -221,15 +241,14 @@ pub fn run(
                 Some(_) => return Err("unexpected early close".into()),
             }
         }
-        let frame = fill.payload.encode(&profile.codec)?;
         black_box(&fill);
-        if let Some(writer) = out {
+        if out.is_some() {
             if fill.included.len() != fill.payload.transactions.len() {
                 return Err("mismatched included count".into());
             }
             // Every included executable must correspond to the next accepted
             // input, in the same order as its encoded transaction.
-            let mut inputs = offered.iter().zip(&prepared);
+            let mut inputs = offered.iter().zip(prepared);
             for (tx, executable) in fill.payload.transactions.iter().zip(&fill.included) {
                 let (_, item) = inputs
                     .find(|(candidate, _)| *candidate == tx)
@@ -241,6 +260,15 @@ pub fn run(
                     return Err("wrong included executable".into());
                 }
             }
+        }
+        if matches!(mode, Ordered::Replay) {
+            if fill.included.len() != count {
+                return Err("archive transaction skipped".into());
+            }
+            return payload::package(&fill.payload, true, out);
+        }
+        let frame = fill.payload.encode(&profile.codec)?;
+        if let Some(writer) = out {
             writer.write_all(&frame)?;
         }
         Ok(black_box(&frame).len() as u64)
@@ -253,8 +281,8 @@ pub fn propose(run: Run, count: usize, words: usize) -> crate::Result<()> {
     let profile = LocalProfile {
         codec: payload::LIMITS,
     };
-    let mut prepared = Vec::with_capacity(count.min(payload::LIMITS.max_transactions() as usize));
     let offered = payload::fixture(count, words, false)?.transactions;
+    let mut prepared = Vec::with_capacity(offered.len());
     let pool = reserve::prefill(
         count.min(1024),
         offered.into_iter().enumerate().map(|(i, tx)| {

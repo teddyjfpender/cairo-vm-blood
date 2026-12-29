@@ -189,14 +189,7 @@ fn assemble_wire(mut reader: &[u8]) -> Result<Vec<u8>> {
     Ok(frame)
 }
 
-/// Untimed stdin protocol for comparing independently generated payloads.
-pub fn wire(direction: &str) -> Result<()> {
-    let extra = if direction == "assemble" {
-        8 + 4 * v2::MAX_BATCHES
-    } else {
-        0
-    };
-    let cap = LIMITS.max_payload_bytes() + extra;
+pub(super) fn read_input(cap: usize) -> Result<Vec<u8>> {
     let mut input = Vec::new();
     io::stdin()
         .lock()
@@ -205,6 +198,18 @@ pub fn wire(direction: &str) -> Result<()> {
     if input.len() > cap {
         return Err("oversize input".into());
     }
+    Ok(input)
+}
+
+/// Untimed stdin protocol for comparing independently generated payloads.
+pub fn wire(direction: &str) -> Result<()> {
+    let extra = if direction == "assemble" {
+        8 + 4 * v2::MAX_BATCHES
+    } else {
+        0
+    };
+    let cap = LIMITS.max_payload_bytes() + extra;
+    let input = read_input(cap)?;
     let mut out = io::BufWriter::new(io::stdout().lock());
     match direction {
         "decode" => out.write_all(&CandidatePayload::decode(&input, &LIMITS)?.encode(&LIMITS)?)?,

@@ -26,7 +26,8 @@ const USAGE: &str = "usage:
   proposal-reference [verify] MODE [LOOPS] COUNT WORDS
   proposal-reference [verify] fill|fill-mixed [LOOPS] COUNT WORDS [CAP]
   proposal-reference [verify] reserve|reserve-copy [LOOPS] ACCOUNTS DEPTH [BUDGET]
-  proposal-reference wire decode|id|split|assemble < data.bin
+  proposal-reference [verify] replay [LOOPS] < payload.bin
+  proposal-reference wire decode|id|split|assemble|replay-ids < data.bin
 MODE is size, encode, decode, id, split, assemble, build, bind or propose. Omit LOOPS when verifying.";
 
 fn main() -> Result<()> {
@@ -34,9 +35,12 @@ fn main() -> Result<()> {
     if let [wire, direction] = &args[..]
         && wire == "wire"
     {
+        if direction == "replay-ids" {
+            return fill::replay::ids();
+        }
         return payload::wire(direction);
     }
-    let [first, second, a, b, extra @ ..] = &args[..] else {
+    let [first, second, params @ ..] = &args[..] else {
         return Err(USAGE.into());
     };
     let verify = first == "verify";
@@ -49,6 +53,12 @@ fn main() -> Result<()> {
         return Err(USAGE.into());
     }
     let run = Run { verify, loops };
+    if mode == "replay" && params.is_empty() {
+        return fill::replay::measure(run);
+    }
+    let [a, b, extra @ ..] = params else {
+        return Err(USAGE.into());
+    };
     let (a, b) = (a.parse::<usize>()?, b.parse::<usize>()?);
     match mode {
         "propose" if extra.is_empty() => fill::propose(run, a, b),

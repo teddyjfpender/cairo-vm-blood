@@ -88,6 +88,30 @@ The output format and timed counter are those of `bind`. The reservation order c
 
 The verifier checks fourteen workloads from zero entries to a near-limit payload, including tied account scores, partial final rounds, and a single transaction spanning multiple parts. Use `--skip-propose` when testing the previous peer. `--skip-fill` also skips this combined path.
 
+### Ordered replay from SN_MAIN
+
+Use the pinned capture at `cairo-vm-lean/tools/oracle/fixtures/windows/20061000-20061999.json.gz`. Its compressed SHA-256 is `8666383d4e7c04946d1100e4f91c218b0112c47b597c6756ec0769871d6434a7`. [replay.py](../replay.py) accepts the archive path or the directory `cairo-vm-lean/tools/oracle`. It checks the archive hash, block numbers, version, transaction counts and receipt ID lists before constructing the canonical payloads.
+
+```sh
+archive="$PWD/../cairo-vm-lean/tools/oracle"
+python3 sdk/bench/proposal/replay.py "$archive" "$peer" build/proposalbench
+python3 sdk/bench/proposal/replay.py "$archive" --emit 20061430 > build/replay.bin
+"$peer" wire replay-ids < build/replay.bin > build/replay-ids.bin
+"$peer" verify replay < build/replay.bin > build/replay-output.bin
+"$peer" replay 10 < build/replay.bin
+```
+
+| Label | Selection | Transactions | Frame bytes |
+| --- | --- | ---: | ---: |
+| `20061001` | First single-transaction block | 1 | 412 |
+| `20061430` | Median nonempty transaction count, first such block with a DeployAccount | 2 | 768 |
+| `20061595` | Largest transaction count | 72 | 78,267 |
+| `aggregate` | All 1,000 blocks in height order, combined into one synthetic payload | 3,161 | 2,555,370 |
+
+The archive contains 3,159 Invoke V3 and two DeployAccount V3 transactions. `wire replay-ids` emits their actual transaction IDs as consecutive 32-byte big-endian values. [The Rust adapter](replay.rs) decodes the v1 payload, checks the supported transaction fields, uses `convert::to_node` and [mp-transactions][hash] to calculate SN_MAIN 0.14.4 transaction hashes, rejects duplicates and prepares the executable forms. These steps precede the timer. The checker compares the IDs with the receipts and independently checks the complete payload identity, batch bytes and accumulated counter.
+
+`replay LOOPS` takes that prepared list through `Fill::step` in the supplied order. All offers are marked included, including transactions with a reverted receipt. Encoding, `payload_id_of` and v2 packing complete each cycle. `verify replay` and the counter use the `bind` format. The benchmark preserves capture order without mempool selection. It measures proposal assembly with a scripted executor and excludes block execution, signature checks and state or receipt reproduction.
+
 ## Independent byte inputs
 
 `wire decode` reads a frame and re-encodes its decoded content. `wire id` returns the raw validated payload identifier. `wire split` returns the length-prefixed batches. `wire assemble` expects a big-endian u32 payload length, a big-endian u32 entry count and those batches. It returns the reconstructed frame. Each command reads stdin to EOF, bounds its input and exits nonzero on an error. Compare the shared v1 payload subset when the SDK excludes dev storage transactions.
@@ -110,3 +134,4 @@ The verifier checks fourteen workloads from zero entries to a near-limit payload
 [refusal]: https://github.com/starknet-innovation/perseverance/blob/baafacf8c9a62832d825d9c4b7d08b05399e36e4/domains/block-production/mc-block-production/src/candidate/refused.rs#L51-L84
 [rows]: https://github.com/starknet-innovation/perseverance/blob/baafacf8c9a62832d825d9c4b7d08b05399e36e4/protocol/types/mp-transactions/src/lib.rs#L30-L31
 [offer]: https://github.com/starknet-innovation/perseverance/blob/baafacf8c9a62832d825d9c4b7d08b05399e36e4/domains/block-production/mc-block-production/src/candidate/build.rs#L105-L113
+[hash]: https://github.com/starknet-innovation/perseverance/blob/baafacf8c9a62832d825d9c4b7d08b05399e36e4/protocol/types/mp-transactions/src/compute_hash.rs

@@ -11,11 +11,17 @@ priv fn outcome(i: u64, n: u64, mixed: bool) -> block_builder.Outcome {
 }
 
 priv fn fill(run: Run, txs: [proposal.Transaction], cap: u64, mixed: bool) needs { std.sys.Stdio }
-    fails { BenchError, proposal.Error, block_builder.Error, std.sys.IoError } {
+    fails { BenchError, proposal.Error, block_builder.Error, proposal_stream.StreamError, std.sys.IoError } {
     let limits = LIMITS
     limits.max_payload_bytes = cap
     let prepared = Vec.with_capacity<starknet.Felt>(txs.len())
     for i in 0u64..txs.len() { prepared.push(starknet.felt(i + 1)) }
+    ordered(run, txs, prepared, limits, mixed, false)?
+}
+
+priv fn ordered(run: Run, txs: [proposal.Transaction], prepared: [starknet.Felt],
+                limits: proposal.Limits, mixed: bool, package: bool) needs { std.sys.Stdio }
+    fails { BenchError, proposal.Error, block_builder.Error, proposal_stream.StreamError, std.sys.IoError } {
     let deadline = std.perf.now_ns() + 3600000000000
     let work = 0u64
     let start = std.perf.now_ns()
@@ -36,6 +42,11 @@ priv fn fill(run: Run, txs: [proposal.Transaction], cap: u64, mixed: bool) needs
             }
         }
         let _ = b.seal()?
+        if package {
+            if b.count().to_u64() != n { fail BenchError.Mismatch }
+            work += package_frame(b, run.verify)?
+            continue
+        }
         let bytes = b.bytes()?
         work += bytes.len().black_box()
         if run.verify {

@@ -26,7 +26,14 @@ priv fn number(s: str) -> u64 fails { BenchError } {
 }
 
 priv fn dispatch(args: [str]) needs { std.sys.Stdio }
-    fails { BenchError, block_builder.Error, proposal.Error, proposal_stream.StreamError, starknet.AdmissionError, std.sys.IoError } {
+    fails { BenchError, starknet.AccountError, block_builder.Error, proposal.Error, proposal_stream.StreamError, starknet.AdmissionError, std.sys.IoError } {
+    if args.len() == 2 && (args[0] == "replay" || (args[0] == "verify" && args[1] == "replay") ||
+                            (args[0] == "wire" && args[1] == "replay-ids")) {
+        let loops = if args[0] == "replay" { number(args[1])? } else { 1u64 }
+        if loops == 0 { fail BenchError.Arguments }
+        replay(Run { verify: args[0] == "verify", loops }, args[0] == "wire")?
+        return
+    }
     if args.len() == 2 && args[0] == "wire" { wire(args[1])?; return }
     if args.len() < 4 || args.len() > 5 { fail BenchError.Arguments }
     let verify = args[0] == "verify"
@@ -53,7 +60,7 @@ priv fn dispatch(args: [str]) needs { std.sys.Stdio }
     if mode == "propose" { propose(run, a, b)?; return }
     let input = fixture(a, b, false)?
     match mode {
-        "encode" | "size" | "build" | "bind" => produce(run, mode, input)?
+        "encode" | "size" | "shape" | "build" | "bind" => produce(run, mode, input)?
         "decode" | "id" | "split" | "assemble" => {
             let frame = make_frame(move input)?
             consume(run, mode, frame)?
