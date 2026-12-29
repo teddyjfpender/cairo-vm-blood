@@ -2,6 +2,8 @@
 
 This directory compares [Blood's builder](../../consensus/builder) with [Perseverance at baafacf8](https://github.com/starknet-innovation/perseverance/tree/baafacf8c9a62832d825d9c4b7d08b05399e36e4). The two executables run separately. The [Rust adapter](reference) builds the actual mempool, candidate selection, serialization, identity and packing code. The [Blood client](blood) uses the public SDK. Both run on prevalidated offers with **scripted execution outcomes**.
 
+The [continuous execution check](EXECUTION.md) separately compares both peers with the native Blood VM on 100 consecutive mainnet heights. It covers 374 transactions, including 95 reverts.
+
 ## What one operation does
 
 | Mode | Inside the timed interval |
