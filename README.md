@@ -6,6 +6,11 @@ link the static library from C, or call it in-process through the
 [Rust SDK](blood/rust/README.md). Execution, validation, fee transfer,
 ordered state changes and rollback run in Blood.
 
+For Starknet applications, [starknet.blood](sdk/README.md) is a separate
+pure-Blood SDK. It includes typed contract bindings, account and RPC APIs,
+a persistent admission queue and transaction relay tools. Run
+`make -C sdk demo` to try it locally without a node.
+
 **0.2.0-alpha.3 is experimental.** The CPU implements the strict v4 base
 instruction set. The continuous block driver accepts a bounded SN_MAIN
 0.14.4 Invoke V3 profile. General mainnet execution remains incomplete.
