@@ -2,6 +2,7 @@ namespace starknet
 
 // Fixed point in thousandths of a token. Time spent waiting for another
 // bucket accumulates credit up to the configured burst.
+@derive(Copy)
 priv struct LinkPacer {
     rate: u64
     burst: u64

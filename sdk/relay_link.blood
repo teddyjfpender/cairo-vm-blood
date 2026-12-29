@@ -2,7 +2,6 @@
 // Both waiting and outstanding items count against the queue limits.
 namespace starknet
 
-@derive(Copy)
 pub struct LinkLimits {
     pub max_items: u64 = 8192
     pub max_bytes: u64 = 33554432
@@ -84,7 +83,7 @@ pub fn RelayLink.new(network: RelayNetwork, limits: LinkLimits) -> RelayLink fai
         fail .Count
     }
     RelayLink {
-        network: network.clone(), limits, live: Recent<bool> { limit: limits.max_items },
+        network: network.clone(), limits: limits.clone(), live: Recent<bool> { limit: limits.max_items },
         known: Recent<bool> { limit: limits.known_entries },
         items: link_pacer(limits.items_per_second, limits.item_burst)?,
         traffic: link_pacer(limits.bytes_per_second, limits.byte_burst)?,

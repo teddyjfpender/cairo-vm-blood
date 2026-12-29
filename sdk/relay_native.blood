@@ -5,6 +5,7 @@ namespace starknet
 priv const NATIVE_PUSH: str = "PVTG/PUSH\0\x01"
 priv const NATIVE_ACK: str = "PVTG/ACK\0\x01"
 
+@derive(Copy)
 pub struct NativeNetwork {
     pub genesis: [u8; 48]
     pub record_bytes: u64
