@@ -1,6 +1,6 @@
 # starknet.blood
 
-A Starknet SDK written in Blood. Build transactions, read contracts, sign typed data, generate contract bindings and run a bounded admission queue. The `starknet` [package](package.blood) uses the Blood standard library and has no external dependencies, native bindings or background services.
+A Starknet SDK written in Blood. Read contracts, sign transactions and typed data, generate bindings, follow event streams and run a bounded admission queue. The `starknet` [package](package.blood) uses the Blood standard library and has no external dependencies, native bindings or background services.
 
 **0.1.0 · preview · Blood 0.0.25**
 
@@ -88,9 +88,9 @@ The compatibility reference is [starknet-rust at 941f286b](https://github.com/so
 | Hashing | `selector`, `storage_address`, `contract_address`, `PedersenTable`, `poseidon_hash_many`, `MsgFromL1.hash`, `MsgToL1.hash` | Message hashes retain all 256 bits |
 | Typed messages | `typed_data_hash`, `TypedSchema`, `MerkleTree`, `verify_proof` | SNIP-12 revisions 0 and 1, bounded nesting |
 | Accounts | `Account`, `InvokeV3`, `DeclareV3`, `DeployAccountV3`, `UdcDeployment` | Current V3 writes, legacy and current multicalls, historical ID helpers |
-| Classes | `FlattenedSierraClass`, `CompiledClass`, `bindgen` | Sierra and segmented CASM hashes. No compiler or Cairo 0 declaration builder |
+| Classes | `FlattenedSierraClass`, `CompiledClass`, `bindgen` | Sierra and segmented CASM hashes, generated calls and event decoders. No compiler or Cairo 0 declaration builder |
 | RPC | `Starknet`, `Rpc`, `RpcBatch`, `EventPager`, `HttpProvider`, `HttpConnection` | Typed projections, raw result access and Patricia proof checks using a trusted V0 state commitment |
-| Transport | HTTP/1.1, WebSocket upgrade and frames, subscriptions | Numeric-address cleartext HTTP. Applications supply TLS, DNS, credentials and WebSocket transport |
+| Transport | HTTP/1.1, `WebSocketSession`, subscriptions | Numeric-address cleartext HTTP. Applications supply TLS, DNS, credentials, WebSocket transport and reconnect policy |
 | Node integration | `AdmissionPool`, `DurablePool`, `Journal`, `RelayNetwork`, `RelayLink`, `ValidationQueue` | Validated transactions, single-writer state, bounded codecs and scheduling. The host owns consensus, execution, networking and reorg policy |
 
 This preview does not cover every Rust API. In particular it omits the legacy sequencer gateway, encrypted keystores, hardware wallet drivers and a managed async subscription runtime.
