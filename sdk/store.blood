@@ -135,6 +135,15 @@ priv fn StoredTransaction.write(row: StoredTransaction, mut value: Vec<u8>) fail
     value.push_byte(if row.charge_fee { 1 } else { 0 })
 }
 
+// Serialize into the frame itself. Bytes and Vec share the same storage
+// on ownership transfer. The caller restores the original length on error.
+priv fn append_row(mut data: Vec<u8>, row: StoredTransaction) -> u64 fails { StoreError } {
+    row_word(mut data, row.hash)?
+    let start = data.len()
+    row.write(mut data)?
+    data.len() - start
+}
+
 /// Reuse key/value storage across transactions. Errors clear both buffers.
 pub fn StoredTransaction.encode_into(row: StoredTransaction, mut out: StoreRow) fails { StoreError } {
     out.key.clear()

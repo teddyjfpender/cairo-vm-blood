@@ -17,17 +17,16 @@ pub enum JournalChange {
     Put(Felt, StoredTransaction), Remove(Felt), Advance(Felt, Felt)
 }
 
-/// Reset after append to reuse both the frame allocation and codec scratch.
+/// Reset after append to reuse the frame allocation.
 pub struct JournalBatch {
     priv data: std.bytes.Bytes
-    priv scratch: StoreRow
     priv count: u64 = 0
 }
 
 pub fn JournalBatch.new() -> JournalBatch {
     let data = std.bytes.Bytes.with_capacity(1024)
     data.resize(FRAME_HEADER, 0)
-    JournalBatch { data: move data, scratch: StoreRow.new() }
+    JournalBatch { data: move data }
 }
 
 pub fn JournalBatch.clear(mut batch: JournalBatch) {
@@ -54,16 +53,42 @@ priv fn journal_felt(mut data: std.bytes.Bytes, word: Felt) {
 /// the sender first entered the pool. No state changes on encoding failure.
 pub fn JournalBatch.put(mut batch: JournalBatch, row: StoredTransaction, nonce: Felt)
     fails { JournalError } {
+    put_with_limit(mut batch, row, nonce, JOURNAL_MAX_FRAME)?
+}
+
+priv fn put_with_limit(mut batch: JournalBatch, row: StoredTransaction, nonce: Felt, limit: u64)
+    fails { JournalError } requires limit <= JOURNAL_MAX_FRAME {
     if !canonical(nonce) { fail .InvalidFelt }
-    if (try row.encode_into(mut batch.scratch)).is_err() { fail .InvalidRow }
-    let n = 37 + batch.scratch.key.len() + batch.scratch.value.len()
-    room(batch, n)?
-    batch.data.reserve(n)
-    batch.data.push_byte(1)
-    journal_felt(mut batch.data, nonce)
-    batch.data.push_u32_le(batch.scratch.value.len().to_u32())
-    batch.data.push_bytes(batch.scratch.key)
-    batch.data.push_bytes(batch.scratch.value)
+    let .Ok(words) = try stored_word_count(row) else { fail .InvalidRow }
+    let start = batch.data.len()
+    if batch.count >= JOURNAL_MAX_CHANGES || start + 37 > limit { fail .Limit }
+    let extra = if row.payload is .Declare(d) { d.converted_class.len() } else { 0u64 }
+    // Near the frame limit, encode separately so an oversized append
+    // cannot grow the backing allocation of a nearly full batch.
+    if 1024 + 33 * words + extra > limit - start {
+        let .Ok(encoded) = try row.encode() else { fail .InvalidRow }
+        let n = 37 + encoded.key.len() + encoded.value.len()
+        if n > limit - start { fail .Limit }
+        batch.data.reserve(n)
+        batch.data.push_byte(1)
+        journal_felt(mut batch.data, nonce)
+        batch.data.push_u32_le(encoded.value.len().to_u32())
+        batch.data.push_bytes(encoded.key)
+        batch.data.push_bytes(encoded.value)
+    } else {
+        batch.data.reserve(256 + 20 * words + extra)
+        batch.data.push_byte(1)
+        journal_felt(mut batch.data, nonce)
+        batch.data.push_u32_le(0)
+        let owned = std.mem.replace(mut batch.data, std.bytes.Bytes.new())
+        let data = std.bytes.Bytes.into_vec(move owned)
+        let encoded = try append_row(mut data, row)
+        batch.data = std.bytes.Bytes.from_vec(move data)
+        errdefer batch.data.resize(start, 0)
+        let .Ok(n) = encoded else { fail .InvalidRow }
+        if batch.data.len() > limit { fail .Limit }
+        batch.data.put_u32_le(start + 33, n.to_u32())
+    }
     batch.count += 1
 }
 

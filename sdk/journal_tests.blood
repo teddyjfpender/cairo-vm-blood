@@ -125,3 +125,28 @@ test "journal full disk poisons the handle and stable frames survive simulated c
         }
     }
 }
+
+test "direct journal writes roll back an invalid payload and match the exact-fit encoder" {
+    let groups = JournalBatch.new()
+    let second = JournalBatch.new()
+    let row = example_row(11)
+    groups.remove(felt(42))?
+    second.remove(felt(42))?
+    let invalid = example_row(12)
+    let word = felt(9)
+    word.d = std.u64.MAX
+    invalid.signature.push(word)
+    assert (try groups.put(invalid, felt(0))) is .Err(.InvalidRow)
+    assert groups.len() == 1 && groups.bytes() == second.bytes()
+    assert std.bytes.eq(groups.data.view_of(), second.data.view_of())
+    groups.put(row, felt(0))?
+    let limit = groups.bytes()
+    assert (try put_with_limit(mut second, row, felt(0), limit - 1)) is .Err(.Limit)
+    assert second.len() == 1 && second.bytes() == FRAME_HEADER + 33
+    put_with_limit(mut second, row, felt(0), limit)?
+    assert std.bytes.eq(groups.data.view_of(), second.data.view_of())
+    let r = groups.reader()
+    assert r.next()? is .Some(.Remove(hash)) && hash == felt(42)
+    assert r.next()? is .Some(.Put(_, restored)) && restored.hash == row.hash
+    assert r.next()? is .None
+}
