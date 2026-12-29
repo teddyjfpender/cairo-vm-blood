@@ -1,0 +1,198 @@
+// A single writer owns both the pool and the log. Changes in an uncommitted
+// group are private. A commit error makes the handle unusable until reopened.
+namespace starknet
+
+priv struct PoolRows {
+    pool: AdmissionPool
+    rows: Vec<Option<StoredTransaction>> = []
+    free: Vec<u64> = []
+    stale: Vec<Admission> = []
+}
+
+pub linear struct DurablePool {
+    priv log: Journal
+    priv state: PoolRows
+    priv pending: JournalBatch
+    priv failed: bool = false
+}
+
+priv fn PoolRows.put(mut state: PoolRows, plan: AdmissionPlan, move tx: Admission,
+    move row: StoredTransaction, nonce: Felt) -> Option<Felt> {
+    let id = state.rows.len()
+    if plan.replace != NO_SLOT {
+        id = state.pool.slots[plan.replace].tx.payload_id
+    } else if !state.free.is_empty() {
+        let last = state.free.len() - 1
+        id = state.free[last]
+        state.free.truncate(last)
+    }
+    let ticket = move tx
+    ticket.payload_id = id
+    if id == state.rows.len() { state.rows.push(.Some(move row)) }
+    else { state.rows[id] = .Some(move row) }
+    let replaced = apply_admission(mut state.pool, plan, move ticket, nonce)
+    if replaced is .Some(old) { return .Some(old.hash) }
+    .None
+}
+
+priv fn PoolRows.release(mut state: PoolRows, tx: Admission) {
+    state.rows[tx.payload_id] = .None
+    state.free.push(tx.payload_id)
+}
+
+priv fn PoolRows.remove(mut state: PoolRows, hash: Felt) -> bool {
+    let .Some(id) = state.pool.by_hash.get_cloned(hash) else { return false }
+    let tx = unlink_slot(mut state.pool, id)
+    state.release(tx)
+    true
+}
+
+priv fn PoolRows.advance(mut state: PoolRows, sender: Felt, nonce: Felt) -> u64 fails { AdmissionError } {
+    state.pool.advance(sender, nonce, mut state.stale)?
+    let n = state.stale.len()
+    for tx in state.stale {
+        state.rows[tx.payload_id] = .None
+        state.free.push(tx.payload_id)
+    }
+    state.stale.clear()
+    n
+}
+
+priv fn PoolRows.restore(mut state: PoolRows, move change: JournalChange) fails { AdmissionError } {
+    match move change {
+        .Put(nonce, row) => {
+            let tx = row.admission(0)
+            // Historical insertions use their recorded order. Expiration is
+            // itself journalled and must not depend on restart wall time.
+            let plan = plan_admission(state.pool, tx, nonce, 0)?
+            let _ = state.put(plan, move tx, move row, nonce)
+        }
+        .Remove(hash) => {
+            if !state.remove(hash) { fail .Missing }
+        }
+        .Advance(sender, nonce) => {
+            let _ = state.advance(sender, nonce)?
+        }
+    }
+}
+
+pub fn DurablePool.open(path: str, net: RelayNetwork, limits: PoolLimits, tail: TailPolicy) -> DurablePool
+    needs { std.sys.Fs } fails { AdmissionError, JournalError, std.sys.IoError } {
+    let state = PoolRows { pool: AdmissionPool.new(limits)? }
+    let log = Journal.open(path, net)?
+    errdefer log.close_quiet()
+    let pending = JournalBatch.new()
+    while log.replay(mut pending, tail)? {
+        let reader = pending.reader()
+        while reader.next()? is .Some(change) { state.restore(move change)? }
+    }
+    DurablePool { log: move log, state: move state, pending: move pending }
+}
+
+pub fn DurablePool.pending(q: DurablePool) -> u64 { q.pending.len() }
+
+pub fn DurablePool.repaired_bytes(q: DurablePool) -> u64 { q.log.repaired_bytes() }
+
+pub fn DurablePool.sequence(q: DurablePool) -> u64 { q.log.sequence() }
+
+priv fn visible(q: DurablePool) fails { JournalError } {
+    if q.failed { fail .WriteFailed }
+    if q.pending.len() != 0 { fail .Uncommitted }
+}
+
+pub fn DurablePool.len(q: DurablePool) -> u64 fails { JournalError } {
+    visible(q)?
+    q.state.pool.len()
+}
+
+pub fn DurablePool.charged_bytes(q: DurablePool) -> u64 fails { JournalError } {
+    visible(q)?
+    q.state.pool.charged_bytes()
+}
+
+pub fn DurablePool.ready_accounts(q: DurablePool) -> u64 fails { JournalError } {
+    visible(q)?
+    q.state.pool.ready_accounts()
+}
+
+pub fn DurablePool.find(q: DurablePool, hash: Felt) -> Option<view StoredTransaction> fails { JournalError } {
+    visible(q)?
+    let .Some(tx) = q.state.pool.find(hash) else { return .None }
+    let .Some(row) = q.state.rows[tx.payload_id] else { fail .InvalidRow }
+    .Some(row)
+}
+
+pub fn DurablePool.peek(q: DurablePool) -> Option<view StoredTransaction> fails { JournalError } {
+    visible(q)?
+    let .Some(tx) = q.state.pool.peek() else { return .None }
+    let .Some(row) = q.state.rows[tx.payload_id] else { fail .InvalidRow }
+    .Some(row)
+}
+
+/// Stage one already validated transaction. The returned hash identifies
+/// any displaced transaction. Only commit() acknowledges the whole group.
+pub fn DurablePool.stage(mut q: DurablePool, move row: StoredTransaction, account_nonce: Felt, now: u64)
+    -> Option<Felt> fails { AdmissionError, JournalError } {
+    if q.failed { fail JournalError.WriteFailed }
+    let tx = row.admission(0)
+    let plan = plan_admission(q.state.pool, tx, account_nonce, now)?
+    q.pending.put(row, account_nonce)?
+    q.state.put(plan, move tx, move row, account_nonce)
+}
+
+pub fn DurablePool.stage_remove(mut q: DurablePool, hash: Felt) -> bool fails { JournalError } {
+    if q.failed { fail .WriteFailed }
+    if !q.state.pool.contains(hash) { return false }
+    q.pending.remove(hash)?
+    q.state.remove(hash)
+}
+
+pub fn DurablePool.stage_advance(mut q: DurablePool, sender: Felt, nonce: Felt) -> u64
+    fails { AdmissionError, JournalError } {
+    if q.failed { fail JournalError.WriteFailed }
+    q.pending.advance(sender, nonce)?
+    q.state.advance(sender, nonce)?
+}
+
+pub fn DurablePool.stage_expired(mut q: DurablePool, now: u64, budget: u64) -> u64 fails { JournalError } {
+    if q.failed { fail .WriteFailed }
+    let count = 0u64
+    while count < budget && !q.state.pool.expiry.entries.is_empty() {
+        let id = q.state.pool.expiry.entries[0].id
+        let when = q.state.pool.slots[id].tx.arrived_at
+        if !too_old(q.state.pool.limits.ttl_ms, when, now) { break }
+        if q.pending.len() == JOURNAL_MAX_CHANGES || q.pending.bytes() > JOURNAL_MAX_FRAME - 33 { break }
+        let hash = q.state.pool.slots[id].tx.hash
+        let _ = q.stage_remove(hash)?
+        count += 1
+    }
+    count
+}
+
+/// A successful commit is a stable-storage barrier. Use Journal directly
+/// if the application has a different durability policy.
+pub fn DurablePool.commit(mut q: DurablePool) -> u64 needs { std.sys.Fs }
+    fails { JournalError, std.sys.IoError } {
+    if q.failed { fail JournalError.WriteFailed }
+    if q.pending.len() == 0 { fail JournalError.Empty }
+    q.failed = true
+    let seq = q.log.append(mut q.pending, .Stable)?
+    q.pending.clear()
+    q.failed = false
+    seq
+}
+
+/// Explicitly discard staged changes. Already committed frames stay on disk.
+/// A write error requires fresh replay to resolve the last frame's status.
+pub fn DurablePool.discard(move q: DurablePool) needs { std.sys.Fs } {
+    let DurablePool { log, .. } = q
+    log.close_quiet()
+}
+
+pub fn DurablePool.close(move q: DurablePool) needs { std.sys.Fs }
+    fails { JournalError, std.sys.IoError } {
+    let DurablePool { log, pending, failed, .. } = q
+    log.close()?
+    if failed { fail JournalError.WriteFailed }
+    if pending.len() != 0 { fail JournalError.Uncommitted }
+}

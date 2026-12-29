@@ -10,7 +10,7 @@ priv const FRAME_MAGIC: u32 = 0x314b4c42
 @derive(Copy, Eq, Show)
 pub enum JournalError {
     WrongNetwork, Format, Checksum, Sequence, IncompleteTail, Limit, Empty,
-    ReplayRequired, WriteFailed, InvalidRow, InvalidFelt, InvalidPath
+    ReplayRequired, WriteFailed, Uncommitted, InvalidRow, InvalidFelt, InvalidPath
 }
 
 pub enum JournalChange {
