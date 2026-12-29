@@ -1,0 +1,62 @@
+namespace sdkbench
+
+priv fn fixture(i: u64, accounts: u64) -> starknet.StoredTransaction {
+    let sender = starknet.felt(i % accounts + 1)
+    let bound = starknet.ResourceBounds.new(0, 0)
+    let tx = starknet.TxV3 {
+        nonce: starknet.felt(i / accounts), tip: (i * 73 + 19) % 251,
+        resource_bounds: starknet.ResourceBoundsMapping { l1_gas: bound, l2_gas: bound, l1_data_gas: bound }
+    }
+    let invoke = starknet.InvokeV3 { sender_address: sender, tx: move tx, calldata: [] }
+    starknet.StoredTransaction {
+        hash: starknet.felt(i + 1), contract_address: sender, arrived_at: i + 1,
+        payload: .Invoke(move invoke)
+    }
+}
+
+priv fn cycle(input: [starknet.StoredTransaction], accounts: u64, gaps: bool, verify: bool) -> u64
+    needs { std.sys.Stdio } fails { BenchError, starknet.AdmissionError, std.sys.IoError } {
+    let pool = starknet.AdmissionPool.new(starknet.PoolLimits {
+        max_transactions: input.len(), max_bytes: std.u64.MAX
+    })?
+    let zero = starknet.felt(0)
+    let removed: Vec<starknet.Admission> = []
+    let n = input.len().black_box()
+    for i in 0u64..n {
+        let tx = input[i].admission(i)
+        let _ = pool.insert(move tx, zero, n)?
+        if gaps {
+            let duplicate = input[i].admission(i)
+            let again = try pool.insert(move duplicate, zero, n)
+            if !(again is .Err(.Duplicate)) { fail BenchError.Mismatch }
+        }
+    }
+    if pool.len() != n || pool.ready_accounts() != accounts { fail BenchError.Mismatch }
+    let sum = 0u64
+    let result: Vec<u8> = []
+    if verify { result.reserve_u8(8 * n) }
+    while pool.pop_ready() is .Some(tx) {
+        let next = starknet.addf(tx.nonce, starknet.felt(1))
+        pool.advance(tx.sender, next, mut removed)?
+        sum += tx.arrived_at
+        if verify {
+            if input[tx.payload_id].hash != tx.hash { fail BenchError.Mismatch }
+            result.push_u64_le(tx.arrived_at)
+        }
+    }
+    if pool.len() != 0 || !removed.is_empty() { fail BenchError.Mismatch }
+    if verify { std.sys.Stdio.write_out(result)? }
+    sum
+}
+
+priv fn admission(run: Run, accounts: u64, depth: u64, gaps: bool) needs { std.sys.Stdio }
+    fails { BenchError, starknet.AdmissionError, std.sys.IoError } {
+    if accounts == 0 || depth == 0 || accounts > 1048576 / depth { fail BenchError.Arguments }
+    let n = accounts * depth
+    let input = Vec.with_capacity<starknet.StoredTransaction>(n)
+    for i in 0u64..n { input.push(fixture(if gaps { n - 1 - i } else { i }, accounts)) }
+    let sum = 0u64
+    let start = std.perf.now_ns()
+    for _ in 0u64..run.count { sum += cycle(input, accounts, gaps, run.verify)? }
+    report(run, start, sum)?
+}

@@ -69,7 +69,7 @@ priv fn number(s: str) -> u64 fails { BenchError } {
 }
 
 priv fn dispatch(args: [str]) needs { std.sys.Stdio }
-    fails { BenchError, starknet.StoreError, starknet.RelayError, std.sys.IoError } {
+    fails { BenchError, starknet.AdmissionError, starknet.StoreError, starknet.RelayError, std.sys.IoError } {
     if args.len() == 2 && args[0] == "wire" {
         recode(args[1])?
         return
@@ -84,6 +84,8 @@ priv fn dispatch(args: [str]) needs { std.sys.Stdio }
         "relay" => relay(run, a, b)?
         "persist" => persist(run, a, b)?
         "restore" => restore(run, a, b)?
+        "admission" => admission(run, a, b, false)?
+        "gaps" => admission(run, a, b, true)?
         _ => { fail BenchError.Arguments }
     }
 }

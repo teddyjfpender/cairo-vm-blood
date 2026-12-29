@@ -1,0 +1,76 @@
+// An indexed max-heap has exactly one entry per ready account. Deleting or
+// repricing an account repairs a single path, even after repeated replacements.
+// The optional expiry index orders slots by inverted timestamp instead.
+namespace starknet
+
+priv const NO_SLOT: u64 = std.u64.MAX
+
+@derive(Copy)
+priv struct RankedId { rank: u64, id: u64 }
+
+priv struct PoolHeap {
+    entries: Vec<RankedId> = []
+    positions: Vec<u64> = []
+}
+
+@inline(always)
+priv fn ahead(a: RankedId, b: RankedId, accounts: [PoolAccount]) -> bool {
+    if a.rank != b.rank { return a.rank > b.rank }
+    if accounts.len() == 0 { return a.id < b.id }
+    felt_lt(accounts[b.id].address, accounts[a.id].address)
+}
+
+// Move the hole until candidate belongs there. Update reverse indexes only
+// for entries actually moved, once per level.
+priv fn repair_heap(mut heap: PoolHeap, start: u64, candidate: RankedId, accounts: [PoolAccount]) {
+    let at = start
+    while at > 0 {
+        let parent = (at - 1) / 2
+        let item = heap.entries[parent]
+        if !ahead(candidate, item, accounts) { break }
+        heap.entries[at] = item
+        heap.positions[item.id] = at
+        at = parent
+    }
+    if at == start {
+        let n = heap.entries.len()
+        while at < n / 2 {
+            let child = at * 2 + 1
+            if child + 1 < n && ahead(heap.entries[child + 1], heap.entries[child], accounts) { child += 1 }
+            let item = heap.entries[child]
+            if !ahead(item, candidate, accounts) { break }
+            heap.entries[at] = item
+            heap.positions[item.id] = at
+            at = child
+        }
+    }
+    heap.entries[at] = candidate
+    heap.positions[candidate.id] = at
+}
+
+priv fn heap_put(mut heap: PoolHeap, id: u64, rank: u64, accounts: [PoolAccount]) {
+    if heap.positions.len() <= id {
+        heap.positions.reserve(id + 1 - heap.positions.len())
+        while heap.positions.len() <= id { heap.positions.push(NO_SLOT) }
+    }
+    let at = heap.positions[id]
+    let item = RankedId { rank, id }
+    if at == NO_SLOT {
+        at = heap.entries.len()
+        heap.entries.push(item)
+    } else if heap.entries[at].rank == rank {
+        return
+    }
+    repair_heap(mut heap, at, item, accounts)
+}
+
+priv fn heap_drop(mut heap: PoolHeap, id: u64, accounts: [PoolAccount]) {
+    if id >= heap.positions.len() { return }
+    let at = heap.positions[id]
+    if at == NO_SLOT { return }
+    heap.positions[id] = NO_SLOT
+    let last = heap.entries.len() - 1
+    let item = heap.entries[last]
+    heap.entries.truncate(last)
+    if at != last { repair_heap(mut heap, at, item, accounts) }
+}
