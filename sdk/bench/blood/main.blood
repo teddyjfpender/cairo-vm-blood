@@ -67,6 +67,23 @@ priv fn recode(direction: str) needs { std.sys.Stdio } fails { BenchError, stark
     std.sys.Stdio.write_out(output)?
 }
 
+// Emit a transaction ID only. The node must still validate the transaction.
+priv fn candidate(tag: str) needs { std.sys.Stdio }
+    fails { BenchError, starknet.AccountError, starknet.RpcError, std.sys.IoError } {
+    let kind: starknet.RelayTxKind = match tag {
+        "invoke" => .Invoke
+        "deploy" => .DeployAccount
+        "declare" => .Declare
+        _ => { fail BenchError.Arguments }
+    }
+    let data = std.sys.Stdio.read_all_bytes(starknet.RELAY_MAX_ITEM + 1)?
+    let decoder = starknet.RpcDecoder.new()
+    let item = starknet.RelayItemView { kind, payload: data }
+    let tx = decoder.candidate(item, starknet.MAINNET, 0)?
+    let hash = starknet.hex(tx.row().hash)
+    std.sys.Stdio.write_out("$hash\n")?
+}
+
 priv fn number(s: str) -> u64 fails { BenchError } {
     let value: Option<u64> = try { std.num.parse_u64(s)? }
     let .Some(n) = value else { fail .Arguments }
@@ -74,7 +91,7 @@ priv fn number(s: str) -> u64 fails { BenchError } {
 }
 
 priv fn dispatch(args: [str]) needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock }
-    fails { BenchError, starknet.AccountError, starknet.JournalError, starknet.AdmissionError, starknet.StoreError, starknet.RelayError, std.sys.IoError } {
+    fails { BenchError, starknet.RpcError, starknet.AccountError, starknet.JournalError, starknet.AdmissionError, starknet.StoreError, starknet.RelayError, std.sys.IoError } {
     if args.len() == 4 && args[0] == "recovery" {
         recovery(number(args[1])?, number(args[2])?, number(args[3])?)?
         return
@@ -83,6 +100,7 @@ priv fn dispatch(args: [str]) needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, st
         soak(number(args[1])?, number(args[2])?, number(args[3])?, number(args[4])?)?
         return
     }
+    if args.len() == 2 && args[0] == "candidate" { candidate(args[1])?; return }
     if args.len() == 1 && args[0] == "trace" { trace()?; return }
     if args.len() == 3 && args[0] == "row" {
         verify_row(args[1], number(args[2])?)?

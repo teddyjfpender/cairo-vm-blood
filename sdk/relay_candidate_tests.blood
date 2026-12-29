@@ -11,7 +11,9 @@ test "typed Invoke ingress accepts tagged and port JSON with the same hash and c
     let expected = tx.hash(MAINNET, false)?
     let port = std.text.replace(json, "\"type\":\"INVOKE\",", "")
     assert port.len() < json.len()
-    for data in [json.clone(), port.clone()] {
+    let empty = std.text.replace(port, "\"tip\":", "\"proof\":[],\"proof_facts\":null,\"tip\":")
+    let nulls = std.text.replace(port, "\"tip\":", "\"proof\":null,\"proof_facts\":[],\"tip\":")
+    for data in [json.clone(), port.clone(), move empty, move nulls] {
         let item = RelayItemView { kind: .Invoke, payload: data }
         let c = decoder.candidate(item, MAINNET, 18)?
         assert c.sierra() is .None && c.row().hash == expected
@@ -28,7 +30,8 @@ test "typed Invoke ingress accepts tagged and port JSON with the same hash and c
         tx.broadcast_json(sig, true)?,
         std.text.replace(json, "\"version\":", "\"version\":\"0x3\",\"version\":"),
         std.text.replace(json, "\"tip\":", "\"proof\":\"AA==\",\"tip\":"),
-        std.text.replace(json, "\"tip\":", "\"proof_facts\":[],\"tip\":"),
+        std.text.replace(json, "\"tip\":", "\"proof_facts\":[\"0x1\"],\"tip\":"),
+        std.text.replace(json, "\"tip\":", "\"proof\":[1],\"tip\":"),
         std.text.replace(json, "\"version\":\"0x3\",", ""),
         std.text.replace(json, "\"max_amount\"", "\"amount\"")
     ] {

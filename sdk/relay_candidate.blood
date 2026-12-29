@@ -52,6 +52,11 @@ priv fn relay_fields(c: std.json.Cursor, kind: RelayTxKind) fails { std.json.Bad
             "version" => field.value.as_str()? == "0x3"
             "signature" | "nonce" | "tip" | "paymaster_data" |
             "nonce_data_availability_mode" | "fee_data_availability_mode" => true
+            "proof" | "proof_facts" => {
+                let list = field.value
+                kind == .Invoke && (list.kind()? == .Null ||
+                    (list.kind()? == .Array && list.next_elem()?.is_none()))
+            }
             "resource_bounds" => {
                 let bounds = field.value
                 if !class_keys(bounds, ["l1_gas", "l2_gas", "l1_data_gas"])? { fail RpcError.InvalidResult }
@@ -73,8 +78,8 @@ priv fn relay_fields(c: std.json.Cursor, kind: RelayTxKind) fails { std.json.Bad
     let _ = c.field("version")?
 }
 
-/// Compute the network-specific ID once. Proof and proof_facts submissions
-/// are refused on this path. Do node validation before staging any result.
+/// Compute the network-specific ID once. Nonempty proof and proof_facts
+/// submissions are refused on this path. Do node validation before staging any result.
 pub fn RpcDecoder.candidate(mut decoder: RpcDecoder, item: RelayItemView, chain: Felt, arrived_at: u64)
     -> RelayCandidate fails { AccountError, RpcError } {
     rpc_validate_json(mut decoder.keys, item.payload, RELAY_MAX_ITEM)?
