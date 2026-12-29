@@ -1,4 +1,6 @@
 """Lower CASM JSON to Blood input words. No host execution or receipts."""
+import re
+
 PRIME = (1 << 251) + (17 << 192) + 1
 HINTS = {
     "AllocSegment": ["dst"],

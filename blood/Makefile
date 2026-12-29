@@ -24,6 +24,7 @@ verify: all test reports
 	python3 -B stack/modern/result_tests.py
 
 reports:
+	python3 -B score.py results/stock-arm64 --require-rotation --require-both-c
 	python3 -B score.py results/merged-arm64 --require-rotation
 
 check-bindings: lib

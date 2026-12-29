@@ -6,7 +6,7 @@ link the static library from C, or call it in-process through the
 [Rust SDK](blood/rust/README.md). Execution, validation, fee transfer,
 ordered state changes and rollback run in Blood.
 
-**0.2.0-alpha.2 is experimental.** The CPU implements the strict v4 base
+**0.2.0-alpha.3 is experimental.** The CPU implements the strict v4 base
 instruction set. The continuous block driver accepts a bounded SN_MAIN
 0.14.4 Invoke V3 profile. General mainnet execution remains incomplete.
 Use authenticated inputs with process resource limits. Review the
@@ -39,7 +39,7 @@ For Rust, add the crate as an optional dependency.
 blood = ["dep:cairo-vm-blood"]
 
 [dependencies]
-cairo-vm-blood = { git = "https://github.com/teddyjfpender/cairo-vm-blood", tag = "v0.2.0-alpha.2", optional = true }
+cairo-vm-blood = { git = "https://github.com/teddyjfpender/cairo-vm-blood", tag = "v0.2.0-alpha.3", optional = true }
 ```
 
 The host provides authenticated class definitions, parent openings,
