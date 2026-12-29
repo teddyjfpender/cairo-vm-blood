@@ -1,0 +1,83 @@
+namespace block_builder
+
+// Reference selection uses an unsorted list and the one-shot frame encoder.
+// The implementation uses its position map, staged bytes and live boundaries.
+test "stream retries and recorded batches reconstruct the accepted subsequence" (seed: u64) {
+    let gen = std.rand.seeded(seed)
+    let profile = proposal.Limits.v1(128, 1048576, 4096)
+    let b = Builder.new(1, profile, 200)?
+    let held = gen.below(5) == 0
+    b.restart(200, held)?
+    let wanted: Vec<proposal.Transaction> = []
+    let hashes: Vec<starknet.Felt> = []
+    let sent = 0u32
+    let accepted = 0u64
+    let rx = proposal_stream.Receiver.new(proposal_stream.Limits {})?
+    let attempts = gen.below(129)
+    for i in 0u64..attempts {
+        let hash = starknet.felt(gen.below(96))
+        let tx = invoke(gen.below(24))
+        let duplicate = false
+        for old in hashes { if old == hash { duplicate = true; break } }
+        let raw: Vec<u8> = []
+        let wire = gen.below(2) == 1
+        if wire { proposal.encode_entry_into(mut raw, tx, profile)? }
+        let offer: Body = if wire { .Entry(raw) } else { .Typed(tx) }
+        let decision = b.offer(i, .Pool(hash), hash, offer)?
+        if duplicate {
+            assert decision is .Skipped(.Duplicate)
+        } else {
+            let .Execute(ticket) = decision else { fail Error.WrongTicket }
+            let outcome: Outcome = match gen.below(64) {
+                0 => .BlockFull
+                n if n <= 9 => .Rejected(.Nonce)
+                n if n <= 16 => .Rejected(.Transaction)
+                _ => .Included
+            }
+            b.resolve(ticket, outcome)?
+            if outcome == .BlockFull { break }
+            if outcome == .Included {
+                hashes.push(hash)
+                accepted += proposal.entry_len(tx, profile)?
+                wanted.push(move tx)
+            }
+        }
+        assert b.since(0)?.len() == accepted && b.count().to_u64() == wanted.len()
+        if b.delivery()?.is_none() {
+            let flushed = b.flush(gen.below(4096))?
+            if held { assert !flushed }
+        }
+        if b.delivery()? is .Some(d) && gen.below(3) == 0 {
+            let ack = d.ticket
+            assert d.batch.index == sent
+            rx.push(sent, d.batch.bytes)?
+            b.retain_batch(ack)?
+            sent += 1
+        }
+    }
+    let _ = b.seal()?
+    while b.unpublished() != 0 {
+        if b.delivery()?.is_none() { assert b.flush(FLUSH_BYTES)? }
+        let .Some(d) = b.delivery()? else { fail Error.Offset }
+        let ack = d.ticket
+        rx.push(sent, d.batch.bytes)?
+        b.retain_batch(ack)?
+        sent += 1
+    }
+    for i in 0u64..hashes.len() {
+        assert b.position(hashes[i]) == .Some(i.to_u32())
+    }
+    let record = Builder.into_recording(move b)?
+    let expected = proposal.encode(wanted, profile)?
+    assert record.summary().batches == sent
+    assert std.bytes.eq(record.bytes(), expected)
+    rx.finish(record.summary())?
+    assert std.bytes.eq(rx.payload()?, expected)
+    rx.reset()
+    for i in 0u32..sent {
+        let .Some(batch) = record.batch(i) else { fail Error.Offset }
+        rx.push(batch.index, batch.bytes)?
+    }
+    rx.finish(record.summary())?
+    assert std.bytes.eq(rx.payload()?, expected)
+}
