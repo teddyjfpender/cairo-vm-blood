@@ -130,7 +130,26 @@ pub fn first_receipt(result: starknet.RpcResult)
 
 For a trace, use `result.trace()?` or `TransactionTrace.from_cursor(row)?` on a block trace or simulation row. `.validate()?`, `.execution()?` and `.fee_transfer()?` borrow only the selected invocation. Declarations have no execution call. A reverted execution can carry `.revert_reason()?`. Traverse children through `invocation.calls()?` and decode an individual child with `FunctionInvocation.from_cursor(child)?`. Calldata, output words, events and messages are decoded only on demand.
 
-`result.storage_proof()?` checks node shapes and path widths, rejects duplicate hashes within each node map, and provides sorted hash lookup through `proof.classes_proof.lookup(hash)`, `proof.contracts_proof.nodes.lookup(hash)` and `proof.contracts_storage_proofs[i].lookup(hash)`. The outer storage array keeps the contract order. Verify a returned proof against a trusted state root separately.
+`result.storage_proof()?` checks node shapes and path widths, rejects duplicate hashes within each node map, and provides sorted hash lookup through `proof.classes_proof.lookup(hash)`, `proof.contracts_proof.nodes.lookup(hash)` and `proof.contracts_storage_proofs[i].lookup(hash)`. The outer storage array keeps the contract order. For verification, supply a `StateAnchor` from a block header you have independently authenticated.
+
+### Verify a storage read
+
+The [Starknet state commitment](https://docs.starknet.io/learn/protocol/state) ties the two global trie roots to the header. Use the current `STARKNET_STATE_V0` scheme. The SDK verifies paths in left/right order over 251 bits. This differs from the sorted pairs used in application Merkle proofs.
+
+```blood
+pub fn read_proven(proof: starknet.StorageProof, anchor: starknet.StateAnchor,
+                   table: starknet.PedersenTable, address: starknet.Felt, key: starknet.Felt)
+    -> starknet.Felt fails { starknet.StateProofError } {
+    let .Some(contract) = proof.contract(anchor, table, address, 0)? else {
+        fail .MissingLeaf
+    }
+    proof.storage_at(contract, table, 0, key)?
+}
+```
+
+This example requests one contract and one storage proof. For larger requests pass the corresponding leaf and storage-proof indexes separately. Build `PedersenTable.new()` once and reuse the table and verified contract for many keys. A verified divergent edge establishes absence. A missing node, a mismatched root or an invalid edge fails the check. Existing contract leaves require an explicit storage root. `proof.check_class(anchor, class_hash, compiled_hash)` verifies class membership. Pass zero as the compiled hash to check absence.
+
+The API assumes a trusted block hash and state root. Reading the claimed root from the same untrusted reply does not establish trust. Older state commitment rules and header consensus verification are outside this helper.
 
 ### Submit and simulate
 

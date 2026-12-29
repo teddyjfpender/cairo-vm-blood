@@ -104,10 +104,39 @@ priv fn check_transactions() needs { std.sys.Fs, std.sys.Stdio }
     }
 }
 
-pub fn main() fails { std.sys.IoError, std.Malformed, starknet.CodecError, starknet.AccountError, starknet.SignatureError } {
+priv fn check_storage() needs { std.sys.Fs } fails { std.sys.IoError, starknet.CodecError,
+    starknet.RpcError, starknet.StateProofError, std.Malformed } {
+    let packet = std.sys.Fs.read_text("state.json")?
+    let anchor = starknet.StateAnchor {
+        block_hash: starknet.felt(0x1234),
+        state_root: starknet.parse_felt(std.sys.Fs.read_text("state_root.txt")?)?
+    }
+    let high = starknet.Felt { a: 5, d: 1u64 << 58 }
+    let request = starknet.Rpc.get_storage_proof(.Hash(anchor.block_hash), starknet.StorageProofRequest {
+        class_hashes: [starknet.felt(0x99), starknet.felt(0x98)],
+        contract_addresses: [starknet.felt(0x7777)],
+        contracts_storage_keys: [starknet.ContractStorageKeys {
+            contract_address: starknet.felt(0x7777), storage_keys: [starknet.felt(4), starknet.felt(5), high]
+        }]
+    })?
+    let proof = request.decode(1, packet)?.storage_proof()?
+    let table = starknet.PedersenTable.new()
+    proof.check_class(anchor, starknet.felt(0x99), starknet.felt(0xbeef))?
+    proof.check_class(anchor, starknet.felt(0x98), starknet.felt(0))?
+    let .Some(c) = proof.contract(anchor, table, starknet.felt(0x7777), 0)? else { fail starknet.StateProofError.WrongLeaf }
+    assert c.nonce() == starknet.felt(9) && c.class_hash() == starknet.felt(0x99)
+    assert proof.contract(anchor, table, starknet.felt(0x7), 0)? is .None
+    assert proof.storage_at(c, table, 0, starknet.felt(4))? == starknet.felt(0x11)
+    assert proof.storage_at(c, table, 0, starknet.felt(5))? == starknet.felt(0)
+    assert proof.storage_at(c, table, 0, high)? == starknet.felt(0x22)
+}
+
+pub fn main() fails { std.sys.IoError, std.Malformed, starknet.CodecError, starknet.AccountError,
+    starknet.SignatureError, starknet.RpcError, starknet.StateProofError } {
     provide { std.sys.Host } {
         check_signatures()?
         check_classes()?
+        check_storage()?
         check_transactions()?
     }
 }

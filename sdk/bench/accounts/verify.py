@@ -104,8 +104,8 @@ def compare(reference, blood, rust, work):
     transactions = [line[3:] for line in output if line.startswith("tx ")]
     (work / "transactions.txt").write_text("\n".join(transactions) + "\n")
     run([rust, "verify"], work)
-    print(f"Matched {n} signature/hash/address cases, {len(hashes)} Sierra/CASM pairs "
-          f"and {len(transactions)} signed v3 envelopes at {REVISION[:8]}.")
+    print(f"Matched {n} signature/hash/address cases, {len(hashes)} Sierra/CASM pairs, "
+          f"{len(transactions)} signed v3 envelopes and one storage multiproof at {REVISION[:8]}.")
 
 
 def main():

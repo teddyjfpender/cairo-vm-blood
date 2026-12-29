@@ -39,7 +39,53 @@ fn output(row: &[Felt]) {
     );
 }
 
+// Derive independent roots for both directions of a storage fork. Keys
+// 4 and 2^250 + 5 descend left and right, respectively.
+fn storage_fixture() {
+    let left = pedersen_hash(&felt("0x11"), &Felt::from(4u64)) + Felt::from(250u64);
+    let right = pedersen_hash(&felt("0x22"), &Felt::from(5u64)) + Felt::from(250u64);
+    let storage = pedersen_hash(&left, &right);
+    let class_hash = felt("0x99");
+    let address = felt("0x7777");
+    let nonce = Felt::from(9u64);
+    let contract = pedersen_hash(
+        &pedersen_hash(&pedersen_hash(&class_hash, &storage), &nonce),
+        &Felt::ZERO,
+    );
+    let contracts = pedersen_hash(&contract, &address) + Felt::from(251u64);
+    let class_leaf = poseidon_hash(text("CONTRACT_CLASS_LEAF_V0"), felt("0xbeef"));
+    let classes = poseidon_hash(class_leaf, class_hash) + Felt::from(251u64);
+    let state = poseidon_hash_many(&[text("STARKNET_STATE_V0"), contracts, classes]);
+    let proof = serde_json::json!({
+        "global_roots": {
+            "block_hash": "0x1234",
+            "contracts_tree_root": contracts,
+            "classes_tree_root": classes
+        },
+        "classes_proof": [
+            {"node_hash": classes, "node": {"path": class_hash, "length": 251, "child": class_leaf}}
+        ],
+        "contracts_proof": {
+            "nodes": [
+                {"node_hash": contracts, "node": {"path": address, "length": 251, "child": contract}}
+            ],
+            "contract_leaves_data": [
+                {"class_hash": class_hash, "nonce": nonce, "storage_root": storage}
+            ]
+        },
+        "contracts_storage_proofs": [[
+            {"node_hash": right, "node": {"path": "0x5", "length": 250, "child": "0x22"}},
+            {"node_hash": storage, "node": {"left": left, "right": right}},
+            {"node_hash": left, "node": {"path": "0x4", "length": 250, "child": "0x11"}}
+        ]]
+    });
+    let packet = serde_json::json!({"jsonrpc": "2.0", "id": 1, "result": proof});
+    fs::write("state.json", packet.to_string()).unwrap();
+    fs::write("state_root.txt", format!("{state:#x}")).unwrap();
+}
+
 fn prepare() {
+    storage_fixture();
     for line in read("signatures.txt").lines() {
         let (key, message) = line.split_once(' ').unwrap();
         let (key, message) = (felt(key), felt(message));

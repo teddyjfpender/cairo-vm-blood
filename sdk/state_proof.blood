@@ -1,0 +1,117 @@
+// Ordered Starknet Patricia tries. These use distinct left and right
+// children, unlike sorted-pair application Merkle proofs.
+namespace starknet
+
+@derive(Copy, Eq, Show)
+pub enum StateProofError { InvalidKey, InvalidNode, MissingNode, WrongBlock, WrongRoot, MissingLeaf, WrongLeaf }
+
+/// Both values must come from a trusted source outside the proof response.
+@derive(Copy, Eq, Show)
+pub struct StateAnchor {
+    pub block_hash: Felt
+    pub state_root: Felt
+}
+
+pub struct VerifiedContract {
+    priv address: Felt
+    priv class_hash: Felt
+    priv nonce: Felt
+    priv storage_root: Felt
+}
+
+pub fn VerifiedContract.address(c: VerifiedContract) -> Felt { c.address }
+pub fn VerifiedContract.class_hash(c: VerifiedContract) -> Felt { c.class_hash }
+pub fn VerifiedContract.nonce(c: VerifiedContract) -> Felt { c.nonce }
+pub fn VerifiedContract.storage_root(c: VerifiedContract) -> Felt { c.storage_root }
+
+priv const STATE_PREFIX: Felt = Felt { a: 0x53544154455f5630, b: 0x5441524b4e45545f, c: 0x53 }
+priv const CLASS_LEAF_PREFIX: Felt = Felt { a: 0x5f4c4541465f5630, b: 0x43545f434c415353, c: 0x434f4e545241 }
+
+/// Current STARKNET_STATE_V0 commitment, including the empty-state case.
+pub fn GlobalRoots.commitment(roots: GlobalRoots) -> Felt fails { StateProofError } {
+    let a = roots.contracts_tree_root
+    let b = roots.classes_tree_root
+    if !canonical(a) || !canonical(b) { fail .InvalidNode }
+    if iszero(a) && iszero(b) { return felt(0) }
+    poseidon_hash_many([STATE_PREFIX, a, b])
+}
+
+pub fn StorageProof.check_root(p: StorageProof, anchor: StateAnchor) fails { StateProofError } {
+    if !canonical(anchor.block_hash) || p.global_roots.block_hash != anchor.block_hash { fail .WrongBlock }
+    if p.global_roots.commitment()? != anchor.state_root { fail .WrongRoot }
+}
+
+priv fn branch_hash(table: Option<view PedersenTable>, left: Felt, right: Felt) -> Felt {
+    if table is .Some(t) { return t.hash(left, right) }
+    poseidon_hash(left, right)
+}
+
+// There are at most 251 lookups on a path. Each loop consumes at least
+// one key bit. A divergent *authenticated* edge proves an absent key.
+priv fn walk_patricia(nodes: StorageProofNodes, root: Felt, key: Felt, table: Option<view PedersenTable>)
+    -> Felt fails { StateProofError } {
+    if !canonical(root) { fail .InvalidNode }
+    if key.d >> 59 != 0 { fail .InvalidKey }
+    let remaining = 251u64
+    let next = root
+    while remaining != 0 {
+        if iszero(next) { return felt(0) }
+        let .Some(entry) = nodes.lookup(next) else { fail .MissingNode }
+        match entry.node {
+            .Binary { left, right } => {
+                if iszero(left) || iszero(right) || !canonical(left) || !canonical(right) ||
+                    branch_hash(table, left, right) != next { fail .InvalidNode }
+                remaining -= 1
+                next = if stark_bit(key, remaining) == 0 { left } else { right }
+            }
+            .Edge { path, length, child } => {
+                if length == 0 || length > remaining || rpc_path_bits(path) > length ||
+                    iszero(child) || !canonical(child) { fail .InvalidNode }
+                if addf(branch_hash(table, child, path), felt(length)) != next { fail .InvalidNode }
+                remaining -= length
+                for bit in 0u64..length {
+                    if stark_bit(key, bit + remaining) != stark_bit(path, bit) { return felt(0) }
+                }
+                next = child
+            }
+        }
+    }
+    next
+}
+
+/// Verify the class commitment for a compiled class hash. A zero compiled
+/// class hash requests a proof of absence from the classes tree.
+pub fn StorageProof.check_class(p: StorageProof, anchor: StateAnchor, class_hash: Felt, compiled: Felt)
+    fails { StateProofError } {
+    p.check_root(anchor)?
+    if !canonical(compiled) { fail .InvalidKey }
+    let got = walk_patricia(p.classes_proof, p.global_roots.classes_tree_root, class_hash, .None)?
+    let want = if iszero(compiled) { felt(0) } else { poseidon_hash(CLASS_LEAF_PREFIX, compiled) }
+    if want != got { fail .WrongLeaf }
+}
+
+/// Index into the contract leaves in the request's order. A missing contract
+/// needs no metadata. Missing proof nodes are always an error.
+pub fn StorageProof.contract(p: StorageProof, anchor: StateAnchor, table: PedersenTable, address: Felt, index: u64)
+    -> Option<VerifiedContract> fails { StateProofError } {
+    p.check_root(anchor)?
+    let got = walk_patricia(p.contracts_proof.nodes, p.global_roots.contracts_tree_root, address, .Some(table))?
+    if iszero(got) { return .None }
+    let leaves = p.contracts_proof.contract_leaves_data.view_of()
+    if index >= leaves.len() { fail .MissingLeaf }
+    let leaf = leaves[index]
+    let .Some(root) = leaf.storage_root else { fail .MissingLeaf }
+    if !canonical(leaf.class_hash) || !canonical(leaf.nonce) || !canonical(root) { fail .InvalidNode }
+    if iszero(leaf.class_hash) && iszero(root) && iszero(leaf.nonce) { fail .WrongLeaf }
+    let pair = table.hash(leaf.class_hash, root)
+    if table.hash(table.hash(pair, leaf.nonce), felt(0)) != got { fail .WrongLeaf }
+    .Some(VerifiedContract { address, class_hash: leaf.class_hash, nonce: leaf.nonce, storage_root: root })
+}
+
+/// Use a previously checked contract to authenticate any number of storage
+/// keys. The index selects the requested contract's storage proof.
+pub fn StorageProof.storage_at(p: StorageProof, contract: VerifiedContract, table: PedersenTable,
+                               index: u64, key: Felt) -> Felt fails { StateProofError } {
+    if index >= p.contracts_storage_proofs.len() { fail .MissingNode }
+    walk_patricia(p.contracts_storage_proofs[index], contract.storage_root, key, .Some(table))?
+}

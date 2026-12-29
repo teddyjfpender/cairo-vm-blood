@@ -18,6 +18,7 @@ Use `--reference PATH` for a pre-existing checkout and `--offline` when Cargo de
 | ---: | --- |
 | 50 | Stark public keys and deterministic signatures, Poseidon, Pedersen, BLAKE2s, selector, contract and storage addresses |
 | 6 | Byte-for-byte ABI flattening and Sierra hash checks, plus CASM artifacts hashed with both Poseidon and BLAKE2s against upstream golden hashes |
+| 1 | Independent contract and class roots with a two-branch storage trie, high-bit key and missing-key reads |
 | 8 | Signed Invoke, DeployAccount and Declare payloads in execution and query forms, including invokes with proof facts |
 
 The 50 signing cases pair the 30 public key fixtures with small messages and reuse the 20 RFC 6979 test key/message pairs without their optional seeds. Separate Blood tests exercise seeded generation. The Rust helper decodes and reserializes the signed JSON with upstream types, independently assembles the transaction preimage from wire fields and checks the signature. Its generic preimage calculation covers nonempty paymaster data and DA modes that the high-level Rust account builders currently fix to defaults.

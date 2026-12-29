@@ -89,7 +89,7 @@ The compatibility reference is [starknet-rust at 941f286b](https://github.com/so
 | Typed messages | `typed_data_hash`, `TypedSchema`, `MerkleTree`, `verify_proof` | SNIP-12 revisions 0 and 1, bounded nesting |
 | Accounts | `Account`, `InvokeV3`, `DeclareV3`, `DeployAccountV3`, `UdcDeployment` | Current V3 writes, legacy and current multicalls, historical ID helpers |
 | Classes | `FlattenedSierraClass`, `CompiledClass`, `bindgen` | Sierra and segmented CASM hashes. No compiler or Cairo 0 declaration builder |
-| RPC | `Starknet`, `Rpc`, `RpcBatch`, `EventPager`, `HttpProvider`, `HttpConnection` | Typed projections and raw result access. Storage proof decoding checks structure only |
+| RPC | `Starknet`, `Rpc`, `RpcBatch`, `EventPager`, `HttpProvider`, `HttpConnection` | Typed projections, raw result access and Patricia proof checks using a trusted V0 state commitment |
 | Transport | HTTP/1.1, WebSocket upgrade and frames, subscriptions | Numeric-address cleartext HTTP. Applications supply TLS, DNS, credentials and WebSocket transport |
 | Node integration | `AdmissionPool`, `DurablePool`, `Journal`, `RelayNetwork`, `RelayLink`, `ValidationQueue` | Validated transactions, single-writer state, bounded codecs and scheduling. The host owns consensus, execution, networking and reorg policy |
 
