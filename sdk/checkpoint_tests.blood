@@ -125,3 +125,48 @@ test "checkpoint survives simulated write, metadata and sync failures" {
         }
     }
 }
+
+// Crash before and after every modifying filesystem operation, including
+// the rename itself. Recovery must see all live rows and no retired rows.
+priv layer CheckpointSweep: std.sim.CutSweepTarget needs { std.sys.Fs } {
+    fn setup() fails { std.sys.IoError } {
+        let ok: Option<()> = try {
+            let q = DurablePool.open("/q", test_relay_network(), checkpoint_limits(), .Strict)?
+            defer q.discard()
+            for n in 0u64..5 { let _ = q.stage(queued(n, 1, n + 1), felt(0), 5)? }
+            let _ = q.commit()?
+            let _ = q.stage_advance(felt(42), felt(2))?
+            let _ = q.stage_remove(felt(4))?
+            let _ = q.commit()?
+        }
+        if ok.is_none() { fail std.sys.IoError { kind: .Other(91), path: "/q" } }
+    }
+
+    fn run() fails { std.sys.IoError } {
+        let ok: Option<()> = try {
+            let q = DurablePool.open("/q", test_relay_network(), checkpoint_limits(), .Strict)?
+            defer q.discard()
+            publish_checkpoint(mut q, 1)?
+        }
+        if ok.is_none() { fail std.sys.IoError { kind: .Other(91), path: "/q" } }
+    }
+
+    fn verify() -> bool fails { std.sys.IoError } {
+        let result: Option<bool> = try {
+            let q = DurablePool.open("/q", test_relay_network(), checkpoint_limits(), .Strict)?
+            defer q.discard()
+            (q.sequence() == 2 || q.sequence() == 4) && q.len()? == 2 &&
+                q.ready_accounts()? == 1 && q.peek()? is .Some(head) && head.hash == felt(3) &&
+                q.find(felt(5))? is .Some(_) && q.find(felt(4))? is .None
+        }
+        result ?? false
+    }
+}
+
+test "a crash at any checkpoint filesystem edge preserves the whole committed pool" {
+    provide { std.sim.SimDisk, std.sys.SimFs, CheckpointSweep } {
+        let sweep = std.sim.sim_fs_cut_sweep()?
+        assert sweep.baseline() && sweep.edges() >= 5
+        assert sweep.passed()
+    }
+}
