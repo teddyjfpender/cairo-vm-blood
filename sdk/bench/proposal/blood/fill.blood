@@ -42,14 +42,20 @@ priv fn ordered(run: Run, txs: [proposal.Transaction], prepared: [starknet.Felt]
             }
         }
         let _ = b.seal()?
+        let verify = run.verify.black_box()
         if package {
             if b.count().to_u64() != n { fail BenchError.Mismatch }
-            work += package_frame(b, run.verify)?
+            if verify {
+                for i in 0u64..n {
+                    if b.included()[i].hash != prepared[i] { fail BenchError.Mismatch }
+                }
+            }
+            work += package_frame(b, verify)?
             continue
         }
         let bytes = b.bytes()?
         work += bytes.len().black_box()
-        if run.verify {
+        if verify {
             if b.count() != proposal.validate(bytes, limits)? { fail BenchError.Mismatch }
             let index = 0u64
             for included in b.included() {

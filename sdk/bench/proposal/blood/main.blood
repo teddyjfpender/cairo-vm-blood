@@ -27,6 +27,10 @@ priv fn number(s: str) -> u64 fails { BenchError } {
 
 priv fn dispatch(args: [str]) needs { std.sys.Stdio, std.sys.Clock }
     fails { BenchError, starknet.AccountError, block_builder.Error, proposal.Error, proposal_stream.StreamError, starknet.AdmissionError, std.sys.IoError } {
+    if args.len() == 1 && args[0] == "--implementation" {
+        std.sys.Stdio.write_out("proposalbench blood\n")?
+        return
+    }
     if args.len() == 3 && args[0] == "sustain" { sustain(number(args[1])?, number(args[2])?)?; return }
     if args.len() == 2 && (args[0] == "replay" || (args[0] == "verify" && args[1] == "replay") ||
                             (args[0] == "wire" && args[1] == "replay-ids")) {

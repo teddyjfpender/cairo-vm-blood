@@ -126,6 +126,7 @@ def main():
     node = ref / "apps/node"
     version = tomllib.loads((node / "rust-toolchain.toml").read_text())["toolchain"]["channel"]
     env = dict(os.environ, RUSTUP_TOOLCHAIN=version, CARGO_TARGET_DIR=str(work / "target"))
+    env["PERSEVERANCE_REVISION"] = REVISION
     env["RUSTFLAGS"] = "-C target-cpu=native"
     env.pop("CARGO_ENCODED_RUSTFLAGS", None)
     if args.offline:

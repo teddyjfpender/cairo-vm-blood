@@ -42,32 +42,34 @@ priv fn write_batches(split: proposal_stream.Split) needs { std.sys.Stdio } fail
 
 priv fn produce(run: Run, mode: str, txs: [proposal.Transaction]) needs { std.sys.Stdio }
     fails { proposal.Error, proposal_stream.StreamError, std.sys.IoError } {
+    let structural = mode == "shape"
     let sum = 0u64
     let start = std.perf.now_ns()
     for _ in 0u64..run.loops {
+        let verify = run.verify.black_box()
         let input = txs[..txs.len().black_box()]
-        if mode == "size" || mode == "shape" {
+        if mode == "size" || structural {
             let bytes: Vec<u8> = []
             for tx in input {
-                let size = if mode == "shape" { proposal.entry_size(tx, LIMITS)? } else { proposal.entry_len(tx, LIMITS)? }
+                let size = if structural { proposal.entry_size(tx, LIMITS)? } else { proposal.entry_len(tx, LIMITS)? }
                 sum += size
-                if run.verify { bytes.push_u32_be(size.to_u32()) }
+                if verify { bytes.push_u32_be(size.to_u32()) }
             }
-            if run.verify { std.sys.Stdio.write_out(bytes)? }
+            if verify { std.sys.Stdio.write_out(bytes)? }
             continue
         }
         let frame = proposal.encode(input, LIMITS)?
         let n = frame.len().black_box()
         sum += n
         if mode == "encode" {
-            if run.verify { std.sys.Stdio.write_out(frame)? }
+            if verify { std.sys.Stdio.write_out(frame)? }
             continue
         }
         let id = if mode == "bind" { proposal.payload_id_of(frame[..n], LIMITS)? }
                  else { proposal.payload_digest(frame[..n]) }
         let split = proposal_stream.Split.new(frame[..n], STREAM)?
         sum += id[0].black_box().to_u64() + split.summary().batches.black_box().to_u64()
-        if run.verify {
+        if verify {
             std.sys.Stdio.write_out(id)?
             write_batches(split)?
         }
@@ -81,13 +83,14 @@ priv fn assemble(run: Run, split: proposal_stream.Split) needs { std.sys.Stdio }
     let total = 0u64
     let start = std.perf.now_ns()
     for _ in 0u64..run.loops {
+        let verify = run.verify.black_box()
         let rx = proposal_stream.Receiver.with_capacity(STREAM, summary.payload_len.to_u64())?
         for i in 0u32..summary.batches.black_box() {
             if split.batch(i) is .Some(batch) { rx.push(i, batch.bytes)? }
         }
         rx.finish(summary)?
         let result = rx.payload()?
-        if run.verify { std.sys.Stdio.write_out(result)? }
+        if verify { std.sys.Stdio.write_out(result)? }
         total += result.len().black_box()
     }
     report(run, start, total)?
@@ -103,21 +106,22 @@ priv fn consume(run: Run, mode: str, frame: [u8]) needs { std.sys.Stdio }
     let sum = 0u64
     let start = std.perf.now_ns()
     for _ in 0u64..run.loops {
+        let verify = run.verify.black_box()
         let input = frame[..frame.len().black_box()]
         match mode {
             "decode" => {
                 let decoded = proposal.decode(input, LIMITS)?
-                if run.verify { std.sys.Stdio.write_out(proposal.encode(decoded, LIMITS)?)? }
+                if verify { std.sys.Stdio.write_out(proposal.encode(decoded, LIMITS)?)? }
                 sum += decoded.len().black_box()
             }
             "id" => {
                 let id = proposal.payload_id_of(input, LIMITS)?
-                if run.verify { std.sys.Stdio.write_out(id)? }
+                if verify { std.sys.Stdio.write_out(id)? }
                 sum += id[0].black_box().to_u64()
             }
             "split" => {
                 let split = proposal_stream.Split.new(input, STREAM)?
-                if run.verify { write_batches(split)? }
+                if verify { write_batches(split)? }
                 sum += split.summary().batches.black_box().to_u64()
             }
             _ => { fail BenchError.Arguments }

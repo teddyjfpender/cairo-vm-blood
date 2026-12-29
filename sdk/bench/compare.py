@@ -189,6 +189,18 @@ def executable(path: Path) -> Path:
     return p
 
 
+def executable_metadata(binaries: dict[str, Path]) -> dict:
+    result = {}
+    seen = set()
+    for name, binary in binaries.items():
+        sha = digest(binary.read_bytes())
+        if sha in seen:
+            raise ValueError("comparison requires distinct executables")
+        seen.add(sha)
+        result[name] = dict(sha256=sha, size=binary.stat().st_size)
+    return result
+
+
 def revision() -> str:
     return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
 
@@ -232,8 +244,7 @@ def main() -> None:
                 reference=PIN, system=platform.system(), machine=platform.machine(),
                 os_release=platform.release(), cpu_count=os.cpu_count(),
                 pairs=args.pairs, target_ms=args.target_ms, extended=args.extended,
-                executables={k: dict(sha256=digest(v.read_bytes()), size=v.stat().st_size)
-                             for k, v in binaries.items()})
+                executables=executable_metadata(binaries))
     if sys.platform == "darwin":
         meta["cpu"] = subprocess.check_output(["sysctl", "-n", "machdep.cpu.brand_string"], text=True).strip()
     results = []

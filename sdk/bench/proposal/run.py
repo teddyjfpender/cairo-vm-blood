@@ -20,7 +20,7 @@ import tempfile
 import replay
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from compare import PIN, ROOT, digest, executable, measure, median_mad, revision
+from compare import PIN, ROOT, digest, executable, executable_metadata, measure, median_mad, revision
 
 
 @dataclass(frozen=True)
@@ -197,6 +197,23 @@ def now():
     return datetime.now(timezone.utc).isoformat()
 
 
+def verify_peers(bins):
+    """Refuse accidental A/A, swapped roles and stale reference builds."""
+    metadata = executable_metadata(bins)
+    identities = dict(blood="proposalbench blood", rust=f"proposal-reference {PIN}")
+    for name, binary in bins.items():
+        try:
+            descriptor = subprocess.check_output(
+                [binary, "--implementation"], text=True, timeout=10, stderr=subprocess.PIPE
+            ).strip()
+        except subprocess.SubprocessError as err:
+            raise ValueError(f"cannot identify {name} executable {binary}, rebuild the benchmark") from err
+        if descriptor != identities[name]:
+            raise ValueError(f"expected {identities[name]}, got {descriptor!r}")
+        metadata[name]["implementation"] = descriptor
+    return metadata
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--blood", type=Path, default=ROOT / "build/proposalbench")
@@ -221,11 +238,14 @@ def main():
             parser.error("unknown mode")
         selected = [s for s in selected if s.mode in wanted]
     bins = dict(blood=executable(args.blood), rust=executable(args.peer))
+    try:
+        metadata = verify_peers(bins)
+    except ValueError as err:
+        parser.error(str(err))
     meta = dict(started=now(), revision=args.revision or revision(), reference=PIN,
                 system=platform.system(), machine=platform.machine(), os_release=platform.release(),
                 cpu_count=os.cpu_count(), pairs=args.pairs, first_pairs=args.first_pairs,
-                target_ms=args.target_ms, executables={
-                    k: dict(sha256=digest(v.read_bytes()), size=v.stat().st_size) for k, v in bins.items()})
+                target_ms=args.target_ms, executables=metadata)
     if sys.platform == "darwin":
         meta["cpu"] = subprocess.check_output(["sysctl", "-n", "machdep.cpu.brand_string"], text=True).strip()
     frames = {}

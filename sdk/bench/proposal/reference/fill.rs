@@ -281,11 +281,11 @@ pub fn propose(run: Run, count: usize, words: usize) -> crate::Result<()> {
     let profile = LocalProfile {
         codec: payload::LIMITS,
     };
-    let offered = payload::fixture(count, words, false)?.transactions;
-    let mut prepared = Vec::with_capacity(offered.len());
+    let offered = payload::fixture_rows(count, words, false)?;
+    let mut prepared = Vec::with_capacity(count);
     let pool = reserve::prefill(
         count.min(1024),
-        offered.into_iter().enumerate().map(|(i, tx)| {
+        offered.enumerate().map(|(i, tx)| {
             let row = validated(i, &tx)?;
             prepared.push(prepare(row.clone())?);
             Ok(Arc::new(row))

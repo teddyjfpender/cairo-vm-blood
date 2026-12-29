@@ -13,6 +13,17 @@ use std::{
 pub(crate) const LIMITS: Limits = Limits::v1(65536, MAX_PAYLOAD_BYTES, 2097152);
 
 pub(crate) fn fixture(count: usize, words: usize, mixed: bool) -> Result<CandidatePayload> {
+    let transactions = fixture_rows(count, words, mixed)?.collect();
+    Ok(CandidatePayload { transactions })
+}
+
+// Let an integrated proposer fill its pool directly. Holding a separate
+// full fixture vector during setup would inflate the process memory peak.
+pub(crate) fn fixture_rows(
+    count: usize,
+    words: usize,
+    mixed: bool,
+) -> Result<impl ExactSizeIterator<Item = Transaction>> {
     // A V3 Invoke with two opaque signature words and three bounds.
     let room = LIMITS.max_payload_bytes() - PAYLOAD_HEADER_BYTES;
     if words > room / 32
@@ -25,31 +36,29 @@ pub(crate) fn fixture(count: usize, words: usize, mixed: bool) -> Result<Candida
         max_amount: 100,
         max_price_per_unit: 1000,
     };
-    let transactions = (0..count as u64)
-        .map(|i| {
-            let words = if mixed && i % 4 == 1 {
-                words / 4
-            } else {
-                words
-            };
-            Transaction::InvokeV3(InvokeV3 {
-                sender_address: Felt::from_u64(i % 1024 + 1),
-                nonce: Felt::from_u64(i / 1024),
-                signature: vec![Felt::from_u64(i + 11), Felt::from_u64(i + 17)],
-                calldata: (0..words as u64)
-                    .map(|j| Felt::from_u64(i * 65537 + j + 1))
-                    .collect(),
-                tip: i % 97,
-                resource_bounds: ResourceBounds {
-                    l1_gas: bound,
-                    l2_gas: bound,
-                    l1_data_gas: Some(bound),
-                },
-                ..Default::default()
-            })
+    Ok((0..count).map(move |i| {
+        let i = i as u64;
+        let words = if mixed && i % 4 == 1 {
+            words / 4
+        } else {
+            words
+        };
+        Transaction::InvokeV3(InvokeV3 {
+            sender_address: Felt::from_u64(i % 1024 + 1),
+            nonce: Felt::from_u64(i / 1024),
+            signature: vec![Felt::from_u64(i + 11), Felt::from_u64(i + 17)],
+            calldata: (0..words as u64)
+                .map(|j| Felt::from_u64(i * 65537 + j + 1))
+                .collect(),
+            tip: i % 97,
+            resource_bounds: ResourceBounds {
+                l1_gas: bound,
+                l2_gas: bound,
+                l1_data_gas: Some(bound),
+            },
+            ..Default::default()
         })
-        .collect();
-    Ok(CandidatePayload { transactions })
+    }))
 }
 
 fn split(frame: &[u8]) -> Result<Vec<&[u8]>> {

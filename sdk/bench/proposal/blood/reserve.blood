@@ -55,7 +55,7 @@ priv fn reserve(run: Run, accounts: u64, depth: u64, budget: u64, copy: bool) ne
     }
     let sum = 0u64
     let start = std.perf.now_ns()
-    for _ in 0u64..run.loops { sum += select(mut pool, rows, budget.black_box(), copy, run.verify)? }
+    for _ in 0u64..run.loops { sum += select(mut pool, rows, budget.black_box(), copy, run.verify.black_box())? }
     report(run, start, sum)?
     if pool.len() != n || pool.ready_accounts() != accounts { fail BenchError.Mismatch }
 }

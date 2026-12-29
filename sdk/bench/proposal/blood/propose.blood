@@ -42,6 +42,12 @@ priv fn candidate(mut pool: starknet.AdmissionPool, rows: [starknet.StoredTransa
     }
     let _ = builder.seal()?
     if builder.count().to_u64() != count { fail BenchError.Mismatch }
+    if verify {
+        for i in 0u64..lease.len() {
+            let .Some(item) = pool.offer(lease, i) else { fail BenchError.Mismatch }
+            if builder.included()[i].hash != item.hash { fail BenchError.Mismatch }
+        }
+    }
     package_frame(builder, verify)?
 }
 
@@ -68,7 +74,7 @@ priv fn propose(run: Run, count: u64, words: u64) needs { std.sys.Stdio }
     let deadline = std.perf.now_ns() + 3600000000000
     let sum = 0u64
     let start = std.perf.now_ns()
-    for _ in 0u64..run.loops { sum += candidate(mut pool, rows, deadline, run.verify)? }
+    for _ in 0u64..run.loops { sum += candidate(mut pool, rows, deadline, run.verify.black_box())? }
     report(run, start, sum)?
     if pool.len() != count || pool.ready_accounts() != std.num.min(1024, count) { fail BenchError.Mismatch }
 }

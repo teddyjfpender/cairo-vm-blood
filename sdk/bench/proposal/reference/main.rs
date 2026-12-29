@@ -32,6 +32,10 @@ MODE is size, encode, decode, id, split, assemble, build, bind or propose. Omit 
 
 fn main() -> Result<()> {
     let args = env::args().skip(1).collect::<Vec<_>>();
+    if args == ["--implementation"] {
+        println!("proposal-reference {}", env!("PERSEVERANCE_REVISION"));
+        return Ok(());
+    }
     if let [wire, direction] = &args[..]
         && wire == "wire"
     {
