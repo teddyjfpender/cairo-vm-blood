@@ -57,6 +57,10 @@ The [runner](run.py) rejects identical binaries, checks the reported program rol
 - **First call** measures a single proposal in a fresh process with a populated pool. The 95th percentile uses the nearest rank across those individual calls. A fresh process incurs first-use costs even after warming other processes.
 - **Sustained reuse** is an independent paced check. Run `build/proposalbench sustain 5400 25` to exercise two simultaneously live owners, incremental publication, retries and receiving for 90 minutes. Each set of four rounds includes 1, 2,048, 4,095 and 4,096 transactions in turn, then pauses for 25 ms. The third round stops at the last offer. Its CSV records cumulative work, elapsed and active time, and RSS. The writer verifies exact reassembly, transaction counts, identities and release of both owners on every round.
 
-## Screening transaction IDs in parallel
+## Preparing transaction IDs in parallel
 
 [preparation.py](preparation.py) measures the optional [worker package](../../consensus/prepare) separately from the two-peer comparison. It computes the real transaction IDs of each replay input at worker limits of 1, 2, 4, 8 and 16. It warms each process once and checks the final vector against every receipt ID. Each limit appears twice in each ordering position over ten runs. The four inputs use 2,000, 80, 60 and 2 iterations respectively, fixed across worker limits. Only hashing into preallocated slots is timed. Decoding, signature checks, execution, process startup and output comparison are outside this measurement. Use it to choose a worker limit for a particular load.
+
+## Check the published comparison
+
+The [validator](verify_results.py) checks the full case order, executable identities, verification digests, number of pairs, alternation, work, timers, memory, medians, dispersion and first-call percentiles. It also checks the ordered ID measurements against the replay inputs and requires byte-for-byte agreement between the two platforms. The [report generator](report.py) builds the tables and chart. Pass `--root DIR` to use local measurements with the same filenames.

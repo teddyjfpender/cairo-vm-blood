@@ -6,6 +6,10 @@ These comparisons isolate parts of a node’s transaction path. The reference is
 
 [![Relative admission throughput for all account counts and depths, in both input orders](results/admission.svg)](results/README.md)
 
+## Proposing a block
+
+The [proposal comparisons](bench/proposal) use the same pinned node. They measure candidate reservation, per-offer decisions, publication through the live progress channel, payload encoding, identification, and stream packing and assembly. Each implementation produces the same complete bytes. A separate [continuous execution check](bench/proposal/EXECUTION.md) applies the native Blood VM to 100 consecutive blocks and checks the proposal order, receipts and net state changes.
+
 ## What each time covers
 
 | Measurement | Work inside the timer | How to interpret it |
@@ -110,7 +114,19 @@ For simulated failures, [checkpoint tests](src/node/storage/checkpoint_tests.blo
 ```sh
 cd sdk
 blood test src/tests/invariants_tests.blood src/node/admission/ready_tests.blood --release --guard --seeds 0:5000
+blood test src/node/admission/candidates_tests.blood consensus/builder/model_tests.blood --release --guard --seeds 0:5000
 blood test src/node/storage/recovery_tests.blood --release --guard --seeds 0:125
 ```
 
-Each recovery seed runs 32 independent histories, starting at 32 times the seed. The two commands above cover 5,000 cases per property and 4,000 recovery histories. Advance the two starting seeds by 5,000 and 125 respectively to extend the ranges. Use `--seed N` or the displayed replay token to reproduce a failure.
+Each recovery seed runs 32 independent histories, starting at 32 times the seed. These commands cover 5,000 cases per property and 4,000 recovery histories. Advance the property starting seeds by 5,000 and the recovery starting seed by 125 to extend the ranges. Use `--seed N` or the displayed replay token to reproduce a failure.
+
+## Extended correctness runs
+
+| Check | Coverage | Oracle |
+| --- | --- | --- |
+| Recovery at `5e378ad5` | 15,625 seeds, 500,000 histories, 5,000,000 simulated crashes | In-memory committed state after each interruption |
+| Five SDK properties | 100,000 seeds per property | Round trips, destructive drain, queue invariants and agreement between two decoders |
+| [Candidate selection](src/node/admission/candidates_tests.blood) at `1d43d375` | 100,000 seeds | A nonce matrix with gaps, ties and varying selection limits |
+| [Streaming](consensus/builder/model_tests.blood) at `e43945b5` | 100,000 seeds | Linear duplicate checks, independent one-shot encoding, delivery retries and replay from retained boundaries |
+
+The extended runs use release guards. Simulated crashes exercise the storage state machine and cannot establish physical drive durability. The selection and streaming runs use the first 100,000 seeds in consecutive groups of 5,000.
