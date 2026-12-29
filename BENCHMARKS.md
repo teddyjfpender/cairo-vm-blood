@@ -6,7 +6,33 @@ SN_MAIN 0.14.4 blocks at heights 20,061,000–20,061,099, including
 374 Invoke V3 transactions and 95 paid reverts. The tested Blood
 worker is identical to the sources in this alpha.
 
-## Modern execution
+## Modern execution against upstream C
+
+The [upstream comparison](blood/results/stock-arm64) uses
+[the C benchmark harness](https://github.com/teddyjfpender/cairo-vm-c/tree/3979b68/blood)
+with the unmodified upstream C core at `e898199`. Times are median
+milliseconds on prepared inputs. The last column is the median paired
+difference in elapsed time, Blood minus C. The other C comparison
+below ran at a different time. Host load varied across the trials, so
+compare engines within each row.
+
+| Workers | Pass | Blood | C | Perseverance | Blood wins vs C | Paired difference |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| 1 | First | 177.730 | 168.173 | 817.927 | 0/6 | +9.402 |
+| 1 | Repeated | 166.639 | 151.715 | 874.030 | 0/2 | +14.925 |
+| 4 | First | 178.750 | 151.883 | 700.137 | 1/6 | +21.226 |
+| 4 | Repeated | 115.982 | 95.131 | 605.452 | 0/2 | +20.851 |
+| 8 | First | 142.410 | 129.040 | 666.570 | 0/6 | +15.349 |
+| 8 | Repeated | 167.074 | 153.063 | 886.479 | 0/2 | +14.011 |
+
+The same suite exercised the upstream CPU alongside the additional
+regular and compact C workers. Blood led upstream C in 83/96 cases,
+the fastest available C configuration in 65/96 and Perseverance in
+96/96. The strict comparison reports 56 slower medians, including
+overlapping groups. The serial CLI used 136.38 MiB peak RSS compared
+to 333.51 MiB in the original Blood worker.
+
+## Modern execution against optimized C
 
 The [raw trials](blood/results/merged-arm64) used the optimized C
 comparison build containing upstream PRs #46 and #48 at

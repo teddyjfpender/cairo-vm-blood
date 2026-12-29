@@ -15,6 +15,7 @@ from unittest import TestCase, main
 from unittest.mock import patch
 
 import chain
+from stack.prepare import operand, PRIME
 
 
 def transaction(nonce):
@@ -62,6 +63,16 @@ def expected_words():
 
 
 class Adapter(TestCase):
+    def test_casm_immediates(self):
+        self.assertEqual(operand({"Immediate": "0xF"}), (2 << 16, 15))
+        self.assertEqual(operand({"Immediate": "-0x2"}), (2 << 16, PRIME - 2))
+        expr = {"BinOp": {"op": "Add", "a": {"register": "AP", "offset": -1},
+                          "b": {"Immediate": "0x10"}}}
+        self.assertEqual(operand(expr), ((6 << 16) | 32767, 16))
+        for invalid in ("0x", "1", "+0x1", "0x2 ", "0x_1"):
+            with self.assertRaises(ValueError):
+                operand({"Immediate": invalid})
+
     def setUp(self):
         temp = TemporaryDirectory()
         self.addCleanup(temp.cleanup)
