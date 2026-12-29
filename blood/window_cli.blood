@@ -1,0 +1,176 @@
+namespace cairo
+
+priv fn window_json(s: WindowState, height: u64, bill: ChargeBill, aliases: [AliasEdit], include: bool) -> std.bytes.Bytes {
+    let b = mainnet_fields(s.run, height, bill)
+    if !s.messages.is_empty() {
+        b.push_str(",\"l1\":${bill.l1},\"messages\":[")
+        for i in 0..s.messages.len() {
+            if i != 0 { b.push_str(",") }
+            let message = s.messages[i]
+            b.push_str("[")
+            json_felt(mut b, message.sender)
+            b.push_str(",")
+            json_felt(mut b, message.to)
+            b.push_str(",")
+            json_list(mut b, message.payload)
+            b.push_str("]")
+        }
+        b.push_str("]")
+    }
+    let flag = if s.reverted { "true" } else { "false" }
+    b.push_str(",\"reverted\":$flag,\"deployed\":[")
+    for i in s.base..s.changes.len() {
+        if i > s.base { b.push_str(",") }
+        json_list(mut b, [s.changes[i].address, s.changes[i].hash])
+    }
+    b.push_str("],\"failure\":[")
+    for j in 0..s.panics.len() {
+        let frame = s.panics[s.panics.len() - 1 - j]
+        if j != 0 { b.push_str(",") }
+        b.push_str("[")
+        json_felt(mut b, frame.address)
+        b.push_str(",")
+        json_felt(mut b, frame.hash)
+        b.push_str(",")
+        json_felt(mut b, frame.selector)
+        b.push_str(",")
+        json_list(mut b, frame.words)
+        b.push_str("]")
+    }
+    if include {
+        b.push_str("],\"aliases\":[")
+        for i in 0..aliases.len() {
+            if i != 0 { b.push_str(",") }
+            json_list(mut b, [aliases[i].key, aliases[i].value])
+        }
+    }
+    b.push_str("]}\n")
+    b
+}
+
+priv fn start_next(mut s: WindowState, block: WindowBlock, i: u64) fails { Fault } {
+    // A rejected nonce or missing account can fail before the first
+    // instruction. Never attribute it to the previous transaction.
+    s.image = 0
+    s.pc = 0
+    s.hint = 0
+    s.op = felt(0)
+    s.run.host.steps = 0
+    let tx = block.items[i]
+    let j = block.previous[i]
+    if j != i {
+        let previous = block.items[j]
+        if previous.nonce == std.u64.MAX || previous.nonce + 1 != tx.previous { fail .Transaction }
+    }
+    s.base = s.changes.len()
+    s.reverted = false
+    s.sierra = 0
+    s.charged_steps = 0
+    s.arenas = 0
+    s.ranges96 = 0
+    s.add_mods = 0
+    s.mul_mods = 0
+    s.panics.clear()
+    s.messages.clear()
+    s.run.meter = VmCharge {}
+    s.run.calls.clear()
+    s.run.host.sender = tx.account
+    s.run.host.nonce = tx.previous
+    s.run.host.calls = 0
+    s.run.host.syscalls = 0
+    s.run.host.ranges = 0
+    s.run.host.ec = 0
+    s.run.host.hashes = 0
+    s.run.host.permutations = 0
+    s.run.host.bitwise = 0
+    s.run.host.arenas = 0
+    s.run.host.ranges96 = 0
+    s.run.host.add_mods = 0
+    s.run.host.mul_mods = 0
+    s.run.host.writes.clear()
+    s.run.host.events.clear()
+}
+
+priv fn record_alias_inputs(s: WindowState, account: Felt, mut keys: Vec<AliasKey>, mut journal: Vec<Change>) {
+    keys.push(AliasKey { owner: account, key: felt(0) })
+    for j in s.base..s.changes.len() { keys.push(AliasKey { owner: s.changes[j].address, key: felt(0) }) }
+    for w in s.run.host.writes { journal.push(w) }
+}
+
+priv fn window_cli(args: [str]) needs { std.tasks.Tasks, std.sys.Random, std.sys.Fs, std.sys.Stdio } fails { Fault, std.sys.IoError } {
+    if args.len() < 3 || args.len() > 5 { fail .Operand }
+    let rounds = decimal(args[2])?
+    if rounds == 0 || rounds > 1000 { fail .Limit }
+    let fast = args.len() == 3 || mode(args[3])?
+    let width = if args.len() == 5 { decimal(args[4])? } else { 1 }
+    if width == 0 || width > 8 || (!fast && width != 1) { fail .Limit }
+    let r = read_image(args[1])?
+    let e = read_registry(mut r, fast, false)?
+    let pool = new_pool(mut e, width)
+    let count = reader_size(mut r, 1024)?
+    let blocks: Vec<WindowBlock> = []
+    for _ in 0..count { blocks.push(read_window(mut r)?) }
+    if count == 0 || !finished(mut r) { fail .Operand }
+    r.data = ""
+    let roots: Vec<Root> = []
+    let prefixes: Vec<CalldataPrefix> = []
+    for k in 0..count {
+        let input = std.bytes.Bytes.new()
+        if std.sys.Stdio.read_in(mut input)? != 1 || input.view_of()[0] != (k & 255).to_u8() { fail .Operand }
+        let block = blocks[k]
+        let height = block.items[0].height
+        if height < 10 { fail .Operand }
+        let expected: Vec<std.bytes.Bytes> = []
+        let times: Vec<u64> = []
+        let fault = false
+        for round in 0..rounds {
+            let run = mainnet_host(block.items[0], felt(0), felt(0), e.token, fast)?
+            let s = WindowState { run: move run, bindings: block.bindings.clone(), changes: [], panics: [] }
+            let journal: Vec<Change> = []
+            let keys: Vec<AliasKey> = []
+            let edits: Vec<AliasEdit> = []
+            let elapsed = 0u64
+            let begin = std.perf.now_ns()
+            let .Ok(bytes) = try std.sys.Random.bytes(32) else { fail .Hint }
+            for j in 0u64..4 { s.run.host.seed[j] = std.bytes.load_u64_le(bytes, 8 * j) }
+            s.run.host.roots = move roots
+            s.run.host.prefixes = move prefixes
+            set_slot(mut s.run.host, felt(1), felt(height - 10), block.items[0].history)?
+            for i in 0..block.items.len() {
+                let result = try ordered_tx(mut e, mut pool, mut s, block, i)
+                let last = i + 1 == block.items.len() && e.aliases
+                if result is .Ok(_) && e.aliases {
+                    record_alias_inputs(s, block.items[i].account, mut keys, mut journal)
+                    if last { edits = allocate_aliases(mut s.run.host, journal, mut keys)? }
+                }
+                elapsed += std.perf.now_ns() - begin
+                match result {
+                    .Err(err) => {
+                        if round != 0 { fail .Assertion }
+                        let b = std.bytes.Bytes.new()
+                        b.push_str("{\"fault\":${err.code()},\"tx\":$i,\"image\":${s.image},\"pc\":${s.pc},\"hint\":${s.hint},\"steps\":${s.run.host.steps},\"op\":")
+                        json_felt(mut b, s.op)
+                        b.push_str("}\n")
+                        std.sys.Stdio.write_out(b.view_of())?
+                        for j in 0..e.meta.len() { e.meta[j].busy = false }
+                        fault = true
+                    },
+                    .Ok(bill) => {
+                        let json = window_json(s, height, bill, edits, last)
+                        if round == 0 {
+                            std.sys.Stdio.write_out(json.view_of())?
+                            expected.push(move json)
+                        } else if json.view_of() != expected[i].view_of() { fail .Assertion }
+                    },
+                }
+                if fault { break }
+                begin = std.perf.now_ns()
+            }
+            roots = std.mem.take(mut s.run.host.roots)
+            prefixes = std.mem.take(mut s.run.host.prefixes)
+            if fault { break }
+            times.push(elapsed + (std.perf.now_ns() - begin))
+        }
+        for ns in times { std.sys.Stdio.write_out("$ns\n")? }
+    }
+}
