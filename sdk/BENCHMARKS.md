@@ -8,7 +8,7 @@ These comparisons isolate parts of a node’s transaction path. The reference is
 
 ## Proposing a block
 
-The [proposal comparisons](bench/proposal) use the same pinned node. They measure candidate reservation, per-offer decisions, publication through the live progress channel, payload encoding, identification, and stream packing and assembly. Each implementation produces the same complete bytes. A separate [continuous execution check](bench/proposal/EXECUTION.md) applies the native Blood VM to 100 consecutive blocks and checks the proposal order, receipts and net state changes.
+The [proposal comparisons](bench/proposal) use the same pinned node. They measure candidate reservation, per-offer decisions, publication through the live progress channel, payload encoding, identification, and stream packing and assembly. The [one-command comparison](bench#run-a-proposal-comparison) verifies output equality before timing. Additional untimed runs used `--random-fill 2048` on each peer for 2,063 shapes in each fill mode. The mixed-payload checker with `--cases 1000 --seed 20261229` verified 1,000 original frames and 3,000 required refusals. Of 1,000 additional one-byte changes, the peers agreed on 873 acceptances and 127 refusals. A separate [continuous execution check](bench/proposal/EXECUTION.md) applies the native Blood VM to 100 consecutive blocks and checks the proposal order, receipts and net state changes.
 
 ## What each time covers
 

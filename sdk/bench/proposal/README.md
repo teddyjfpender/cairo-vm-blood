@@ -32,6 +32,8 @@ The integrated case uses synthetic Invoke V3 transactions, ready IDs and signatu
 
 ## Reproduce
 
+For a [single Make command](../#run-a-proposal-comparison), set absolute paths and run `make -C sdk proposal-compare PERSEVERANCE="$ref" ORACLE="$ORACLE"`. It writes to `build/sdk/results/`. To run the steps separately, follow the procedure below.
+
 Use the [pinned peer setup](reference/README.md#reproduce), Python 3.11 or later, Blood 0.0.25 and the [cairo-vm-lean archive](../../BENCHMARKS.md#mainnet-archive). Set `ref` to the clean Perseverance checkout and `ORACLE` to the oracle directory. Run the following from the repository root.
 
 ```sh

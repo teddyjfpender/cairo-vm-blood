@@ -40,6 +40,26 @@ docker cp "$box:/home/ubuntu/blood/$rev/disk.json" build/linux-disk.json
 
 Both executables run in the same guest directory with `TMPDIR=/tmp` on the guest’s writable Linux filesystem. For full samples use the [paired CLI protocol](../README.md#protocol) and the [disk workload](../disk/README.md#workload). Run the two peers sequentially once compilation finishes. Match row count, calldata, barrier cadence and verification output. Keep unsynchronized samples separate from explicit barriers.
 
+## Measure proposal building
+
+Use the same container after running `blood.sh` and before removing it. Start with the [pinned mainnet archive](../../../BENCHMARKS.md#mainnet-archive) and set `ORACLE` to the path ending in `tools/oracle`. The Make target builds the two proposal executables in the guest and checks them before taking samples. Pass the source revision explicitly because the archive contains no Git metadata.
+
+```sh
+docker cp "$ORACLE/fixtures/windows/20061000-20061999.json.gz" "$box:/home/ubuntu/blood/$rev/blocks.json.gz"
+docker exec "$box" sh -ec '
+    export PATH="$HOME/blood/toolchain:$HOME/.cargo/bin:$PATH"
+    cd "blood/$1"
+    make -C sdk proposal-compare PERSEVERANCE="$HOME/perseverance" \
+        ORACLE="$PWD/blocks.json.gz" PROPOSAL_WORK="$HOME/build" SDK_REVISION="$1"
+' sh "$rev"
+for file in proposals preparation
+do
+    docker cp "$box:/home/ubuntu/blood/$rev/build/sdk/results/$file.json" "build/$file-linux.json"
+done
+```
+
+Keep the [measurement protocols](../../proposal#what-one-operation-does) the same across systems. Run the disk and proposal comparisons one after the other. The CPU quota limits available execution time even if the reported processor count is higher.
+
 ## Check Linux barrier calls separately
 
 This optional check traces only `fsync` and `fdatasync` on its own test processes. Run as the same unprivileged user in the fresh container. Ubuntu's package is unpacked in a dedicated scratch directory. If the container runtime prevents tracing, skip this diagnostic. It requires no elevated container permissions on the tested host.

@@ -49,3 +49,31 @@ proposal-build:
 
 proposal-check: proposal-build
 	$(PYTHON) -B bench/proposal/reference/check.py ../build/proposalbench
+
+# Optional interop and timing jobs. The application SDK needs no Rust toolchain.
+.PHONY: proposal-reference proposal-interop proposal-compare
+PROPOSAL_RESULTS ?= ../build/sdk/results
+PROPOSAL_WORK ?= ../build/sdk/perseverance
+PROPOSAL_REV_ARG = $(if $(SDK_REVISION),--revision "$(SDK_REVISION)")
+PROPOSAL_ARGS ?= --pairs 10 --first-pairs 40 --target-ms 100
+ifndef PROPOSAL_PEER
+PROPOSAL_PEER = $(PROPOSAL_WORK)/target/release/proposal-reference
+proposal-reference:
+	@test -n "$(PERSEVERANCE)" || { echo 'Set PERSEVERANCE to the pinned node checkout or supply PROPOSAL_PEER' >&2; exit 1; }
+	$(PYTHON) -B bench/proposal/reference/build.py "$(PERSEVERANCE)" --out-dir "$(PROPOSAL_WORK)"
+else
+proposal-reference:
+	@test -x "$(PROPOSAL_PEER)" || { echo 'PROPOSAL_PEER must point to a built reference' >&2; exit 1; }
+endif
+
+proposal-interop: proposal-build proposal-reference
+	$(PYTHON) -B bench/proposal/reference/check.py "$(PROPOSAL_PEER)" $(if $(PERSEVERANCE),--checkout "$(PERSEVERANCE)") --random-fill 56
+	$(PYTHON) -B bench/proposal/reference/check.py ../build/proposalbench $(if $(PERSEVERANCE),--checkout "$(PERSEVERANCE)") --random-fill 56
+	$(PYTHON) -B bench/proposal/check_payload.py "$(PROPOSAL_PEER)"
+	$(PYTHON) -B bench/proposal/check_stream.py "$(PROPOSAL_PEER)"
+	$(PYTHON) -B bench/proposal/replay.py "$(ORACLE)" "$(PROPOSAL_PEER)" ../build/proposalbench
+
+proposal-compare: proposal-interop
+	$(PYTHON) -B bench/proposal/run.py --peer "$(PROPOSAL_PEER)" --archive "$(ORACLE)" \
+	    $(PROPOSAL_ARGS) $(PROPOSAL_REV_ARG) --out "$(PROPOSAL_RESULTS)/proposals.json"
+	$(PYTHON) -B bench/proposal/preparation.py "$(ORACLE)" $(PROPOSAL_REV_ARG) --out "$(PROPOSAL_RESULTS)/preparation.json"
