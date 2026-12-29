@@ -1,0 +1,65 @@
+// Temporary, one row per write. The optional explicit barrier includes the
+// final partial group. Check every recovered row after the timer stops.
+namespace sdkbench
+
+priv fn save_rows(path: str, input: [starknet.StoredTransaction], barrier: u64) -> u64
+    needs { std.sys.Fs } fails { starknet.JournalError, std.sys.IoError } {
+    let net = network()
+    let log = starknet.Journal.open(path, net)?
+    defer log.close_quiet()
+    let batch = starknet.JournalBatch.new()
+    let n = input.len()
+    let start = std.perf.now_ns()
+    for i in 0u64..n {
+        batch.clear()
+        batch.put(input[i], starknet.felt(0))?
+        let sync = barrier != 0 && ((i + 1) % barrier == 0 || i + 1 == n)
+        let _ = log.append(mut batch, if sync { .Stable } else { .Buffered })?
+    }
+    std.perf.now_ns() - start
+}
+
+priv fn read_rows(path: str, input: [starknet.StoredTransaction], verify: bool)
+    needs { std.sys.Fs, std.sys.Stdio }
+    fails { BenchError, starknet.JournalError, starknet.StoreError, std.sys.IoError } {
+    let net = network()
+    let log = starknet.Journal.open(path, net)?
+    defer log.close_quiet()
+    let batch = starknet.JournalBatch.new()
+    let count = 0u64
+    while log.replay(mut batch, .Strict)? {
+        if count >= input.len() || batch.len() != 1 { fail BenchError.Mismatch }
+        let reader = batch.reader()
+        let .Some(.Put(nonce, row)) = reader.next()? else { fail BenchError.Mismatch }
+        let actual = row.encode()?
+        let expected = input[count].encode()?
+        if !starknet.iszero(nonce) || actual.key != expected.key || actual.value != expected.value {
+            fail BenchError.Mismatch
+        }
+        if verify { output_row(actual)? }
+        count += 1
+    }
+    if count != input.len() { fail BenchError.Mismatch }
+}
+
+priv fn disk(verify: bool, rows: u64, words: u64, barrier: u64)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio }
+    fails { BenchError, starknet.JournalError, starknet.StoreError, std.sys.IoError } {
+    if rows == 0 || rows > 65536 || words > 4096 { fail BenchError.Arguments }
+    let template = store_input(words, 251)?
+    let encoded = template.encode()?
+    let bytes = rows * (encoded.key.len() + encoded.value.len())
+    if bytes > 16777216 { fail BenchError.Arguments }
+    let input = Vec.with_capacity<starknet.StoredTransaction>(rows)
+    for i in 1u64..rows + 1 {
+        let row = template.clone()
+        row.hash.a = i
+        input.push(move row)
+    }
+    let dir = std.test.TempDir.with_prefix("starknet-bench-")?
+    defer dir.close_quiet()
+    let path = dir.join("mempool.log")?
+    let ns = save_rows(path, input, barrier)?
+    read_rows(path, input, verify)?
+    if !verify { std.sys.Stdio.write_out("$ns $bytes\n")? }
+}

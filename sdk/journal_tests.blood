@@ -1,0 +1,127 @@
+namespace starknet
+
+priv fn journal_roundtrip(path: str) needs { std.sys.Fs } fails { JournalError, std.sys.IoError } {
+    let net = test_relay_network()
+    let batch = JournalBatch.new()
+    {
+        let log = Journal.open(path, net)?
+        defer log.close_quiet()
+        batch.put(example_row(77), felt(1))?
+        batch.remove(felt(7))?
+        batch.advance(felt(11), felt(9))?
+        assert log.append(mut batch, .Stable)? == 1
+        assert log.stable_sequence() == 1 && log.sequence() == 1
+        batch.clear()
+        batch.remove(felt(11))?
+        assert log.append(mut batch, .Buffered)? == 2
+        assert log.stable_sequence() == 1 && log.sequence() == 2
+    }
+    let reopened = Journal.open(path, net)?
+    defer reopened.close_quiet()
+    assert reopened.replay_pending()
+    assert reopened.replay(mut batch, .Strict)?
+    assert batch.len() == 3
+    let reader = batch.reader()
+    let .Some(.Put(nonce, row)) = reader.next()? else { fail JournalError.Format }
+    assert nonce == felt(1) && row.arrived_at == 77 && row.hash == felt(7)
+    assert reader.next()? is .Some(.Remove(hash)) && hash == felt(7)
+    assert reader.next()? is .Some(.Advance(sender, next)) && sender == felt(11) && next == felt(9)
+    assert reader.next()? is .None
+    assert reopened.replay(mut batch, .Strict)?
+    assert !reopened.replay_pending() && reopened.sequence() == 2
+    assert !reopened.replay(mut batch, .Strict)?
+}
+
+test "journal reopens a locked file, replays a group and tracks explicit barriers" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("starknet-journal-")?
+        defer dir.close_quiet()
+        journal_roundtrip(dir.join("mempool.log")?)?
+    }
+}
+
+priv fn open_and_close(path: str, net: RelayNetwork) needs { std.sys.Fs }
+    fails { JournalError, std.sys.IoError } {
+    let log = Journal.open(path, net)?
+    log.close()?
+}
+
+test "journal recovery preserves complete frames at every final-byte cut" {
+    provide { std.sim.SimDisk, std.sys.SimFs } {
+        let net = test_relay_network()
+        let path = "/mempool"
+        let batch = JournalBatch.new()
+        let checkpoint = 0u64
+        {
+            let log = Journal.open(path, net)?
+            defer log.close_quiet()
+            batch.remove(felt(1))?
+            let _ = log.append(mut batch, .Stable)?
+            checkpoint = log.size()
+            batch.clear()
+            batch.put(example_row(44), felt(0))?
+            batch.advance(felt(9), felt(3))?
+            let _ = log.append(mut batch, .Stable)?
+            let other: Option<()> = try { open_and_close(path, net)? }
+            assert other.is_none()
+        }
+        let wrong = test_relay_network()
+        wrong.chain[0] ^= 1
+        let mismatch: Option<()> = try { open_and_close(path, wrong)? }
+        assert mismatch.is_none()
+        let full = std.sys.Fs.read(path)?
+        for cut in checkpoint + 1..full.len() {
+            let data = full.clone()
+            data.truncate(cut)
+            std.sys.Fs.write(path, data)?
+            let log = Journal.open(path, net)?
+            defer log.close_quiet()
+            assert log.replay(mut batch, .Strict)?
+            let strict: Option<bool> = try { log.replay(mut batch, .Strict)? }
+            assert strict.is_none() && log.size() == cut
+            assert !log.replay(mut batch, .RepairIncomplete)?
+            assert log.repaired_bytes() == cut - checkpoint && log.size() == checkpoint
+            assert log.sequence() == 1 && !log.replay_pending()
+        }
+        for at in [checkpoint, checkpoint + 4, checkpoint + 14, checkpoint + 24, full.len() - 1] {
+            let corrupt = full.clone()
+            corrupt[at] ^= 1
+            std.sys.Fs.write(path, corrupt)?
+            let log = Journal.open(path, net)?
+            defer log.close_quiet()
+            let premature: Option<u64> = try { log.append(mut batch, .Stable)? }
+            assert premature.is_none()
+            assert log.replay(mut batch, .Strict)?
+            let invalid: Option<bool> = try { log.replay(mut batch, .RepairIncomplete)? }
+            assert invalid.is_none() && log.repaired_bytes() == 0
+            assert log.size() == full.len()
+        }
+    }
+}
+
+test "journal full disk poisons the handle and stable frames survive simulated crashes" {
+    for seed in 0u64..32 {
+        provide { std.sim.SimDisk, std.sys.SimFs } {
+            let net = test_relay_network()
+            let path = "/mempool"
+            let batch = JournalBatch.new()
+            {
+                let log = Journal.open(path, net)?
+                defer log.close_quiet()
+                batch.remove(felt(1))?
+                let _ = log.append(mut batch, .Stable)?
+                std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: log.size() })
+                let blocked: Option<u64> = try { log.append(mut batch, .Stable)? }
+                assert blocked.is_none() && log.stable_sequence() == 1
+                std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0 })
+                let unsafe_retry: Option<u64> = try { log.append(mut batch, .Buffered)? }
+                assert unsafe_retry.is_none()
+            }
+            std.sim.Disk.crash(seed)
+            let log = Journal.open(path, net)?
+            defer log.close_quiet()
+            assert log.replay(mut batch, .Strict)?
+            assert !log.replay(mut batch, .Strict)? && log.sequence() == 1
+        }
+    }
+}

@@ -1,0 +1,156 @@
+// Each log frame is a group of operations. A complete frame is the smallest
+// recovery unit. All integers except field words are little-endian.
+namespace starknet
+
+pub const JOURNAL_MAX_FRAME: u64 = 67108864
+pub const JOURNAL_MAX_CHANGES: u64 = 65536
+priv const FRAME_HEADER: u64 = 28
+priv const FRAME_MAGIC: u32 = 0x314b4c42
+
+@derive(Copy, Eq, Show)
+pub enum JournalError {
+    WrongNetwork, Format, Checksum, Sequence, IncompleteTail, Limit, Empty,
+    ReplayRequired, WriteFailed, InvalidRow, InvalidFelt, InvalidPath
+}
+
+pub enum JournalChange {
+    Put(Felt, StoredTransaction), Remove(Felt), Advance(Felt, Felt)
+}
+
+/// Reset after append to reuse both the frame allocation and codec scratch.
+pub struct JournalBatch {
+    priv data: std.bytes.Bytes
+    priv scratch: StoreRow
+    priv count: u64 = 0
+}
+
+pub fn JournalBatch.new() -> JournalBatch {
+    let data = std.bytes.Bytes.with_capacity(1024)
+    data.resize(FRAME_HEADER, 0)
+    JournalBatch { data: move data, scratch: StoreRow.new() }
+}
+
+pub fn JournalBatch.clear(mut batch: JournalBatch) {
+    batch.data.resize(FRAME_HEADER, 0)
+    batch.count = 0
+}
+
+pub fn JournalBatch.len(batch: JournalBatch) -> u64 { batch.count }
+
+pub fn JournalBatch.bytes(batch: JournalBatch) -> u64 { batch.data.len() }
+
+priv fn room(batch: JournalBatch, n: u64) fails { JournalError } {
+    if batch.count >= JOURNAL_MAX_CHANGES || n > JOURNAL_MAX_FRAME - batch.data.len() { fail .Limit }
+}
+
+priv fn journal_felt(mut data: std.bytes.Bytes, word: Felt) {
+    data.push_u64_be(word.d)
+    data.push_u64_be(word.c)
+    data.push_u64_be(word.b)
+    data.push_u64_be(word.a)
+}
+
+/// Store a full database key and value alongside the nonce observed when
+/// the sender first entered the pool. No state changes on encoding failure.
+pub fn JournalBatch.put(mut batch: JournalBatch, row: StoredTransaction, nonce: Felt)
+    fails { JournalError } {
+    if !canonical(nonce) { fail .InvalidFelt }
+    if (try row.encode_into(mut batch.scratch)).is_err() { fail .InvalidRow }
+    let n = 37 + batch.scratch.key.len() + batch.scratch.value.len()
+    room(batch, n)?
+    batch.data.reserve(n)
+    batch.data.push_byte(1)
+    journal_felt(mut batch.data, nonce)
+    batch.data.push_u32_le(batch.scratch.value.len().to_u32())
+    batch.data.push_bytes(batch.scratch.key)
+    batch.data.push_bytes(batch.scratch.value)
+    batch.count += 1
+}
+
+pub fn JournalBatch.remove(mut batch: JournalBatch, hash: Felt) fails { JournalError } {
+    if !canonical(hash) { fail .InvalidFelt }
+    room(batch, 33)?
+    batch.data.push_byte(2)
+    journal_felt(mut batch.data, hash)
+    batch.count += 1
+}
+
+pub fn JournalBatch.advance(mut batch: JournalBatch, sender: Felt, nonce: Felt) fails { JournalError } {
+    if !canonical(sender) || !canonical(nonce) { fail .InvalidFelt }
+    room(batch, 65)?
+    batch.data.push_byte(3)
+    journal_felt(mut batch.data, sender)
+    journal_felt(mut batch.data, nonce)
+    batch.count += 1
+}
+
+priv fn seal_frame(mut batch: JournalBatch, seq: u64) fails { JournalError } {
+    if batch.count == 0 { fail .Empty }
+    let data_crc = std.hash.crc32c(batch.data.view_of()[FRAME_HEADER..])
+    let len = batch.data.len()
+    batch.data.put_u32_le(0, FRAME_MAGIC)
+    batch.data.put_u32_le(4, len.to_u32())
+    batch.data.put_u64_le(8, seq)
+    batch.data.put_u32_le(16, batch.count.to_u32())
+    batch.data.put_u32_le(20, data_crc)
+    let header_crc = std.hash.crc32c(batch.data.view_of()[..24])
+    batch.data.put_u32_le(24, header_crc)
+}
+
+priv fn frame_size(header: [u8], seq: u64) -> (u64, u64) fails { JournalError } {
+    if header.len() != FRAME_HEADER { fail .IncompleteTail }
+    if std.bytes.load_u32_le(header, 0) != FRAME_MAGIC { fail .Format }
+    if std.bytes.load_u32_le(header, 24) != std.hash.crc32c(header[..24]) { fail .Checksum }
+    if std.bytes.load_u64_le(header, 8) != seq { fail .Sequence }
+    let size = std.bytes.load_u32_le(header, 4).to_u64()
+    let count = std.bytes.load_u32_le(header, 16).to_u64()
+    if count == 0 || count > JOURNAL_MAX_CHANGES || size > JOURNAL_MAX_FRAME ||
+       size < FRAME_HEADER + count * 33 { fail .Limit }
+    (size, count)
+}
+
+@derive(Copy)
+pub struct JournalReader {
+    priv data: [u8]
+    priv at: u64 = FRAME_HEADER
+    priv left: u64
+}
+
+pub fn JournalBatch.reader(batch: JournalBatch) -> JournalReader {
+    JournalReader { data: batch.data, left: batch.count }
+}
+
+/// Decode a single change. A malformed row never advances the reader.
+pub fn JournalReader.next(mut r: JournalReader) -> Option<JournalChange> fails { JournalError } {
+    if r.left == 0 { return .None }
+    if r.data.len() - r.at < 33 { fail .Format }
+    let p = r.at
+    let word = read_relay_hash(r.data, p + 1)
+    if !canonical(word) { fail .InvalidFelt }
+    let end = p + 33
+    let op: JournalChange = match r.data[p] {
+        1 => {
+            if r.data.len() - end < 5 { fail .Format }
+            let value_len = std.bytes.load_u32_le(r.data, end).to_u64()
+            let key = end + 4
+            let value = key + r.data[key].to_u64() + 1
+            if value > r.data.len() || value_len > r.data.len() - value { fail .Format }
+            end = value + value_len
+            let .Ok(row) = try decode_store_row(r.data[key..value], r.data[value..end]) else { fail .InvalidRow }
+            .Put(word, move row)
+        }
+        2 => .Remove(word)
+        3 => {
+            if r.data.len() - end < 32 { fail .Format }
+            let nonce = read_relay_hash(r.data, end)
+            if !canonical(nonce) { fail .InvalidFelt }
+            end += 32
+            .Advance(word, nonce)
+        }
+        _ => { fail .Format }
+    }
+    if r.left == 1 && end != r.data.len() { fail .Format }
+    r.at = end
+    r.left -= 1
+    .Some(move op)
+}

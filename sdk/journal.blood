@@ -1,0 +1,158 @@
+// Single-writer log. Host access is supplied by the caller through std.sys.Fs.
+// Each complete, checksummed frame is recoverable independently in sequence.
+namespace starknet
+
+priv const FILE_HEADER: u64 = 92
+
+@derive(Copy, Eq, Show)
+pub enum TailPolicy { Strict, RepairIncomplete }
+
+@derive(Copy, Eq, Show)
+pub enum Durability { Buffered, Ordered, Stable }
+
+/// The descriptor cannot be copied or dropped without closing it.
+pub linear struct Journal {
+    priv fd: std.os.Fd
+    priv offset: u64 = FILE_HEADER
+    priv size: u64
+    priv sequence: u64 = 0
+    priv stable: u64 = 0
+    priv failed: bool = false
+    priv repaired: u64 = 0
+}
+
+priv fn journal_header(net: RelayNetwork) -> Vec<u8> {
+    let bytes = Vec.with_capacity_u8(FILE_HEADER)
+    bytes.push_bytes("SNBJ")
+    bytes.push_u32_le(1)
+    bytes.push_bytes(net.genesis)
+    bytes.push_bytes(net.chain)
+    let crc = std.hash.crc32c(bytes)
+    bytes.push_u32_le(crc)
+    move bytes
+}
+
+priv fn initialize_journal(fd: std.os.Fd, path: str, net: RelayNetwork, size: u64)
+    needs { std.sys.Fs } fails { JournalError, std.sys.IoError } {
+    let header = journal_header(net)
+    if size == 0 {
+        if std.sys.Fs.write_at(fd, 0, header)? != FILE_HEADER { fail JournalError.WriteFailed }
+        std.sys.Fs.sync(fd, .Stable)?
+        let parent = std.path.parent(path) ?? "."
+        let dir = if parent.is_empty() { std.path.OsPath.from_str(".") } else { std.path.OsPath.from_str(parent) }
+        std.sys.Fs.sync_dir_os(dir)?
+        return
+    }
+    if size < FILE_HEADER { fail JournalError.Format }
+    let data = std.bytes.Bytes.with_capacity(FILE_HEADER)
+    if std.sys.Fs.read_at(fd, 0, FILE_HEADER, mut data)? != FILE_HEADER { fail JournalError.Format }
+    let bytes = data.view_of()
+    if !std.bytes.eq(bytes[..8], header[..8]) { fail JournalError.Format }
+    if std.hash.crc32c(bytes[..88]) != std.bytes.load_u32_le(bytes, 88) { fail JournalError.Checksum }
+    if !std.bytes.eq(bytes, header) { fail JournalError.WrongNetwork }
+}
+
+/// Use one private file per network, directory and writer. Existing frames
+/// must be replayed before the first append. lock() is nonblocking.
+pub fn Journal.open(path: str, network: RelayNetwork) -> Journal
+    needs { std.sys.Fs } fails { JournalError, std.sys.IoError } {
+    if path.is_empty() { fail JournalError.InvalidPath }
+    let file = std.path.OsPath.from_str(path)
+    let fd = std.sys.Fs.open_mode_os(file, .ReadWriteCreateNoFollow, 0o600)?
+    errdefer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.lock(fd, .ExclusiveNonBlocking)?
+    let stat = std.sys.Fs.stat_fd(fd)?
+    if !(stat.kind is .File) { fail JournalError.InvalidPath }
+    initialize_journal(fd, path, network, stat.len)?
+    Journal { fd: move fd, size: if stat.len == 0 { FILE_HEADER } else { stat.len } }
+}
+
+pub fn Journal.sequence(log: Journal) -> u64 { log.sequence }
+
+pub fn Journal.stable_sequence(log: Journal) -> u64 { log.stable }
+
+pub fn Journal.size(log: Journal) -> u64 { log.size }
+
+pub fn Journal.repaired_bytes(log: Journal) -> u64 { log.repaired }
+
+pub fn Journal.replay_pending(log: Journal) -> bool { log.offset != log.size }
+
+priv fn repair_journal(mut log: Journal, tail: TailPolicy) -> bool
+    needs { std.sys.Fs } fails { JournalError, std.sys.IoError } {
+    if tail == .Strict { fail JournalError.IncompleteTail }
+    log.failed = true
+    std.sys.Fs.truncate(log.fd, log.offset)?
+    std.sys.Fs.sync(log.fd, .Stable)?
+    log.repaired = log.size - log.offset
+    log.size = log.offset
+    log.stable = log.sequence
+    log.failed = false
+    false
+}
+
+/// Read the next whole frame. Only an incomplete final header or body can
+/// be truncated, and only by an explicit repair request. A complete frame
+/// with a bad checksum or sequence number always fails closed.
+pub fn Journal.replay(mut log: Journal, mut batch: JournalBatch, tail: TailPolicy) -> bool
+    needs { std.sys.Fs } fails { JournalError, std.sys.IoError } {
+    if log.failed { fail JournalError.WriteFailed }
+    batch.clear()
+    errdefer batch.clear()
+    let left = log.size - log.offset
+    if left == 0 { return false }
+    if left < FRAME_HEADER { return repair_journal(mut log, tail)? }
+    batch.data.clear()
+    if std.sys.Fs.read_at(log.fd, log.offset, FRAME_HEADER, mut batch.data)? != FRAME_HEADER {
+        fail JournalError.Format
+    }
+    let (n, count) = frame_size(batch.data, log.sequence + 1)?
+    if n > left { return repair_journal(mut log, tail)? }
+    if std.sys.Fs.read_at(log.fd, log.offset + FRAME_HEADER, n - FRAME_HEADER, mut batch.data)? != n - FRAME_HEADER {
+        fail JournalError.Format
+    }
+    let expected = std.bytes.load_u32_le(batch.data, 20)
+    if std.hash.crc32c(batch.data.view_of()[FRAME_HEADER..]) != expected { fail JournalError.Checksum }
+    batch.count = count
+    log.offset += n
+    log.sequence += 1
+    true
+}
+
+/// A failed write or sync leaves persistence uncertain. Refuse further
+/// writes on this handle, then close and recover with a new handle.
+pub fn Journal.flush(mut log: Journal, how: Durability) needs { std.sys.Fs }
+    fails { JournalError, std.sys.IoError } {
+    if log.failed { fail JournalError.WriteFailed }
+    if log.replay_pending() { fail JournalError.ReplayRequired }
+    if how == .Buffered { return }
+    log.failed = true
+    std.sys.Fs.sync(log.fd, if how == .Stable { .Stable } else { .Ordered })?
+    if how == .Stable { log.stable = log.sequence }
+    log.failed = false
+}
+
+pub fn Journal.append(mut log: Journal, mut batch: JournalBatch, how: Durability) -> u64
+    needs { std.sys.Fs } fails { JournalError, std.sys.IoError } {
+    if log.failed { fail JournalError.WriteFailed }
+    if log.replay_pending() { fail JournalError.ReplayRequired }
+    seal_frame(mut batch, log.sequence + 1)?
+    log.failed = true
+    let written = std.sys.Fs.write_at(log.fd, log.offset, batch.data)?
+    if written != batch.data.len() { fail JournalError.WriteFailed }
+    log.offset += written
+    log.size = log.offset
+    log.sequence += 1
+    log.failed = false
+    log.flush(how)?
+    log.sequence
+}
+
+pub fn Journal.close(move log: Journal) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let Journal { fd, .. } = log
+    std.sys.Fs.close(move fd)?
+}
+
+pub fn Journal.close_quiet(move log: Journal) needs { std.sys.Fs } {
+    let Journal { fd, .. } = log
+    std.sys.Fs.close_quiet(move fd)
+}
