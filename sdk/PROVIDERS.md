@@ -86,23 +86,51 @@ The method names and fields follow the [starknet-rust JSON-RPC provider at 941f2
 | `spec_version()`, `chain_id()`, `syncing()` | `.as_str()?`, `.as_felt()?`, `.sync_status()?` respectively |
 | `block_number()`, `block_hash_and_number()` | `.as_u64()?`, `.block_hash_and_number()?` |
 | `get_block_with_tx_hashes(block)` | `.block_header()?`, `.starknet_version()?`, `.transaction_hashes()?` |
-| `get_block_with_txs(block, details)`, `get_block_with_receipts(block, details)` | `.block_header()?`, `.transactions()?` and `TransactionReceipt.from_cursor(receipt)?` |
+| `get_block_with_txs(block, details)`, `get_block_with_receipts(block, details)` | `.block_header()?`, `.transactions()?` and `Transaction.from_cursor(row)?` or `Transaction.from_pair(row)?` |
 | `get_block_transaction_count(block)` | `.as_u64()?` |
 | `get_state_update(block)`, `get_state_update_for(block, addresses)` | `.state_roots()?`, `.state_diff()?` |
 | `get_storage_at(address, key, block)`, `get_storage_with_metadata(address, key, block)` | `.storage()?` with an optional last-update height |
-| `get_storage_proof(block, proof_request)`, `get_messages_status(l1_hash)` | `.cursor()` for the proof or L1 message statuses |
+| `get_storage_proof(block, proof_request)`, `get_messages_status(l1_hash)` | `.storage_proof()?` or `.messages_status()?` |
 | `get_transaction_status(hash)`, `get_transaction_receipt(hash)` | `.status()?`, `.receipt()?` |
-| `get_transaction_by_hash(hash, details)`, `get_transaction_by_block_id_and_index(block, index, details)` | `.cursor()` for the selected transaction version |
+| `get_transaction_by_hash(hash, details)`, `get_transaction_by_block_id_and_index(block, index, details)` | `.transaction()?` for the selected transaction version |
 | `get_nonce(block, address)`, `get_class_hash_at(block, address)` | `.as_felt()?` |
 | `get_class(block, class_hash)`, `get_class_at(block, address)` | `.cursor()` or `FlattenedSierraClass.from_json(result.json())?` for flattened Sierra |
 | `call(call, block)` | `.as_felts()?` for ABI decoding |
 | `get_events(filter, token, chunk_size)` | `.events()?` |
 | `estimate_fee(requests, flags, block)`, `estimate_message_fee(message, block)` | `.fees()?` in FRI, `.message_fee()?` in WEI |
 | `simulate_transactions(block, requests, flags)` | `.simulations()?`, `.simulation_fees()?`, `.initial_reads()?` |
-| `trace_transaction(hash)`, `trace_block_transactions(block, details)` | `.cursor()` for one trace, `.traces()?` and `.initial_reads()?` for a block |
+| `trace_transaction(hash)`, `trace_block_transactions(block, details)` | `.trace()?` for one trace, `.traces()?` and `.initial_reads()?` for a block |
 | `add_invoke_transaction(json)`, `add_declare_transaction(json)`, `add_deploy_account_transaction(json)` | `.submission()?` with the transaction hash and any class hash or contract address |
 
 Transaction details accept `.Standard` or `.IncludeProofFacts`. Block traces accept `.Standard` or `.ReturnInitialReads`. The simulation and trace accessors recognize both plain arrays and responses containing initial reads. Typed projections check the fields they consume and leave other fields available in the original JSON. They do not validate a proof or execute a transaction.
+
+### Read transactions, traces and proof nodes
+
+`result.transaction()?` returns the transaction hash, version, signature and a `HistoricalTransaction` value. The reader distinguishes Invoke V0, V1 and V3, Declare V0 through V3, Deploy Account V1 and V3, Deploy V0, and L1 Handler V0. A missing V3 L1 data bound selects the older two-resource layout. The legacy maximum fee must fit in 128 bits. The read API keeps the reported hash and the decoded fields separate. Compare the two explicitly when checking a transaction against a known chain.
+
+```blood
+pub fn matches_chain(result: starknet.RpcResult, chain: starknet.Felt)
+    -> bool fails { starknet.RpcError, starknet.AccountError } {
+    let tx = result.transaction()?
+    tx.content.hash(chain, false)? == tx.transaction_hash
+}
+```
+
+Keep the result alive while borrowing a transaction array. A block with receipts stores its transaction hash in the receipt. `starknet.Transaction.from_pair(row)?` handles this form and rejects mismatched types or hashes.
+
+```blood
+pub fn first_receipt(result: starknet.RpcResult)
+    -> Option<starknet.TransactionReceipt> fails { starknet.RpcError, std.json.Bad } {
+    let rows = result.transactions()?
+    let .Some(row) = rows.next_elem()? else { return .None }
+    let (_, receipt) = starknet.Transaction.from_pair(row)?
+    .Some(move receipt)
+}
+```
+
+For a trace, use `result.trace()?` or `TransactionTrace.from_cursor(row)?` on a block trace or simulation row. `.validate()?`, `.execution()?` and `.fee_transfer()?` borrow only the selected invocation. Declarations have no execution call. A reverted execution can carry `.revert_reason()?`. Traverse children through `invocation.calls()?` and decode an individual child with `FunctionInvocation.from_cursor(child)?`. Calldata, output words, events and messages are decoded only on demand.
+
+`result.storage_proof()?` checks node shapes and path widths, rejects duplicate hashes within each node map, and provides sorted hash lookup through `proof.classes_proof.lookup(hash)`, `proof.contracts_proof.nodes.lookup(hash)` and `proof.contracts_storage_proofs[i].lookup(hash)`. The outer storage array keeps the contract order. Verify a returned proof against a trusted state root separately.
 
 ### Submit and simulate
 
@@ -119,7 +147,7 @@ pub fn simulate(tx: starknet.InvokeV3, signature: [starknet.Felt])
 
 ### Page through events
 
-An empty address list matches all contracts. Each key position is a list of alternatives. An empty position is a wildcard. Keep the continuation token opaque. Advance the pager after processing a page successfully and save `pager.token()` alongside the application checkpoint. A repeated token or too many pages returns an error.
+An empty address list matches all contracts. Each key position is a list of alternatives. An empty position is a wildcard. Keep the continuation token opaque. Advance the pager after processing a page successfully and save `pager.token()` alongside the application checkpoint. An immediately repeated token or too many pages returns an error.
 
 ```blood
 pub fn count_events(provider: starknet.HttpProvider, address: starknet.Felt) -> u64
@@ -140,9 +168,9 @@ pub fn count_events(provider: starknet.HttpProvider, address: starknet.Felt) -> 
 }
 ```
 
-### Subscribe over an existing WebSocket
+### Subscription messages
 
-The SDK supplies message codecs. Your application manages WebSocket framing, connection lifetime, reconnects and replay. Use `subscribe_new_heads`, `subscribe_events`, `subscribe_transaction_status`, `subscribe_new_transactions`, or `subscribe_new_transaction_receipts`. Send the subscription request and its unsubscribe request on the same socket. For multiple streams, decode once via `RpcNotification.decode(json)?` and route using `subscription.matches(notice)`.
+If your transport already exchanges complete WebSocket messages, use the JSON codecs directly. Use `subscribe_new_heads`, `subscribe_events`, `subscribe_transaction_status`, `subscribe_new_transactions`, or `subscribe_new_transaction_receipts`. Send the subscription request and its unsubscribe request on the same socket. For multiple streams, decode once via `RpcNotification.decode(json)?` and route using `subscription.matches(notice)`.
 
 ```blood
 test "track one transaction subscription" {
@@ -155,7 +183,19 @@ test "track one transaction subscription" {
 }
 ```
 
-Handle `.Reorg` before interpreting an ordinary notification. `notice.reorg()?` gives the first and last affected blocks. Use `.event()?`, `.receipt()?`, `.status()?`, or `.cursor()` for the remaining notification types.
+Handle `.Reorg` before interpreting an ordinary notification. `notice.reorg()?` gives the first and last affected blocks. Use `.head()?`, `.event()?`, `.receipt()?`, `.status()?`, `.transaction()?`, or `.cursor()` for the remaining notification types.
+
+### WebSocket framing over transport bytes
+
+For a byte stream, `WebSocketClient` implements the client handshake and frame codec from [RFC 6455](https://www.rfc-editor.org/rfc/rfc6455.html). It uses the [registered close codes](https://www.iana.org/assignments/websocket/websocket.xhtml#close-code-number) and application ranges. Your application owns the socket, TLS, timeouts, reconnects, and replay. Never reuse an old subscription ID on a new connection.
+
+1. Create `starknet.WebSocketClient.fresh("localhost:5050", "/ws", starknet.WebSocketLimits {})?` under `std.sys.Random`. Write the bytes of `client.request()` once. The peer must upgrade to HTTP 101 with a matching accept value. No extension or subprotocol is requested.
+2. For each incoming byte slice, initialize `let at = 0u64` and loop over `client.receive(bytes, mut at)?` until it returns `.None`. One read may carry several frames or part of a handshake. Wait for `.Open` before sending data.
+3. Wrap JSON with `client.text(json, starknet.WebSocketMask.fresh()?)?`. Write the returned bytes completely before sending the next frame. A mask is linear and consumed by one frame. If your transport supplies its own secure randomness, pass a fresh 16-byte nonce to `WebSocketClient.new` and a fresh four-byte mask to `WebSocketMask.from_bytes` for every frame.
+4. Route `.Text(json)` to the matching subscription. Echo a `.Ping(bytes)` with `client.pong(bytes, starknet.WebSocketMask.fresh()?)?` as soon as possible. The codec permits control frames between data fragments and validates text as UTF-8 after reassembly.
+5. On `.Close(info)`, if the state is `.PeerClosing`, send `client.close(info, starknet.WebSocketMask.fresh()?)?`. If you initiated the close, wait for the peer's reply. `client.eof()?` reports a truncated stream unless both close frames were exchanged. A framing or UTF-8 error is terminal. Discard the client and close the transport.
+
+By default one message may contain up to 64 MiB in 4,096 fragments. Adjust `WebSocketLimits` within the supported bounds of 1 byte through 64 MiB and 1 through 65,536 fragments. Control payloads are limited to 125 bytes. For large outbound text, split at UTF-8 boundaries and call `.text_part(text, final, move mask)?` for each part. See the [local frame vectors](rpc_websocket_tests.blood) for fragmented messages, control frames and both close directions.
 
 ## Bounded decoding and reuse
 
@@ -184,3 +224,5 @@ test "decode a call without materializing its JSON result" {
 ```
 
 The [allocation-budget test](rpc_tests.blood) enforces zero heap allocations and zero buffer copies for a warmed two-request batch and an unescaped contract reply with preallocated output. Larger responses, long or escaped field names, error data and growing output buffers can allocate. The [transport tests](rpc_http_tests.blood) use Blood's simulated network, including partial I/O, timeouts, and persistent connection shutdown.
+
+Run the [external TCP fixture and codec benchmarks](bench/providers/README.md) to check the public API on real loopback sockets and compare fresh versus reused buffers.

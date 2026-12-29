@@ -1,0 +1,6 @@
+Package {
+    name: "rpcinterop"
+    entry: "rpcinterop.main"
+    deps: [Dep { name: "starknet" }]
+    caps: [.Clock, .Net, .Scheduler, .Stdio]
+}

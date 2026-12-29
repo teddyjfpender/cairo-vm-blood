@@ -1,4 +1,4 @@
 Workspace {
-    members: [".", "bench/blood", "bench/accounts"]
+    members: [".", "bench/blood", "bench/accounts", "bench/providers"]
     toolchain: "0.0.25"
 }

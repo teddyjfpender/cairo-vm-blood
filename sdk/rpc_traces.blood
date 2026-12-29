@@ -1,0 +1,162 @@
+namespace starknet
+
+@derive(Copy, Eq, Show)
+pub enum CallType { Call, Delegate, LibraryCall }
+
+@derive(Copy, Eq, Show)
+pub enum EntryPointType { External, L1Handler, Constructor }
+
+/// A lightweight trace view. Child invocations stay in the original RPC
+/// result buffer until the caller explicitly visits them.
+pub struct TransactionTrace {
+    pub transaction_hash: Option<Felt>
+    pub kind: TransactionKind
+    pub execution_resources: ExecutionResources
+    priv raw: std.json.Cursor
+}
+
+pub struct FunctionInvocation {
+    pub contract_address: Felt
+    pub caller_address: Felt
+    pub entry_point_selector: Felt
+    pub class_hash: Felt
+    pub entry_point_type: EntryPointType
+    pub call_type: CallType
+    pub is_reverted: bool
+    pub l1_gas: u64
+    pub l2_gas: u64
+    priv raw: std.json.Cursor
+}
+
+priv fn rpc_array_field(c: std.json.Cursor, key: str) -> std.json.Cursor fails { RpcError } {
+    let items = rpc_get(c, key)?
+    if !(rpc_kind(items)? is .Array) { fail .InvalidResult }
+    items
+}
+
+pub fn FunctionInvocation.from_cursor(c: std.json.Cursor) -> FunctionInvocation fails { RpcError } {
+    let resources = rpc_get(c, "execution_resources")?
+    let entry_point_type: EntryPointType = match rpc_as_str(rpc_get(c, "entry_point_type")?)? {
+        "EXTERNAL" => .External
+        "CONSTRUCTOR" => .Constructor
+        "L1_HANDLER" => .L1Handler
+        _ => fail .InvalidResult
+    }
+    let call_type: CallType = match rpc_as_str(rpc_get(c, "call_type")?)? {
+        "LIBRARY_CALL" => .LibraryCall
+        "CALL" => .Call
+        "DELEGATE" => .Delegate
+        _ => fail .InvalidResult
+    }
+    let reverted = rpc_get(c, "is_reverted")?
+    let is_reverted = reverted.as_bool() catch { std.json.Bad { .. } => fail .InvalidResult }
+    FunctionInvocation {
+        contract_address: rpc_tx_address(c, "contract_address")?
+        caller_address: rpc_tx_address(c, "caller_address")?
+        entry_point_selector: rpc_tx_felt(c, "entry_point_selector")?
+        class_hash: rpc_tx_felt(c, "class_hash")?
+        entry_point_type
+        call_type
+        is_reverted
+        l1_gas: rpc_as_u64(rpc_get(resources, "l1_gas")?)?
+        l2_gas: rpc_as_u64(rpc_get(resources, "l2_gas")?)?
+        raw: c
+    }
+}
+
+pub fn FunctionInvocation.calldata(call: FunctionInvocation) -> Vec<Felt> fails { RpcError } {
+    let remaining = RPC_MAX_ITEMS
+    rpc_felts(rpc_get(call.raw, "calldata")?, mut remaining)?
+}
+
+pub fn FunctionInvocation.result(call: FunctionInvocation) -> Vec<Felt> fails { RpcError } {
+    let remaining = RPC_MAX_ITEMS
+    rpc_felts(rpc_get(call.raw, "result")?, mut remaining)?
+}
+
+pub fn FunctionInvocation.calls(call: FunctionInvocation) -> std.json.Cursor fails { RpcError } {
+    rpc_array_field(call.raw, "calls")?
+}
+
+pub fn FunctionInvocation.events(call: FunctionInvocation) -> std.json.Cursor fails { RpcError } {
+    rpc_array_field(call.raw, "events")?
+}
+
+pub fn FunctionInvocation.messages(call: FunctionInvocation) -> std.json.Cursor fails { RpcError } {
+    rpc_array_field(call.raw, "messages")?
+}
+
+priv fn rpc_trace(c: std.json.Cursor, transaction_hash: Option<Felt>) -> TransactionTrace fails { RpcError } {
+    let kind = rpc_tx_kind(c)?
+    if kind is .Deploy { fail .InvalidResult }
+    TransactionTrace {
+        transaction_hash, kind
+        execution_resources: rpc_execution_resources(rpc_get(c, "execution_resources")?)?
+        raw: c
+    }
+}
+
+/// Accept a trace root, a traceBlockTransactions row or a simulation row.
+pub fn TransactionTrace.from_cursor(c: std.json.Cursor) -> TransactionTrace fails { RpcError } {
+    if rpc_opt(c, "trace_root")? is .Some(root) {
+        return rpc_trace(root, .Some(rpc_tx_felt(c, "transaction_hash")?))?
+    }
+    if rpc_opt(c, "transaction_trace")? is .Some(root) { return rpc_trace(root, .None)? }
+    rpc_trace(c, .None)?
+}
+
+pub fn RpcResult.trace(r: RpcResult) -> TransactionTrace fails { RpcError } {
+    rpc_trace(r.cursor(), .None)?
+}
+
+priv fn rpc_execution_node(trace: TransactionTrace) -> Option<std.json.Cursor> fails { RpcError } {
+    match trace.kind {
+        .Invoke => rpc_opt(trace.raw, "execute_invocation")?
+        .DeployAccount => rpc_opt(trace.raw, "constructor_invocation")?
+        .L1Handler => rpc_opt(trace.raw, "function_invocation")?
+        .Declare => .None
+        .Deploy => fail .InvalidResult
+    }
+}
+
+/// Declarations have no execution call. A reverted invocation is represented
+/// by its reason instead of a call tree.
+pub fn TransactionTrace.execution(trace: TransactionTrace) -> Option<FunctionInvocation> fails { RpcError } {
+    let .Some(node) = rpc_execution_node(trace)? else {
+        if trace.kind is .Declare { return .None }
+        fail .InvalidResult
+    }
+    if rpc_opt_str(node, "revert_reason")?.is_some() {
+        if trace.kind is .DeployAccount { fail .InvalidResult }
+        return .None
+    }
+    .Some(FunctionInvocation.from_cursor(node)?)
+}
+
+pub fn TransactionTrace.revert_reason(trace: TransactionTrace) -> Option<str> fails { RpcError } {
+    let .Some(node) = rpc_execution_node(trace)? else {
+        if trace.kind is .Declare { return .None }
+        fail .InvalidResult
+    }
+    let reason = rpc_opt_str(node, "revert_reason")?
+    if trace.kind is .DeployAccount && reason.is_some() { fail .InvalidResult }
+    reason
+}
+
+pub fn TransactionTrace.validate(trace: TransactionTrace) -> Option<FunctionInvocation> fails { RpcError } {
+    if rpc_opt(trace.raw, "validate_invocation")? is .Some(item) {
+        return .Some(FunctionInvocation.from_cursor(item)?)
+    }
+    .None
+}
+
+pub fn TransactionTrace.fee_transfer(trace: TransactionTrace) -> Option<FunctionInvocation> fails { RpcError } {
+    if rpc_opt(trace.raw, "fee_transfer_invocation")? is .Some(item) {
+        return .Some(FunctionInvocation.from_cursor(item)?)
+    }
+    .None
+}
+
+pub fn TransactionTrace.state_diff(trace: TransactionTrace) -> Option<std.json.Cursor> fails { RpcError } {
+    rpc_opt(trace.raw, "state_diff")?
+}

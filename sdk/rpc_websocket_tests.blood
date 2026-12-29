@@ -1,0 +1,181 @@
+namespace starknet
+
+// RFC 6455 sections 1.3 and 5.7. Constants here are fixed test vectors.
+// A live application needs fresh randomness for every handshake and mask.
+priv const RPC_WS_SWITCH: str = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n"
+
+priv fn rpc_ws_fixture(limits: WebSocketLimits) -> WebSocketClient fails { WebSocketError } {
+    let nonce: [u8; 16] = [116, 104, 101, 32, 115, 97, 109, 112, 108, 101, 32, 110, 111, 110, 99, 101]
+    WebSocketClient.new("server.example.com", "/chat", nonce, limits)?
+}
+
+priv fn rpc_ws_ready(limits: WebSocketLimits) -> WebSocketClient fails { WebSocketError } {
+    let c = rpc_ws_fixture(limits)?
+    let offset = 0u64
+    let event = c.receive(RPC_WS_SWITCH, mut offset)?
+    if !(event is .Some(.Open)) || offset != RPC_WS_SWITCH.len() { fail .Handshake }
+    c
+}
+
+priv fn rpc_ws_test_mask() -> WebSocketMask { WebSocketMask.from_bytes([0x37, 0xfa, 0x21, 0x3d]) }
+
+test "RPC WebSocket handshake and masking match the RFC 6455 example" {
+    let c = rpc_ws_fixture(WebSocketLimits {})?
+    assert c.state() == .Handshake
+    assert c.request().contains("Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n")
+    assert c.request().contains("Sec-WebSocket-Version: 13\r\n")
+    assert (try c.text("early", rpc_ws_test_mask())) is .Err(.WrongState)
+    let input = std.bytes.Bytes.new()
+    input.push_str(RPC_WS_SWITCH)
+    input.push_bytes([0x81, 5, 0x48, 0x65, 0x6c, 0x6c, 0x6f])
+    let offset = 0u64
+    assert c.receive(input, mut offset)? is .Some(.Open)
+    assert offset == RPC_WS_SWITCH.len()
+    assert c.state() == .Open
+    assert c.receive(input, mut offset)? is .Some(.Text(text)) && text == "Hello"
+    assert offset == input.len()
+    let frame = c.text("Hello", rpc_ws_test_mask())?
+    assert std.enc.hex_str(frame) == "818537fa213d7f9f4d5158"
+    provide { std.sys.Random.Fixed } {
+        let fresh = WebSocketClient.fresh("localhost:5050", "/rpc", WebSocketLimits {})?
+        assert fresh.request().starts_with("GET /rpc HTTP/1.1")
+        assert c.text("hi", WebSocketMask.fresh()?)?.len() == 8
+    }
+}
+
+test "RPC WebSocket handshake accepts bytewise delivery and rejects negotiation mismatches" {
+    let c = rpc_ws_fixture(WebSocketLimits {})?
+    let switched = RPC_WS_SWITCH.replace("Connection: Upgrade", "connection: keep-alive, UpGraDe")
+    for i in 0..switched.len() {
+        let at = 0u64
+        let event = c.receive([switched.byte(i)], mut at)?
+        if i + 1 == switched.len() { assert event == .Some(.Open) } else { assert event.is_none() }
+        assert at == 1
+    }
+    let bad: Vec<str> = [
+        RPC_WS_SWITCH.replace("101", "200"),
+        RPC_WS_SWITCH.replace("websocket", "other"),
+        RPC_WS_SWITCH.replace("Connection: Upgrade", "Connection: close"),
+        RPC_WS_SWITCH.replace("s3pPL", "bogus"),
+        RPC_WS_SWITCH.replace("Upgrade: websocket", "Upgrade: websocket\r\nSec-WebSocket-Extensions: permessage-deflate"),
+        RPC_WS_SWITCH.replace("Upgrade: websocket", "Upgrade: websocket\r\nSec-WebSocket-Protocol: invalid"),
+        RPC_WS_SWITCH.replace("Upgrade: websocket", "Upgrade: websocket\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=")
+    ]
+    for wire in bad {
+        let client = rpc_ws_fixture(WebSocketLimits {})?
+        let at = 0u64
+        assert (try client.receive(wire, mut at)) is .Err(.Handshake)
+        assert client.state() == .Failed
+    }
+    assert (try WebSocketClient.new("host\r\nother", "/", [0; 16], WebSocketLimits {})) is .Err(.Endpoint)
+    assert (try WebSocketClient.new("host", "/\r\nother", [0; 16], WebSocketLimits {})) is .Err(.Endpoint)
+    let full = std.bytes.Bytes.zeroed(RPC_HTTP_HEADER + 1)
+    let pending = rpc_ws_fixture(WebSocketLimits {})?
+    let offset = 0u64
+    assert (try pending.receive(full, mut offset)) is .Err(.Limit)
+}
+
+test "RPC WebSocket fragmented UTF-8 survives an interleaved Ping, a Pong and transport splits" {
+    let c = rpc_ws_ready(WebSocketLimits {})?
+    let bytes: Vec<u8> = [
+        0x01, 1, 0xe2,
+        0x89, 2, 3, 4,
+        0x00, 1, 0x82,
+        0x8a, 0,
+        0x80, 1, 0xac
+    ]
+    let events: Vec<WebSocketEvent> = []
+    for byte in bytes {
+        let offset = 0u64
+        if c.receive([byte], mut offset)? is .Some(event) { events.push(move event) }
+        assert offset == 1
+    }
+    assert events.len() == 3
+    assert events[0] is .Ping(p) && p.len() == 2 && p[0] == 3 && p[1] == 4
+    assert events[1] is .Pong(p) && p.len() == 0
+    assert events[2] is .Text(s) && s == "€"
+    let ping = c.ping([3, 4], rpc_ws_test_mask())?
+    let pong = c.pong([3, 4], rpc_ws_test_mask())?
+    assert std.enc.hex_str(ping) == "898237fa213d34fe"
+    assert std.enc.hex_str(pong) == "8a8237fa213d34fe"
+    let start = c.text_part("a", false, rpc_ws_test_mask())?
+    let end = c.text_part("b", true, rpc_ws_test_mask())?
+    assert start.byte(0) == 1 && end.byte(0) == 128
+}
+
+test "RPC WebSocket handles extended binary lengths and canonical size encodings" {
+    let c = rpc_ws_ready(WebSocketLimits {})?
+    for n in [125u64, 126, 65535, 65536] {
+        let wire = std.bytes.Bytes.new()
+        wire.push_byte(130)
+        if n < 126 { wire.push_byte(n.to_u8()) }
+        else if n < 65536 {
+            wire.push_byte(126)
+            wire.push_u16_be(n.to_u16())
+        } else {
+            wire.push_byte(127)
+            wire.push_u64_be(n)
+        }
+        let head = wire.len()
+        wire.resize(head + n, 31)
+        let at = 0u64
+        assert c.receive(wire.view_range(0, head - 1), mut at)?.is_none()
+        at = 0
+        let event = c.receive(wire.view_range(head - 1, wire.len()), mut at)?
+        assert event is .Some(.Binary(bytes)) && bytes.len() == n && bytes[n - 1] == 31
+        let outbound = c.binary_part(wire.view_range(head, wire.len()), true, rpc_ws_test_mask())?
+        assert outbound.len() == wire.len() + 4
+        assert outbound.byte(0) == 130 && outbound.byte(1) == (wire.byte(1) | 128)
+    }
+}
+
+test "RPC WebSocket rejects invalid masks, frames, UTF-8, control lengths and fragment sequences" {
+    let bad: Vec<Vec<u8>> = [
+        [0x81, 128], [0xc1, 0], [0x83, 0], [0x80, 0], [0x09, 0], [0x8a, 126],
+        [0x81, 126, 0, 125], [0x81, 127, 0, 0, 0, 0, 0, 0, 255, 255],
+        [0x81, 127, 128, 0, 0, 0, 0, 0, 0, 0],
+        [0x01, 0, 0x82, 0], [0x81, 2, 0xc0, 0x80],
+        [0x88, 1, 0], [0x88, 2, 3, 237], [0x88, 3, 3, 232, 0xff]
+    ]
+    for wire in bad {
+        let c = rpc_ws_ready(WebSocketLimits {})?
+        let at = 0u64
+        assert (try c.receive(wire, mut at)).is_err()
+        assert c.state() == .Failed
+    }
+    let c = rpc_ws_ready(WebSocketLimits { fragments: 2, message_bytes: 4 })?
+    let at = 0u64
+    assert (try c.receive([0x01, 0, 0, 0, 0x80, 0], mut at)) is .Err(.Limit)
+    let small = rpc_ws_ready(WebSocketLimits { message_bytes: 3 })?
+    at = 0
+    assert (try small.receive([0x01, 2, 1, 2, 0x80, 2], mut at)) is .Err(.Limit)
+    let local = rpc_ws_ready(WebSocketLimits { message_bytes: 3 })?
+    let _ = local.text_part("abc", false, rpc_ws_test_mask())?
+    assert (try local.text_part("d", true, rpc_ws_test_mask())) is .Err(.Limit)
+    assert (try local.binary_part([], true, rpc_ws_test_mask())) is .Err(.WrongState)
+    assert (try local.ping([0; 126], rpc_ws_test_mask())) is .Err(.Limit)
+}
+
+test "RPC WebSocket close handshake is explicit in both directions and rejects premature EOF" {
+    let c = rpc_ws_ready(WebSocketLimits {})?
+    let at = 0u64
+    let event = c.receive([0x88, 4, 3, 232, 111, 107], mut at)?
+    assert event is .Some(.Close(info)) && info.code == .Some(1000) && info.reason == "ok"
+    assert c.state() == .PeerClosing
+    assert (try c.text("late", rpc_ws_test_mask())) is .Err(.WrongState)
+    let response = c.close(WebSocketClose { code: .Some(1000), reason: "ok" }, rpc_ws_test_mask())?
+    assert response.byte(0) == 0x88 && response.byte(1) == 0x84
+    assert c.state() == .Closed
+    c.eof()?
+    let local = rpc_ws_ready(WebSocketLimits {})?
+    assert (try local.close(WebSocketClose { code: .Some(1005) }, rpc_ws_test_mask())) is .Err(.Protocol)
+    let _ = local.close(WebSocketClose {}, rpc_ws_test_mask())?
+    assert local.state() == .Closing
+    at = 0
+    assert local.receive([0x88, 0], mut at)? is .Some(.Close(info)) && info.code.is_none()
+    assert local.state() == .Closed
+    let interrupted = rpc_ws_ready(WebSocketLimits {})?
+    at = 0
+    assert interrupted.receive([129, 2, 65], mut at)?.is_none()
+    assert (try interrupted.eof()) is .Err(.Truncated)
+}

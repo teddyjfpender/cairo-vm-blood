@@ -48,44 +48,83 @@ priv fn rpc_da_mode(c: std.json.Cursor) -> L1DataAvailabilityMode fails { RpcErr
     }
 }
 
-pub fn RpcResult.block_header(r: RpcResult) -> BlockHeader fails { RpcError } {
-    let c = r.cursor()
-    let status = if rpc_opt_str(c, "status")? is .Some(value) {
-        rpc_finality(value)?
-    } else {
-        FinalityStatus.PreConfirmed
+// A node may serialize the transactions array first. Walk its bytes once
+// regardless of field order, even when reading every header commitment.
+priv fn rpc_read_header(mut c: std.json.Cursor) -> BlockHeader fails { RpcError, std.json.Bad } {
+    let status = FinalityStatus.PreConfirmed
+    let number: Option<u64> = .None
+    let hash: Option<Felt> = .None
+    let parent: Option<Felt> = .None
+    let root: Option<Felt> = .None
+    let time: Option<u64> = .None
+    let sequencer: Option<Felt> = .None
+    let version: Option<str> = .None
+    let l1: Option<ResourcePrice> = .None
+    let l2: Option<ResourcePrice> = .None
+    let data: Option<ResourcePrice> = .None
+    let mode: Option<L1DataAvailabilityMode> = .None
+    let event_commitment: Option<Felt> = .None
+    let transaction_commitment: Option<Felt> = .None
+    let receipt_commitment: Option<Felt> = .None
+    let state_diff_commitment: Option<Felt> = .None
+    let event_count: Option<u64> = .None
+    let transaction_count: Option<u64> = .None
+    let state_diff_length: Option<u64> = .None
+    while c.next_field()? is .Some(field) {
+        let value = field.value
+        if value.kind()? is .Null { continue }
+        match field.key_str()? {
+            "status" => status = rpc_finality(value.as_str()?)?
+            "block_number" => number = .Some(value.as_u64()?)
+            "block_hash" => hash = .Some(rpc_as_felt(value)?)
+            "parent_hash" => parent = .Some(rpc_as_felt(value)?)
+            "new_root" => root = .Some(rpc_as_felt(value)?)
+            "timestamp" => time = .Some(value.as_u64()?)
+            "sequencer_address" => sequencer = .Some(rpc_as_felt(value)?)
+            "starknet_version" => version = .Some(value.as_str()?)
+            "l1_gas_price" => l1 = .Some(rpc_resource_price(value)?)
+            "l2_gas_price" => l2 = .Some(rpc_resource_price(value)?)
+            "l1_data_gas_price" => data = .Some(rpc_resource_price(value)?)
+            "l1_da_mode" => mode = .Some(rpc_da_mode(value)?)
+            "event_commitment" => event_commitment = .Some(rpc_as_felt(value)?)
+            "transaction_commitment" => transaction_commitment = .Some(rpc_as_felt(value)?)
+            "receipt_commitment" => receipt_commitment = .Some(rpc_as_felt(value)?)
+            "state_diff_commitment" => state_diff_commitment = .Some(rpc_as_felt(value)?)
+            "event_count" => event_count = .Some(value.as_u64()?)
+            "transaction_count" => transaction_count = .Some(value.as_u64()?)
+            "state_diff_length" => state_diff_length = .Some(value.as_u64()?)
+            _ => ()
+        }
     }
     if status is .Received | .Candidate { fail .InvalidResult }
-    let block_hash = rpc_opt_felt(c, "block_hash")?
-    let parent_hash = rpc_opt_felt(c, "parent_hash")?
-    let new_root = rpc_opt_felt(c, "new_root")?
     if status is .PreConfirmed {
-        if block_hash.is_some() || new_root.is_some() { fail .InvalidResult }
-    } else {
-        if block_hash.is_none() || parent_hash.is_none() || new_root.is_none() { fail .InvalidResult }
-    }
+        if hash.is_some() || root.is_some() { fail .InvalidResult }
+    } else if hash.is_none() || parent.is_none() || root.is_none() { fail .InvalidResult }
+    let .Some(block_number) = number else { fail .InvalidResult }
+    let .Some(timestamp) = time else { fail .InvalidResult }
+    let .Some(sequencer_address) = sequencer else { fail .InvalidResult }
+    let .Some(starknet_version) = move version else { fail .InvalidResult }
+    let .Some(l1_gas_price) = l1 else { fail .InvalidResult }
+    let .Some(l2_gas_price) = l2 else { fail .InvalidResult }
+    let .Some(l1_data_gas_price) = data else { fail .InvalidResult }
+    let .Some(l1_da_mode) = mode else { fail .InvalidResult }
     BlockHeader {
-        status
-        block_number: rpc_as_u64(rpc_get(c, "block_number")?)?
-        block_hash
-        parent_hash
-        new_root
-        timestamp: rpc_as_u64(rpc_get(c, "timestamp")?)?
-        sequencer_address: rpc_as_felt(rpc_get(c, "sequencer_address")?)?
-        starknet_version: rpc_as_str(rpc_get(c, "starknet_version")?)?
-        l1_gas_price: rpc_resource_price(rpc_get(c, "l1_gas_price")?)?
-        l2_gas_price: rpc_resource_price(rpc_get(c, "l2_gas_price")?)?
-        l1_data_gas_price: rpc_resource_price(rpc_get(c, "l1_data_gas_price")?)?
-        l1_da_mode: rpc_da_mode(rpc_get(c, "l1_da_mode")?)?
-        event_commitment: rpc_opt_felt(c, "event_commitment")?
-        transaction_commitment: rpc_opt_felt(c, "transaction_commitment")?
-        receipt_commitment: rpc_opt_felt(c, "receipt_commitment")?
-        state_diff_commitment: rpc_opt_felt(c, "state_diff_commitment")?
-        event_count: rpc_opt_u64(c, "event_count")?
-        transaction_count: rpc_opt_u64(c, "transaction_count")?
-        state_diff_length: rpc_opt_u64(c, "state_diff_length")?
+        status, block_number, block_hash: hash, parent_hash: parent, new_root: root,
+        timestamp, sequencer_address, starknet_version: move starknet_version,
+        l1_gas_price, l2_gas_price, l1_data_gas_price, l1_da_mode,
+        event_commitment, transaction_commitment, receipt_commitment,
+        state_diff_commitment, event_count, transaction_count, state_diff_length
     }
 }
+
+pub fn RpcResult.block_header(r: RpcResult) -> BlockHeader fails { RpcError } {
+    let header = r.cursor()
+    rpc_read_header(mut header) catch {
+        std.json.Bad { .. } => fail .InvalidResult
+        _ => ?
+    }
+}
+
 
 @derive(Eq, Show)
 pub struct StateRoots {
