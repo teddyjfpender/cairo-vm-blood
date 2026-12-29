@@ -1,0 +1,93 @@
+namespace starknet
+
+// Fixed point in thousandths of a token. Time spent waiting for another
+// bucket accumulates credit up to the configured burst.
+priv struct LinkPacer {
+    rate: u64
+    burst: u64
+    credit: u64
+    at: u64 = 0
+}
+
+priv fn link_pacer(rate: u64, burst: u64) -> LinkPacer fails { RelayError } {
+    if rate > 0 && burst == 0 { fail .Count }
+    let cap = burst.saturating_mul(1000)
+    LinkPacer { rate, burst: cap, credit: cap }
+}
+
+priv fn cost(p: LinkPacer, units: u64) -> u64 {
+    if p.rate == 0 { return 0 }
+    std.num.min(units * 1000, p.burst)
+}
+
+priv fn wait_for_credit(mut p: LinkPacer, units: u64, now: u64) -> u64 {
+    if p.rate == 0 { return 0 }
+    if now > p.at {
+        let earned = (now - p.at).saturating_mul(p.rate)
+        p.credit = std.num.min(p.credit.saturating_add(earned), p.burst)
+        p.at = now
+    }
+    let required = cost(p, units)
+    if p.credit >= required { return 0 }
+    1 + (required - p.credit - 1) / p.rate
+}
+
+priv fn next_deadline(link: RelayLink) -> u64 {
+    let deadline = std.u64.MAX
+    for f in link.flights { deadline = std.num.min(deadline, f.ticket.deadline) }
+    deadline
+}
+
+/// Call expire(now) before polling. Only a Push writes to the output
+/// buffer. Pass its ticket back with the matching stream acknowledgement
+/// or report a refusal if the transport failed to send it.
+pub fn RelayLink.poll(mut link: RelayLink, now: u64, mut out: Vec<u8>) -> LinkPoll fails { RelayError } {
+    let deadline = next_deadline(link)
+    let first = link.queue.first
+    if first == NO_SLOT && link.flights.is_empty() { return .Idle }
+    let cap = if link.backoff > 0 { 1u64 } else { link.limits.flights }
+    if first == NO_SLOT || link.flights.len() >= cap || now >= deadline { return .WaitUntil(deadline) }
+    let count = 0u64
+    let size = RELAY_HEADER + 2
+    let at = first
+    let last = first
+    while at != NO_SLOT && count < 64 {
+        let bytes = link.slots[at].payload.len() + 5
+        if size + bytes > RELAY_MAX_PUSH { break }
+        size += bytes
+        count += 1
+        last = at
+        at = link.slots[at].next
+    }
+    let ready = link.resume_at
+    if at == NO_SLOT && count < 64 && size < RELAY_MAX_PUSH && link.slots[first].attempts == 0 {
+        ready = std.num.max(ready, link.slots[first].queued_at.saturating_add(link.limits.linger_ms))
+    }
+    let item_wait = wait_for_credit(mut link.items, count, now)
+    let byte_wait = wait_for_credit(mut link.traffic, size, now)
+    let message_wait = wait_for_credit(mut link.messages, 1, now)
+    ready = std.num.max(ready, now.saturating_add(std.num.max(std.num.max(item_wait, byte_wait), message_wait)))
+    if ready > now { return .WaitUntil(std.num.min(ready, deadline)) }
+    if link.sequence == std.u64.MAX { fail .Index }
+    link.items.credit -= cost(link.items, count)
+    link.traffic.credit -= cost(link.traffic, size)
+    link.messages.credit -= cost(link.messages, 1)
+    link.sequence += 1
+    let ticket = PushTicket { id: link.sequence, count, bytes: size, deadline: now.saturating_add(link.limits.timeout_ms) }
+    link.queue.first = at
+    if at == NO_SLOT { link.queue.last = NO_SLOT }
+    link.slots[last].next = NO_SLOT
+    link.flights.push(LinkFlight { ticket, entries: LinkList { first, last } })
+    relay_header(link.network, .Push, size, mut out)
+    out.push_u16_be(count.to_u16())
+    at = first
+    while at != NO_SLOT {
+        link.slots[at].attempts += 1
+        let tag: u8 = match link.slots[at].kind { .Invoke => 1, .DeployAccount => 2, .Declare => 3 }
+        out.push_byte(tag)
+        out.push_u32_be(link.slots[at].payload.len().to_u32())
+        out.push_bytes(link.slots[at].payload)
+        at = link.slots[at].next
+    }
+    .Push(ticket)
+}

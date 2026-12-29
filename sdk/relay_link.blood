@@ -1,0 +1,220 @@
+// One outbound link per peer. All times are monotonic milliseconds.
+// Both waiting and outstanding items count against the queue limits.
+namespace starknet
+
+@derive(Copy)
+pub struct LinkLimits {
+    pub max_items: u64 = 8192
+    pub max_bytes: u64 = 33554432
+    pub flights: u64 = 2
+    pub timeout_ms: u64 = 10000
+    pub linger_ms: u64 = 25
+    pub attempts: u64 = 8
+    pub known_entries: u64 = 8192
+    pub known_ms: u64 = 60000
+    /// A zero rate disables the corresponding pacer.
+    pub items_per_second: u64 = 1000
+    pub item_burst: u64 = 1000
+    pub bytes_per_second: u64 = 0
+    pub byte_burst: u64 = RELAY_MAX_PUSH
+    pub pushes_per_second: u64 = 0
+    pub push_burst: u64 = 2
+}
+
+@derive(Copy, Eq, Show)
+pub enum LinkOffer { Queued, Busy, Pending, Known, Announce }
+
+@derive(Copy, Eq, Show)
+pub struct PushTicket {
+    priv id: u64
+    pub count: u64
+    pub bytes: u64
+    pub deadline: u64
+}
+
+@derive(Copy, Eq, Show)
+pub enum LinkPoll { Idle, WaitUntil(u64), Push(PushTicket) }
+
+@derive(Copy, Eq, Show)
+pub struct LinkOutcome {
+    pub delivered: u64 = 0
+    pub retried: u64 = 0
+    pub dropped: u64 = 0
+}
+
+priv struct LinkEntry {
+    hash: Felt
+    kind: RelayTxKind
+    payload: Vec<u8>
+    attempts: u64 = 0
+    queued_at: u64
+    next: u64 = NO_SLOT
+}
+
+@derive(Copy)
+priv struct LinkList { first: u64 = NO_SLOT, last: u64 = NO_SLOT }
+
+@derive(Copy)
+priv struct LinkFlight {
+    ticket: PushTicket
+    entries: LinkList
+}
+
+pub struct RelayLink {
+    priv network: RelayNetwork
+    priv limits: LinkLimits
+    priv live: Recent<bool>
+    priv known: Recent<bool>
+    priv slots: Vec<LinkEntry> = []
+    priv free: u64 = NO_SLOT
+    priv queue: LinkList = LinkList {}
+    priv flights: Vec<LinkFlight> = []
+    priv bytes: u64 = 0
+    priv sequence: u64 = 0
+    priv resume_at: u64 = 0
+    priv backoff: u64 = 0
+    priv items: LinkPacer
+    priv traffic: LinkPacer
+    priv messages: LinkPacer
+}
+
+pub fn RelayLink.new(network: RelayNetwork, limits: LinkLimits) -> RelayLink fails { RelayError } {
+    if limits.max_items == 0 || limits.max_bytes == 0 || limits.flights == 0 ||
+       limits.flights > RELAY_MAX_INBOUND_PER_PEER || limits.timeout_ms == 0 || limits.attempts == 0 {
+        fail .Count
+    }
+    RelayLink {
+        network: network.clone(), limits, live: Recent<bool> { limit: limits.max_items },
+        known: Recent<bool> { limit: limits.known_entries },
+        items: link_pacer(limits.items_per_second, limits.item_burst)?,
+        traffic: link_pacer(limits.bytes_per_second, limits.byte_burst)?,
+        messages: link_pacer(limits.pushes_per_second, limits.push_burst)?
+    }
+}
+
+pub fn RelayLink.len(link: RelayLink) -> u64 { link.live.count }
+pub fn RelayLink.in_flight(link: RelayLink) -> u64 { link.flights.len() }
+pub fn RelayLink.payload_bytes(link: RelayLink) -> u64 { link.bytes }
+
+pub fn RelayLink.known(mut link: RelayLink, hash: Felt, now: u64) -> bool {
+    seen_get(mut link.known, seen_id(hash), now).is_some()
+}
+
+priv fn link_tail(mut slots: Vec<LinkEntry>, mut list: LinkList, at: u64) {
+    if list.last == NO_SLOT { list.first = at }
+    else { slots[list.last].next = at }
+    slots[at].next = NO_SLOT
+    list.last = at
+}
+
+/// Queue validated bytes. Use Announce/Request for large items and declarations.
+pub fn RelayLink.offer(mut link: RelayLink, hash: Felt, item: RelayItemView, now: u64)
+    -> LinkOffer fails { RelayError } {
+    if !canonical(hash) { fail .Hash }
+    let n = item.payload.len()
+    if n == 0 || n > RELAY_MAX_ITEM { fail .ItemSize }
+    if link.known(hash, now) { return .Known }
+    if seen_find(link.live, seen_id(hash)).is_some() { return .Pending }
+    if item.kind == .Declare || RELAY_HEADER + 7 + n > RELAY_MAX_PUSH { return .Announce }
+    if link.live.count >= link.limits.max_items || n > link.limits.max_bytes - link.bytes { return .Busy }
+    let payload = Vec.with_capacity_u8(n)
+    payload.push_bytes(item.payload)
+    let entry = LinkEntry { hash, kind: item.kind, payload: move payload, queued_at: now }
+    let at = link.free
+    if at == NO_SLOT {
+        at = link.slots.len()
+        link.slots.push(move entry)
+    } else {
+        link.free = link.slots[at].next
+        link.slots[at] = move entry
+    }
+    link_tail(mut link.slots, mut link.queue, at)
+    link.bytes += n
+    seen_put(mut link.live, seen_id(hash), true, std.u64.MAX)
+    .Queued
+}
+
+priv fn link_free(mut link: RelayLink, at: u64) {
+    let id = seen_id(link.slots[at].hash)
+    if seen_find(link.live, id) is .Some(index) { seen_remove(mut link.live, index) }
+    link.bytes -= link.slots[at].payload.len()
+    link.slots[at].payload = []
+    link.slots[at].next = link.free
+    link.free = at
+}
+
+priv fn land(mut link: RelayLink, index: u64, delivered: bool, now: u64) -> LinkOutcome {
+    let batch = link.flights[index].entries
+    let last = link.flights.len() - 1
+    if index != last { link.flights[index] = link.flights[last] }
+    link.flights.truncate(last)
+    if delivered {
+        link.resume_at = 0
+        link.backoff = 0
+    } else if now >= link.resume_at {
+        link.backoff = if link.backoff == 0 { 50 } else { std.num.min(link.backoff * 2, 2000) }
+        link.resume_at = now.saturating_add(link.backoff)
+    }
+    let retry = LinkList {}
+    let at = batch.first
+    let stats = LinkOutcome {}
+    while at != NO_SLOT {
+        let next = link.slots[at].next
+        if delivered {
+            let key = seen_id(link.slots[at].hash)
+            seen_put(mut link.known, key, true, now.saturating_add(link.limits.known_ms))
+            link_free(mut link, at)
+            stats.delivered += 1
+        } else if link.slots[at].attempts >= link.limits.attempts {
+            link_free(mut link, at)
+            stats.dropped += 1
+        } else {
+            link_tail(mut link.slots, mut retry, at)
+            stats.retried += 1
+        }
+        at = next
+    }
+    if retry.last != NO_SLOT {
+        link.slots[retry.last].next = link.queue.first
+        link.queue.first = retry.first
+        if link.queue.last == NO_SLOT { link.queue.last = retry.last }
+    }
+    stats
+}
+
+// Tickets are scoped to one connection and never repeat on the same link.
+priv fn flight_index(link: RelayLink, ticket: PushTicket) -> Option<u64> {
+    for i in 0u64..link.flights.len() {
+        if link.flights[i].ticket == ticket { return .Some(i) }
+    }
+    .None
+}
+
+/// A wrong network, malformed reply or non-ack leaves the push outstanding.
+/// A late acknowledgement cannot deliver an expired or retried batch.
+pub fn RelayLink.ack(mut link: RelayLink, ticket: PushTicket, reply: [u8], now: u64)
+    -> Option<LinkOutcome> fails { RelayError } {
+    let .Some(i) = flight_index(link, ticket) else { return .None }
+    if link.network.inspect(.Response, reply)?.kind() != .Ack { fail .Kind }
+    .Some(land(mut link, i, now < ticket.deadline, now))
+}
+
+pub fn RelayLink.refuse(mut link: RelayLink, ticket: PushTicket, now: u64) -> Option<LinkOutcome> {
+    let .Some(i) = flight_index(link, ticket) else { return .None }
+    .Some(land(mut link, i, false, now))
+}
+
+pub fn RelayLink.expire(mut link: RelayLink, now: u64) -> LinkOutcome {
+    let totals = LinkOutcome {}
+    let i = 0u64
+    while i < link.flights.len() {
+        if now < link.flights[i].ticket.deadline {
+            i += 1
+            continue
+        }
+        let outcome = land(mut link, i, false, now)
+        totals.retried += outcome.retried
+        totals.dropped += outcome.dropped
+    }
+    totals
+}
