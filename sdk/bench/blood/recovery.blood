@@ -1,0 +1,173 @@
+// Long-lived writer exercise. Every round replaces one generation of
+// transactions, feeds committed bytes through a real outbound link and
+// advances every account. Compact and reopen the journal every 16 rounds.
+namespace sdkbench
+
+priv struct Recovery {
+    net: starknet.RelayNetwork
+    link: starknet.RelayLink
+    ack: Vec<u8>
+    accounts: u64
+    round: u64 = 0
+    sequence: u64 = 0
+    retries: u64 = 0
+    wire: Vec<u8> = []
+    json: str = ""
+    peak_journal: u64 = 0
+    reopens: u64 = 0
+}
+
+priv fn check_heads(s: Recovery, q: starknet.DurablePool)
+    fails { BenchError, starknet.JournalError } {
+    let n = s.accounts
+    let expected = if s.round == 0 { 0u64 } else { n }
+    if q.len()? != expected || q.ready_accounts()? != expected ||
+        q.sequence() != s.sequence || q.pending() != 0 { fail BenchError.Mismatch }
+    if expected == 0 { return }
+    let end = s.round * 2 * n
+    for id in end - n + 1..end + 1 {
+        if q.find(starknet.felt(id - n))? is .Some(_) { fail BenchError.Mismatch }
+        let .Some(row) = q.find(starknet.felt(id))? else { fail BenchError.Mismatch }
+        let .Invoke(tx) = row.payload else { fail BenchError.Mismatch }
+        if tx.tx.nonce != starknet.felt(s.round * 2 - 1) || row.hash != starknet.felt(id) ||
+            tx.sender_address != starknet.felt(id + n - end) { fail BenchError.Mismatch }
+    }
+}
+
+priv fn send_heads(mut s: Recovery, q: starknet.DurablePool)
+    fails { BenchError, starknet.RelayError, starknet.JournalError, starknet.AccountError } {
+    let start = s.round * 2 * s.accounts + 1
+    let time = s.round * 100000
+    for id in start..start + 2 * s.accounts {
+        let .Some(row) = q.find(starknet.felt(id))? else { fail BenchError.Mismatch }
+        let .Invoke(tx) = row.payload else { fail BenchError.Mismatch }
+        std.text.clear(mut s.json)
+        tx.append_broadcast_json(row.signature, false, mut s.json)?
+        let item = starknet.RelayItemView { kind: .Invoke, payload: s.json }
+        if s.link.offer(row.hash, item, time)? != .Queued { fail BenchError.Mismatch }
+        if s.link.offer(row.hash, item, time)? != .Pending { fail BenchError.Mismatch }
+    }
+    let delivered = 0u64
+    let retry = s.round % 3 != 0
+    while s.link.len() > 0 {
+        let .Push(ticket) = s.link.poll(time, mut s.wire)? else { fail BenchError.Mismatch }
+        let frame = s.net.inspect(.Request, s.wire)?
+        if frame.len() != ticket.count || ticket.bytes != s.wire.len() { fail BenchError.Mismatch }
+        let items = frame.items()?
+        let seen = 0u64
+        while items.next() is .Some(item) {
+            let .Some(row) = q.find(starknet.felt(start + delivered + seen))? else { fail BenchError.Mismatch }
+            let .Invoke(tx) = row.payload else { fail BenchError.Mismatch }
+            std.text.clear(mut s.json)
+            tx.append_broadcast_json(row.signature, false, mut s.json)?
+            if !std.bytes.eq(item.payload, s.json) { fail BenchError.Mismatch }
+            seen += 1
+        }
+        if seen != ticket.count { fail BenchError.Mismatch }
+        if retry {
+            retry = false
+            if s.round % 3 == 1 {
+                let .Some(outcome) = s.link.refuse(ticket, time) else { fail BenchError.Mismatch }
+                if outcome.retried != seen { fail BenchError.Mismatch }
+            } else {
+                time = ticket.deadline
+                if s.link.expire(time).retried != seen { fail BenchError.Mismatch }
+            }
+            time += 50
+            if s.link.ack(ticket, s.ack, time)? is .Some(_) { fail BenchError.Mismatch }
+            s.retries += seen
+        } else {
+            let .Some(outcome) = s.link.ack(ticket, s.ack, time)? else { fail BenchError.Mismatch }
+            if outcome.delivered != seen { fail BenchError.Mismatch }
+            delivered += seen
+        }
+    }
+    if delivered != 2 * s.accounts || s.link.payload_bytes() != 0 || s.link.in_flight() != 0 {
+        fail BenchError.Mismatch
+    }
+}
+
+priv fn change_heads(mut s: Recovery, mut q: starknet.DurablePool) needs { std.sys.Fs }
+    fails { BenchError, starknet.RelayError, starknet.AccountError, starknet.AdmissionError,
+        starknet.JournalError, std.sys.IoError } {
+    let n = s.accounts
+    let current = starknet.felt(s.round * 2)
+    if s.round > 0 {
+        for address in 1u64..n + 1 {
+            if q.stage_advance(starknet.felt(address), current)? != 1 { fail BenchError.Mismatch }
+        }
+    }
+    for i in 0u64..2 * n {
+        let offset = if s.round % 2 == 0 { i } else { 2 * n - i - 1 }
+        let row = fixture(s.round * 2 * n + offset, n)
+        row.signature.push(row.hash)
+        if q.stage(move row, current, (s.round + 1) * 2 * n)? is .Some(_) { fail BenchError.Mismatch }
+    }
+    if q.commit()? != s.sequence + 1 || q.len()? != 2 * n || q.ready_accounts()? != n {
+        fail BenchError.Mismatch
+    }
+    send_heads(mut s, q)?
+    for address in 1u64..n + 1 {
+        if q.stage_advance(starknet.felt(address), starknet.felt(2 * s.round + 1))? != 1 {
+            fail BenchError.Mismatch
+        }
+    }
+    if q.commit()? != s.sequence + 2 { fail BenchError.Mismatch }
+    s.sequence += 2
+    s.round += 1
+    s.peak_journal = std.num.max(s.peak_journal, q.journal_bytes())
+    check_heads(s, q)?
+}
+
+/// Duration, accounts and sleep in milliseconds. A temporary directory
+/// and a bounded journal keep this exercise isolated from any node data.
+priv fn recovery(seconds: u64, accounts: u64, pause: u64)
+    needs { std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sys.Env }
+    fails { BenchError, starknet.RelayError, starknet.AccountError, starknet.AdmissionError,
+        starknet.JournalError, std.sys.IoError } {
+    if seconds == 0 || seconds > 28800 || accounts == 0 || accounts > 1024 ||
+        pause < 10 || pause > 5000 { fail BenchError.Arguments }
+    let temp = std.test.TempDir.with_prefix("starknet-recovery-")?
+    defer temp.close_quiet()
+    let path = temp.join("journal")?
+    let net = network()
+    let limits = starknet.PoolLimits { max_transactions: 2 * accounts, max_bytes: 16384 * accounts }
+    let link = starknet.RelayLink.new(net, starknet.LinkLimits { linger_ms: 0, items_per_second: 0 })?
+    let ack = net.encode(.Ack)?
+    let state = Recovery { net: move net, ack: move ack, link: move link, accounts }
+    std.sys.Stdio.write_out("elapsed_ns,rounds,transactions,retried_items,reopens,sequence,max_log_bytes,rss_bytes,peak_bytes\n")?
+    let start = std.perf.now_ns()
+    let interval = 0u64
+    let done = false
+    loop {
+        let q = starknet.DurablePool.open(path, state.net, limits, .Strict)?
+        defer q.discard()
+        check_heads(state, q)?
+        if state.round > 0 { state.reopens += 1 }
+        let elapsed = std.perf.now_ns() - start
+        if elapsed >= interval || done {
+            let rss = std.perf.rss_bytes() ?? 0
+            let peak = std.perf.peak_rss_bytes() ?? 0
+            let txs = state.round * accounts * 2
+            std.sys.Stdio.write_out("$elapsed,${state.round},$txs,${state.retries},${state.reopens},${state.sequence},${state.peak_journal},$rss,$peak\n")?
+            interval += 60000000000
+        }
+        if done { break }
+        for _ in 0u64..16 {
+            change_heads(mut state, mut q)?
+            if std.perf.now_ns() - start >= seconds * 1000000000 {
+                done = true
+                break
+            }
+            std.sys.Clock.sleep(std.time.millis(pause.to_i64()))
+        }
+        q.compact()?
+        state.sequence += 1
+        if q.sequence() != state.sequence || q.journal_bytes() > accounts * 1024 + 256 {
+            fail BenchError.Mismatch
+        }
+        // Drop a valid but unacknowledged removal before reopening.
+        let id = starknet.felt(state.round * 2 * accounts)
+        if !q.stage_remove(id)? { fail BenchError.Mismatch }
+    }
+}

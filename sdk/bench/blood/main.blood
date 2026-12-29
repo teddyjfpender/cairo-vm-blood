@@ -75,6 +75,10 @@ priv fn number(s: str) -> u64 fails { BenchError } {
 
 priv fn dispatch(args: [str]) needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock }
     fails { BenchError, starknet.AccountError, starknet.JournalError, starknet.AdmissionError, starknet.StoreError, starknet.RelayError, std.sys.IoError } {
+    if args.len() == 4 && args[0] == "recovery" {
+        recovery(number(args[1])?, number(args[2])?, number(args[3])?)?
+        return
+    }
     if args.len() == 5 && args[0] == "soak" {
         soak(number(args[1])?, number(args[2])?, number(args[3])?, number(args[4])?)?
         return
