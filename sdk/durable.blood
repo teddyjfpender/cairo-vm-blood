@@ -11,6 +11,8 @@ priv struct PoolRows {
 
 pub linear struct DurablePool {
     priv log: Journal
+    priv path: str
+    priv network: RelayNetwork
     priv state: PoolRows
     priv pending: JournalBatch
     priv failed: bool = false
@@ -86,7 +88,7 @@ pub fn DurablePool.open(path: str, net: RelayNetwork, limits: PoolLimits, tail: 
         let reader = pending.reader()
         while reader.next()? is .Some(change) { state.restore(move change)? }
     }
-    DurablePool { log: move log, state: move state, pending: move pending }
+    DurablePool { log: move log, path: path.clone(), network: net.clone(), state: move state, pending: move pending }
 }
 
 pub fn DurablePool.pending(q: DurablePool) -> u64 { q.pending.len() }
