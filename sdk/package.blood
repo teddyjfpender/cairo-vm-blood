@@ -1,6 +1,6 @@
 Package {
     name: "starknet"
     version: "0.1.0"
-    caps: []
+    caps: [.Clock, .Fs, .Net, .Random]
     test_caps: [.Clock, .Net, .Fs, .Env, .Random, .Scheduler, .Stdio]
 }

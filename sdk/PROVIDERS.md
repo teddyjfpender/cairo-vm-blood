@@ -1,6 +1,6 @@
 # Starknet RPC in Blood
 
-Build a request once. Send it through the included HTTP client, or exchange its JSON through your own transport. The codec uses only Blood's standard library and can run in a package with no host capabilities.
+Build a request once. Send it through the included HTTP client, or exchange its JSON through your own transport. The codec uses only Blood's standard library. Pure requests require no host services. For a Git dependency, grant the [package capabilities](README.md#install) at import time.
 
 ## Read a nonce
 
