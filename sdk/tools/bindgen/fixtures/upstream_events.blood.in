@@ -1,0 +1,47 @@
+namespace consumer
+
+// The public gateway fixture get_block/14_deploy_account.txt contains this
+// Transfer in transaction 0x2ac4c6315d54499d1c8133e4501e9034d8f70534afc013a272bab03995fa040.
+// Both deployed-style ABIs below declare the sender and recipient as data.
+test "Cairo 2 and 2.6 ERC-20 bindings agree on a historical Transfer" {
+    let key = starknet.parse_felt("0x99cd8bde557814842a3121e8ddfd433a539b8c9f14bf31ebf108d12e6196e9")?
+    let recipient = starknet.parse_felt("0x68922eb87daed71fc3099031e178b6534fc39a570022342e8c166024da893f5")?
+    let words = [f(0), recipient, f(0x2386f26fc10000), f(0)]
+    let .Transfer(older) = Token2.decode_event([key], words)? else { assert false }
+    let .Transfer(newer) = Token26.decode_event([key], words)? else { assert false }
+    assert older.from_ == f(0) && newer.from_ == older.from_
+    assert older.to == recipient && newer.to == older.to
+    assert older.value.low.low == 0x2386f26fc10000
+    assert older.value.high.low == 0 && newer.value == older.value
+    // The demo Ledger uses the same wire name but expects indexed addresses.
+    assert (try Vault.decode_event([key], words)) is .Err(.Truncated)
+}
+
+test "Cairo 2 ABI types decode a flattened empty event and a structured payload" {
+    let flat = starknet.starknet_keccak("FlatEvent")
+    assert Types2.decode_event([flat], [])? is .FlatEvent(.FlatEvent(_))
+    assert (try Types2.decode_event([flat, flat], [])) is .Err(.TrailingData)
+    let payload = [f(1), f(2), f(3), f(4), f(1), f(5), f(6)]
+    let event = Types2.decode_event([TYPES2_EVENT_EXAMPLE_EVENT_KEY], payload)?
+    let .ExampleEvent(change) = event else { assert false }
+    assert change.value_a.low.low == 1 && change.value_a.high.low == 2
+    assert change.value_b.field_a == f(3) && change.value_b.field_b == f(4)
+    let .VariantB(value) = change.value_b.field_c else { assert false }
+    assert value.low.low == 5 && value.high.low == 6
+}
+
+test "event-only bindings decode flattened account components and omit empty ones" {
+    let account = EthAccount { address: f(9) }
+    let filter = account.event_filter()?
+    assert filter.keys.len() == 1
+    assert filter.keys[0] == [
+        ETH_ACCOUNT_EVENT_OWNER_ADDED_KEY, ETH_ACCOUNT_EVENT_OWNER_REMOVED_KEY, ETH_ACCOUNT_EVENT_UPGRADED_KEY
+    ]
+    let added = EthAccount.decode_event([starknet.starknet_keccak("OwnerAdded"), f(77)], [])?
+    let .EthAccountEvent(.OwnerAdded(owner)) = added else { assert false }
+    assert owner.new_owner_guid == f(77)
+    let change = EthAccount.decode_event([starknet.starknet_keccak("Upgraded")], [f(9)])?
+    let .UpgradeableEvent(.Upgraded(upgrade)) = change else { assert false }
+    assert upgrade.class_hash == f(9)
+    assert (try EthAccount.decode_event([starknet.starknet_keccak("EthAccountEvent")], [])) is .Err(.InvalidTag)
+}

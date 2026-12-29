@@ -62,5 +62,58 @@
       {"name": "Paid", "type": "core::integer::u256"},
       {"name": "Rejected", "type": "core::array::Array::<core::integer::u16>"}
     ]
-  }
+  },
+  {
+    "type": "event",
+    "name": "demo::Event",
+    "kind": "enum",
+    "variants": [
+      {"name": "OrderChanged", "type": "demo::OrderChanged", "kind": "nested"},
+      {"name": "Ledger", "type": "demo::ledger::Event", "kind": "flat"},
+      {"name": "Audit", "type": "demo::audit::Event", "kind": "nested"},
+      {"name": "Reserved", "type": "demo::future::Event", "kind": "flat"}
+    ]
+  },
+  {
+    "type": "event",
+    "name": "demo::OrderChanged",
+    "kind": "struct",
+    "members": [
+      {"name": "id", "type": "core::integer::u256", "kind": "key"},
+      {"name": "status", "type": "demo::Status", "kind": "data"},
+      {"name": "owner", "type": "core::starknet::contract_address::ContractAddress", "kind": "key"},
+      {"name": "notes", "type": "core::array::Array::<core::integer::u16>", "kind": "data"}
+    ]
+  },
+  {
+    "type": "event",
+    "name": "demo::ledger::Event",
+    "kind": "enum",
+    "variants": [
+      {"name": "Transfer", "type": "demo::ledger::Transfer", "kind": "nested"},
+      {"name": "Paused", "type": "core::bool", "kind": "data"}
+    ]
+  },
+  {
+    "type": "event",
+    "name": "demo::ledger::Transfer",
+    "kind": "struct",
+    "members": [
+      {"name": "from", "type": "core::starknet::contract_address::ContractAddress", "kind": "key"},
+      {"name": "to", "type": "core::starknet::contract_address::ContractAddress", "kind": "key"},
+      {"name": "value", "type": "core::integer::u256", "kind": "data"}
+    ]
+  },
+  {
+    "type": "event",
+    "name": "demo::audit::Event",
+    "kind": "enum",
+    "variants": [
+      {"name": "OwnerChanged", "type": "core::felt252", "kind": "key"},
+      {"name": "Retired", "type": "()", "kind": "data"},
+      {"name": "TagChanged", "type": "[core::integer::u8; 4]", "kind": "data"},
+      {"name": "Ledger", "type": "demo::ledger::Event", "kind": "flat"}
+    ]
+  },
+  {"type": "event", "name": "demo::future::Event", "kind": "enum", "variants": []}
 ]

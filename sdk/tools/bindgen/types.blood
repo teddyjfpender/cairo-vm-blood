@@ -1,11 +1,11 @@
-// Resolve only types reachable from entrypoints. Each dependency precedes its
+// Resolve only types reachable from entrypoints or event fields. Each dependency precedes its
 // users in the table, so an array or nested record shares the same codec.
 namespace bindgen
 
 @derive(Copy, Eq)
 priv enum Kind {
     Unit, Felt, Address, Bytes31, EthAddress, Bool, Unsigned, Signed,
-    U64, U128, I128, U256, Bytes, Array, Option, Record, Choice
+    U64, U128, I128, U256, Bytes, Array, Fixed, Option, Record, Choice
 }
 priv struct Member { name: str, id: u64 }
 priv struct Type {
@@ -13,6 +13,7 @@ priv struct Type {
     ty: str
     members: Vec<Member> = []
     words: u64 = 1
+    fixed_len: u64 = 0
     cost: u64 = 1
     depth: u64 = 1
     copyable: bool = true
@@ -82,8 +83,8 @@ priv fn tuple_fields(name: str) -> Vec<RawField> fails { Error } {
             fields.push(RawField { name: "item_${fields.len()}", target: arg.trim() })
             arg = ""
         } else {
-            if b == 40 || b == 60 { depth += 1 }
-            if b == 41 || b == 62 {
+            if b == 40 || b == 60 || b == 91 { depth += 1 }
+            if b == 41 || b == 62 || b == 93 {
                 if depth == 0 { fail .UnsupportedType(std.json.encode(name)) }
                 depth -= 1
             }
@@ -109,6 +110,10 @@ priv fn layout(table: Table, node: Type) -> (u64, u64) {
         .U64 => (8, 8)
         .U128 | .I128 => (16, 8)
         .Array | .Bytes => (24, 8)
+        .Fixed => {
+            let child = table.types[node.members[0].id]
+            (child.size * node.fixed_len, child.align)
+        }
         .Choice | .Option | .Record => {
             let size = 0u64
             let align = 1u64
@@ -140,6 +145,19 @@ priv fn push_type(mut table: Table, move node: Type) -> u64 fails { Error } {
     id
 }
 
+priv fn append_member(table: Table, mut node: Type, name: str, id: u64) {
+    let child = table.types[id]
+    if !child.copyable { node.copyable = false }
+    if child.depth + 1 > node.depth { node.depth = child.depth + 1 }
+    if node.kind == .Choice {
+        if child.cost + 1 > node.cost { node.cost = child.cost + 1 }
+    } else {
+        node.cost += child.cost
+        node.words += child.words
+    }
+    node.members.push(Member { name: name.clone(), id })
+}
+
 priv fn composite(schema: Schema, mut table: Table, fields: [RawField], move ty: str,
                   variants: bool, depth: u64) -> Type fails { Error } {
     if ty.len() > 256 { fail .Limit("generated type name over 256 bytes") }
@@ -148,22 +166,38 @@ priv fn composite(schema: Schema, mut table: Table, fields: [RawField], move ty:
     for field in fields {
         let hint = "${node.ty}${pascal(field.name)?}"
         let id = resolve(schema, mut table, field.target, depth + 1, hint)?
-        let child = table.types[id]
-        if !child.copyable { node.copyable = false }
-        if child.depth + 1 > node.depth { node.depth = child.depth + 1 }
-        if variants {
-            if child.cost + 1 > node.cost { node.cost = child.cost + 1 }
-        } else {
-            node.cost += child.cost
-            node.words += child.words
-        }
-        node.members.push(Member { name: field.name.clone(), id })
+        append_member(table, mut node, field.name, id)
     }
     move node
 }
 
+// Fixed arrays have no length word. Parse only a decimal literal and
+// synthesize the Blood type from its validated value.
+priv fn fixed_type(schema: Schema, mut table: Table, name: str, depth: u64, hint: str) -> Type fails { Error } {
+    let separator = name.rfind(";") catch { NotFound { .. } => fail .UnsupportedType(std.json.encode(name)) }
+    let element = name[1..separator].trim()
+    let digits = name[separator + 1..name.len() - 1].trim()
+    if element.is_empty() || digits.is_empty() { fail .UnsupportedType(std.json.encode(name)) }
+    for i in 0..digits.len() {
+        if !std.text.is_ascii_digit(digits.byte(i)) { fail .UnsupportedType(std.json.encode(name)) }
+    }
+    let size = std.num.parse_u64(digits) ?? 0
+    if size == 0 || size > 64 { fail .Limit("fixed array length 1..64") }
+    let id = resolve(schema, mut table, element, depth + 1, "${hint}Item")?
+    let child = table.types[id]
+    if child.words == 0 { fail .UnsupportedType("arrays of zero-width values") }
+    Type {
+        kind: .Fixed, ty: "[${child.ty}; $size]", members: [Member { name: "", id }],
+        fixed_len: size, words: child.words * size, depth: child.depth + 1,
+        cost: child.cost * size, copyable: child.copyable,
+    }
+}
+
 priv fn resolve_type(schema: Schema, mut table: Table, name: str, depth: u64, hint: str) -> Type fails { Error } {
     if primitive(name) is .Some(t) { return move t }
+    if name.starts_with("[") && name.ends_with("]") {
+        return fixed_type(schema, mut table, name, depth, hint)?
+    }
     let array = "core::array::Array::<"
     let span = "core::array::Span::<"
     let optional = "core::option::Option::<"
@@ -254,6 +288,10 @@ priv fn methods(schema: Schema, mut table: Table) -> Vec<Method> fails { Error }
             result, words, constructor: method.constructor, view: method.view
         })
     }
+    move out
+}
+
+priv fn mark_codecs(mut table: Table) {
     // Descending traversal covers every path, avoiding recursive visits for
     // multiply-referenced types and omitting unused codec directions.
     let index = table.types.len()
@@ -267,5 +305,4 @@ priv fn methods(schema: Schema, mut table: Table) -> Vec<Method> fails { Error }
             if write { table.types[id].write = true }
         }
     }
-    move out
 }

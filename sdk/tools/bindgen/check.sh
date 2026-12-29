@@ -40,9 +40,12 @@ BLOOD
 
 generator=$tmp/starknet-bindgen
 "$generator" "$tool/fixtures/vault.json" consumer Vault > "$tmp/consumer/vault.blood"
+"$generator" "$tool/fixtures/pulse.json" consumer Pulse > "$tmp/consumer/pulse.blood"
 cp "$tool/fixtures/consumer.blood.in" "$tmp/consumer/bindings_tests.blood"
 "$generator" - consumer Vault < "$tool/fixtures/vault.json" > "$tmp/stdin"
 cmp "$tmp/stdin" "$tmp/consumer/vault.blood"
+"$generator" --events-only - consumer Pulse < "$tool/fixtures/pulse.json" > "$tmp/only"
+cmp "$tmp/only" "$tmp/consumer/pulse.blood"
 if "$generator" - consumer Vault > "$tmp/invalid" 2> "$tmp/error" <<'BAD'
 [{"type":"function","name":"oops","inputs":[],"outputs":[{"type":"undefined"}],"state_mutability":"view"}]
 BAD
@@ -65,6 +68,7 @@ grep -q 'unsupported Cairo type' "$tmp/error"
         core::starknet::eth_address::EthAddress core::starknet::storage_access::StorageAddress \
         core::starknet::class_hash::ClassHash core::byte_array::ByteArray core::felt252 \
         'core::array::Array::<core::felt252>' 'core::option::Option::<()>' '()' \
+        '[[core::integer::u8; 4]; 2]' '[core::byte_array::ByteArray; 2]' \
         'core::array::Array::<core::array::Array::<core::byte_array::ByteArray>>' \
         'core::option::Option::<core::array::Array::<core::option::Option::<core::felt252>>>'; do
         if [ "$index" -ne 0 ]; then printf ','; fi
@@ -95,6 +99,9 @@ if [ "$#" -eq 1 ]; then
                 > "$tmp/consumer/types$suffix.blood"
         fi
     done
+    "$generator" --events-only "$fixtures/eth-account/artifacts/eth_account_sierra.txt" consumer EthAccount \
+        > "$tmp/consumer/eth_account.blood"
+    cp "$tool/fixtures/upstream_events.blood.in" "$tmp/consumer/upstream_events_tests.blood"
 fi
 
 cd "$tmp"

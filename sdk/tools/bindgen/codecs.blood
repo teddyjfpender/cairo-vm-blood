@@ -44,9 +44,13 @@ priv fn write_call(prefix: str, id: u64, arg: str) -> str {
 }
 
 priv fn read_call(table: Table, prefix: str, id: u64) -> str {
+    read_from(table, prefix, id, "input")
+}
+
+priv fn read_from(table: Table, prefix: str, id: u64, cursor: str) -> str {
     if table.types[id].kind == .Unit { return "()" }
-    if table.types[id].words == 0 { return "${prefix}_decode_$id(mut input, mut budget)" }
-    "${prefix}_decode_$id(mut input, mut budget)?"
+    if table.types[id].words == 0 { return "${prefix}_decode_$id(mut $cursor, mut budget)" }
+    "${prefix}_decode_$id(mut $cursor, mut budget)?"
 }
 
 priv fn writer(mut out: str, table: Table, prefix: str, id: u64) {
@@ -99,6 +103,10 @@ priv fn writer(mut out: str, table: Table, prefix: str, id: u64) {
                 }
             }
             out.push("    }\n")
+        }
+        .Fixed => {
+            let call = write_call(prefix, node.members[0].id, "item")
+            out.push("    for item in value { $call }\n")
         }
         .Array => {
             let child = node.members[0].id
@@ -172,6 +180,12 @@ priv fn reader(mut out: str, table: Table, prefix: str, id: u64) {
                 out.push("\n")
             }
             out.push("        _ => { fail .InvalidTag }\n    }\n")
+        }
+        .Fixed => {
+            let call = read_call(table, prefix, node.members[0].id)
+            out.push("    [\n")
+            for _ in 0u64..node.fixed_len { out.push("        $call,\n") }
+            out.push("    ]\n")
         }
         .Array => {
             let child = node.members[0].id

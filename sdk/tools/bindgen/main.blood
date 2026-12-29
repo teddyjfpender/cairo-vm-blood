@@ -1,6 +1,6 @@
 namespace bindgen
 
-priv const USAGE: str = "usage: starknet-bindgen <class-or-abi.json|-> <namespace> <Contract>\nGenerates Blood source on stdout. Input must be UTF-8 JSON up to 16 MiB."
+priv const USAGE: str = "usage: starknet-bindgen [--events-only] <class-or-abi.json|-> <namespace> <Contract>\nGenerates Blood source on stdout. Input must be UTF-8 JSON up to 16 MiB."
 
 /// Human-readable diagnostics for command-line tools and editors.
 pub fn Error.describe(error: Error) -> str {
@@ -12,7 +12,7 @@ pub fn Error.describe(error: Error) -> str {
         .UnsupportedType(name) => "unsupported Cairo type: $name"
         .RecursiveType(name) => "recursive ABI type: $name"
         .Limit(limit) => "limit exceeded: $limit"
-        .NoEntrypoints => "ABI contains no callable functions or constructor"
+        .NoEntrypoints => "ABI has no decodable declarations for this mode"
     }
 }
 
@@ -28,17 +28,22 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } {
         std.sys.Stdio.eprintln(USAGE)
         return 0
     }
-    if args.len() != 3 {
+    let events_only = !args.is_empty() && args[0] == "--events-only"
+    let start = if events_only { 1u64 } else { 0u64 }
+    if args.len() != start + 3 {
         std.sys.Stdio.eprintln(USAGE)
         return 2
     }
-    let text = read_input(args[0]) catch {
+    let text = read_input(args[start]) catch {
         _ => {
             std.sys.Stdio.eprintln("starknet-bindgen: unable to read UTF-8 JSON input (16 MiB maximum)")
             return 1
         }
     }
-    let source = generate(text, args[1], args[2]) catch {
+    let source = try {
+        if events_only { generate_events(text, args[start + 1], args[start + 2])? }
+        else { generate(text, args[start + 1], args[start + 2])? }
+    } catch {
         error => {
             std.sys.Stdio.eprintln("starknet-bindgen: ${error.describe()}")
             return 1

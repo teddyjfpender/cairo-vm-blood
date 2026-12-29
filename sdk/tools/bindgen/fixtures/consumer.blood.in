@@ -81,3 +81,92 @@ test "strict decoding rejects truncation, trailing words and out-of-range values
     let invalid = Vault { address: bad }
     assert (try invalid.snapshot()) is .Err(.OutOfRange)
 }
+
+test "event keys and data advance separately through interleaved fields" {
+    let keys = [VAULT_EVENT_ORDER_CHANGED_KEY, f(7), f(8), f(9)]
+    let data = [f(1), f(10), f(11), f(2), f(12), f(13)]
+    let .OrderChanged(change) = Vault.decode_event(keys, data)? else { assert false }
+    assert change.id.low.low == 7 && change.id.high.low == 8
+    assert change.owner == f(9)
+    let .Paid(amount) = change.status else { assert false }
+    assert amount.low.low == 10 && amount.high.low == 11
+    assert change.notes == [12u16, 13u16]
+    for i in 0u64..keys.len() {
+        assert (try Vault.decode_event(keys[0..i], data)) is .Err(.Truncated)
+    }
+    for i in 0u64..data.len() {
+        assert (try Vault.decode_event(keys, data[0..i])) is .Err(.Truncated)
+    }
+}
+
+test "flattened and nested paths consume exactly their own selectors" {
+    let audit = VAULT_EVENT_AUDIT_KEY
+    let paused = VAULT_EVENT_PAUSED_KEY
+    assert Vault.decode_event([paused], [f(1)])? is .Ledger(.Paused(true))
+    assert Vault.decode_event([audit, paused], [f(0)])? is .Audit(.Ledger(.Paused(false)))
+    assert Vault.decode_event([audit, VAULT_EVENT_RETIRED_KEY], [])? is .Audit(.Retired)
+    let tag = [audit, VAULT_EVENT_TAG_CHANGED_KEY]
+    let .Audit(.TagChanged(value)) = Vault.decode_event(tag, [f(1), f(2), f(3), f(255)])? else { assert false }
+    assert value == [1u8, 2u8, 3u8, 255u8]
+    assert (try Vault.decode_event(tag, [f(4), f(1), f(2), f(3), f(4)])) is .Err(.TrailingData)
+    assert (try Vault.decode_event(tag, [f(1), f(2), f(3), f(256)])) is .Err(.OutOfRange)
+    let event = Vault.decode_event([audit, VAULT_EVENT_OWNER_CHANGED_KEY, f(42)], [])?
+    let .Audit(.OwnerChanged(owner)) = event else { assert false }
+    assert owner == f(42)
+    assert (try Vault.decode_event([audit], [])) is .Err(.Truncated)
+    assert (try Vault.decode_event([VAULT_EVENT_RETIRED_KEY], [])) is .Err(.InvalidTag)
+    assert (try Vault.decode_event([audit, f(42)], [])) is .Err(.InvalidTag)
+    assert (try Vault.decode_event([paused], [f(2)])) is .Err(.InvalidTag)
+    assert (try Vault.decode_event([paused, f(0)], [f(1)])) is .Err(.TrailingData)
+    assert (try Vault.decode_event([paused], [f(1), f(0)])) is .Err(.TrailingData)
+}
+
+test "generated filter and matcher work on getEvents and mixed-emitter receipts" {
+    let vault = Vault { address: f(0xabc) }
+    let filter = vault.event_filter()?
+    assert filter.addresses == [vault.address]
+    assert filter.keys.len() == 1
+    assert filter.keys[0] == [
+        VAULT_EVENT_ORDER_CHANGED_KEY, VAULT_EVENT_TRANSFER_KEY, VAULT_EVENT_PAUSED_KEY, VAULT_EVENT_AUDIT_KEY
+    ]
+    filter.from_block = .Some(.Number(20))
+    let req = starknet.Rpc.get_events(filter, .None, 16)?
+    assert req.parameters().contains("\"address\":\"0xabc\"")
+    assert req.parameters().contains(starknet.hex(VAULT_EVENT_TRANSFER_KEY))
+    assert !req.parameters().contains(starknet.hex(VAULT_EVENT_RETIRED_KEY))
+    let page = req.decode(7, r#"{"jsonrpc":"2.0","id":7,"result":{"events":[{"from_address":"0xabc","transaction_hash":"0x3","keys":["0x99cd8bde557814842a3121e8ddfd433a539b8c9f14bf31ebf108d12e6196e9","0x44","0x55"],"data":["0x66","0x77"]}]}}"#)?.events()?
+    let .Some(.Ledger(.Transfer(payment))) = vault.match_event(page.events[0].event)? else { assert false }
+    assert payment.from_ == f(0x44) && payment.to == f(0x55)
+    assert payment.value.low.low == 0x66 && payment.value.high.low == 0x77
+    let lookup = starknet.Rpc.get_transaction_receipt(f(3))?
+    let receipt = lookup.decode(8, r#"{"jsonrpc":"2.0","id":8,"result":{"type":"INVOKE","transaction_hash":"0x3","finality_status":"ACCEPTED_ON_L2","execution_status":"SUCCEEDED","actual_fee":{"amount":"0x1","unit":"FRI"},"execution_resources":{"l1_gas":0,"l1_data_gas":0,"l2_gas":1},"messages_sent":[],"events":[{"from_address":"0xdef","keys":[],"data":[]},{"from_address":"0xabc","keys":["0x99cd8bde557814842a3121e8ddfd433a539b8c9f14bf31ebf108d12e6196e9","0x44","0x55"],"data":["0x66","0x77"]}]}}"#)?.receipt()?
+    assert vault.match_event(receipt.events[0])?.is_none()
+    assert vault.match_event(receipt.events[1])? is .Some(.Ledger(.Transfer(_)))
+    receipt.events[0].from_address = vault.address
+    assert (try vault.match_event(receipt.events[0])) is .Err(.Truncated)
+}
+
+test "event-only root structs have no implied selector and no key filter" {
+    let pulse = Pulse { address: f(1) }
+    let filter = pulse.event_filter()?
+    assert filter.addresses == [pulse.address]
+    assert filter.keys.is_empty()
+    let beat = Pulse.decode_event([f(42)], [f(0), f(0x424c), f(3)])?
+    assert beat.sequence == 42
+    assert beat.message == [0u8, 0x42u8, 0x4cu8]
+    assert (try Pulse.decode_event([], [])) is .Err(.Truncated)
+    assert (try Pulse.decode_event([f(42)], [f(0), f(0), f(31)])) is .Err(.Length)
+}
+
+test "event decoding checks canonical words, bounds and a shared input cap" {
+    let bad = starknet.Felt { a: 0, d: std.u64.MAX }
+    assert (try Vault.decode_event([bad], [])) is .Err(.NonCanonical)
+    assert (try Vault.decode_event([VAULT_EVENT_PAUSED_KEY], [bad])) is .Err(.NonCanonical)
+    let keys = [VAULT_EVENT_ORDER_CHANGED_KEY, f(1), f(0), f(2)]
+    assert (try Vault.decode_event(keys, [f(0), f(std.u64.MAX)])) is .Err(.Truncated)
+    assert (try Vault.decode_event(keys, [f(0), f(1), f(65536)])) is .Err(.OutOfRange)
+    let excess = Vec.filled<starknet.Felt>(262144, f(0))
+    assert (try Vault.decode_event(keys, excess)) is .Err(.Length)
+    let invalid = Vault { address: bad }
+    assert (try invalid.event_filter()) is .Err(.NonCanonical)
+}
