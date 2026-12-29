@@ -2,6 +2,18 @@
 
 `proposal_stream` implements Perseverance’s [stream v2 batching](https://github.com/starknet-innovation/perseverance/blob/baafacf8c9a62832d825d9c4b7d08b05399e36e4/domains/consensus/stream/src/v2.rs) in Blood. It uses the network’s 1 MiB batch size, 1,024-batch ceiling and 5.5 MiB maximum candidate size. Supply the actual manifest limits for your network.
 
+## Install with the SDK
+
+Use the [SDK Git dependency](../../README.md#install) for each package you import. Keep the URL, full revision and capability grant identical so Blood resolves a single copy of `starknet`. Revision `49f479392b4c00b535f0da74caeda7bd2006e36b` supports all three packages.
+
+| Package name | Git path |
+| --- | --- |
+| `starknet` | `sdk` |
+| [`proposal`](../proposal) | `sdk/consensus/proposal` |
+| `proposal_stream` | `sdk/consensus/stream` |
+
+Run `blood pkg lock` and `blood check --frozen` in your application. In this checkout, `python3 sdk/bench/check_consensus.py` builds the guide examples in a separate app and verifies the reassembled proposal’s ID.
+
 ## Split a candidate and reassemble it
 
 ```blood

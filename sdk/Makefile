@@ -26,6 +26,7 @@ bindings:
 # Uses the committed package, independently of the workspace.
 package-check:
 	BLOOD="$(BLOOD)" $(PYTHON) -B bench/check_consumer.py
+	BLOOD="$(BLOOD)" $(PYTHON) -B bench/check_consensus.py
 
 bench-build:
 	mkdir -p ../build

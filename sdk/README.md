@@ -36,7 +36,7 @@ Package {
             name: "starknet"
             source: .Git {
                 url: "https://github.com/teddyjfpender/cairo-vm-blood.git"
-                rev: "0669cf2b79113e50f919bdcdb39b17afb8307426"
+                rev: "49f479392b4c00b535f0da74caeda7bd2006e36b"
                 path: "sdk"
             }
             caps: [.Clock, .Fs, .Net, .Random]
