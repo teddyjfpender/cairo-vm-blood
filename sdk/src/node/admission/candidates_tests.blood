@@ -158,3 +158,25 @@ test "round-robin matches a nonce matrix and reuses the selection allocation" (s
     p.close_candidate(move first)
     repeat_offer(mut p, expected, limit, per_sender)?
 }
+
+test "a misrouted candidate cannot index a shorter list or a different height" {
+    // Even when two independent hosts reuse a routing ID and sequence.
+    let a = pool_fixture()?
+    let b = pool_fixture()?
+    let c = pool_fixture()?
+    for i in 1u64..3 {
+        let _ = a.insert(ticket(i, 0, 5, i), felt(0), 2)?
+        let _ = c.insert(ticket(i, 0, 5, i), felt(0), 2)?
+    }
+    let _ = b.insert(ticket(1, 0, 5, 1), felt(0), 2)?
+    let long = a.reserve_candidate(11, 2, 1)?
+    defer a.close_candidate(move long)
+    let short = b.reserve_candidate(11, 2, 1)?
+    defer b.close_candidate(move short)
+    let later = c.reserve_candidate(12, 2, 1)?
+    defer c.close_candidate(move later)
+    assert long.height() == short.height() && long.len() == 2 && short.len() == 1
+    assert b.offer(long, 1) is .None && !b.release_offer(long, 0)
+    assert later.height() == 12 && c.offer(long, 0) is .None && !c.release_offer(long, 1)
+    assert b.offer(short, 0) is .Some(_) && c.offer(later, 1) is .Some(_)
+}

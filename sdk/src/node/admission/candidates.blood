@@ -36,17 +36,22 @@ pub linear struct CandidateLease {
     priv pool_id: u64
     priv token: u64
     priv lane: u64
+    priv height: u64
     priv size: u64
 }
 
 pub fn CandidateLease.pool_id(lease: CandidateLease) -> u64 { lease.pool_id }
 
+/// Candidate height when the lease was opened.
+pub fn CandidateLease.height(lease: CandidateLease) -> u64 { lease.height }
+
 /// Number of offer positions at selection time, including any since invalidated.
 pub fn CandidateLease.len(lease: CandidateLease) -> u64 { lease.size }
 
 priv fn active(pool: AdmissionPool, lease: CandidateLease) -> bool {
-    pool.limits.pool_id == lease.pool_id && lease.lane < pool.candidates.owners.len() &&
-        pool.candidates.owners[lease.lane].token == lease.token
+    if pool.limits.pool_id != lease.pool_id || lease.lane >= pool.candidates.owners.len() { return false }
+    let owner = pool.candidates.owners[lease.lane]
+    owner.token == lease.token && owner.height == lease.height && owner.slots.len() == lease.size
 }
 
 // The frontier visits only the needed heads. A subsequent round fits in the
@@ -115,7 +120,7 @@ pub fn AdmissionPool.reserve_candidate(mut pool: AdmissionPool, height: u64, bud
     pool.candidates.owners[lane].token = token
     pool.candidates.owners[lane].height = height
     choose(mut pool, lane, budget, per_account)
-    CandidateLease { pool_id: pool.limits.pool_id, token, lane, size: pool.candidates.owners[lane].slots.len() }
+    CandidateLease { pool_id: pool.limits.pool_id, token, lane, height, size: pool.candidates.owners[lane].slots.len() }
 }
 
 priv fn offered_slot(pool: AdmissionPool, lease: CandidateLease, i: u64) -> u64 {
