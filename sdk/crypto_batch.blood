@@ -1,0 +1,38 @@
+namespace starknet
+
+// Ratios are public Montgomery values. Share the left-hand map prefix
+// across all keys and one field inversion across up to 64 results.
+
+/// Compute independent one-key map slots. In contrast, storage_address
+/// with several keys returns one slot for a nested map.
+pub fn PedersenTable.storage_addresses_into(table: PedersenTable, name: str, keys: [Felt],
+                                            mut out: [Felt]) fails { AccountError } {
+    if keys.len() != out.len() { fail .LengthMismatch }
+    if !valid_words(keys) { fail .InvalidFelt }
+    let prefix = name_hash(name)?
+    let left: Option<LeftTerm> = .None
+    let numerators = [felt(0); 64]
+    let denominators = [felt(0); 64]
+    let products = [felt(0); 64]
+    let start = 0u64
+    while start < keys.len() {
+        let n = std.num.min(64u64, keys.len() - start)
+        let product = poseidon_in(felt(1))
+        for i in 0u64..n {
+            let (numerator, denominator) = table_ratio(table, mut left, prefix, keys[start + i])
+            numerators[i] = numerator
+            denominators[i] = denominator
+            products[i] = product
+            product = mont_product(product, denominator)
+        }
+        let inv = stark_inv(product)
+        let i = n
+        while i != 0 {
+            i -= 1
+            let inverse = mont_product(inv, products[i])
+            inv = mont_product(inv, denominators[i])
+            out[start + i] = normalize_address(poseidon_out(mont_product(numerators[i], inverse)))
+        }
+        start += n
+    }
+}

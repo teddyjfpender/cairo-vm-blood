@@ -132,20 +132,20 @@ pub fn InvokeV3.template(t: InvokeV3, chain_id: Felt, query_only: bool) -> Invok
     InvokeTemplate { prefix, modes: da_modes(t.tx), deployment: poseidon_hash_many(t.account_deployment_data), facts }
 }
 
-priv fn invoke_suffix(template: InvokeTemplate, nonce: Felt, calldata: [Felt]) -> Felt {
+priv fn invoke_suffix(template: InvokeTemplate, nonce: Felt, calldata_hash: Felt) -> Felt {
     let s = absorb(template.prefix, nonce, template.modes)
-    let s = absorb(s, template.deployment, poseidon_hash_many(calldata))
+    let s = absorb(s, template.deployment, calldata_hash)
     if template.facts is .Some(facts) { return poseidon_out(absorb(s, facts, felt(1)).x) }
     poseidon_out(absorb(s, felt(1), felt(0)).x)
 }
 
 pub fn InvokeTemplate.hash(t: InvokeTemplate, nonce: Felt, calldata: [Felt]) -> Felt fails { AccountError } {
     if !canonical(nonce) || !valid_words(calldata) { fail .InvalidFelt }
-    invoke_suffix(t, nonce, calldata)
+    invoke_suffix(t, nonce, poseidon_hash_many(calldata))
 }
 
 pub fn InvokeV3.hash(t: InvokeV3, chain_id: Felt, query_only: bool) -> Felt fails { AccountError } {
-    invoke_suffix(t.template(chain_id, query_only)?, t.tx.nonce, t.calldata)
+    invoke_suffix(t.template(chain_id, query_only)?, t.tx.nonce, poseidon_hash_many(t.calldata))
 }
 
 pub fn DeployAccountV3.address(t: DeployAccountV3) -> Felt fails { AccountError } {
@@ -175,4 +175,21 @@ pub fn DeclareV3.hash(t: DeclareV3, chain_id: Felt, query_only: bool) -> Felt fa
     let prefix = transaction_prefix(t.tx, TX_DECLARE, t.sender_address, chain_id, query_only)?
     hash_suffix(prefix, [t.tx.nonce, da_modes(t.tx), poseidon_hash_many(t.account_deployment_data),
                          t.contract_class.class_hash()?, t.compiled_class_hash])
+}
+
+/// For a batch with the same calldata, only the nonce remains variable.
+/// The snapshot owns fixed-size digest state independent of calldata length.
+pub struct InvokeSeries {
+    priv template: InvokeTemplate
+    priv calldata_hash: Felt
+}
+
+pub fn InvokeV3.series(t: InvokeV3, chain_id: Felt, query_only: bool) -> InvokeSeries fails { AccountError } {
+    let template = t.template(chain_id, query_only)?
+    InvokeSeries { template: move template, calldata_hash: poseidon_hash_many(t.calldata) }
+}
+
+pub fn InvokeSeries.hash(series: InvokeSeries, nonce: Felt) -> Felt fails { AccountError } {
+    if !canonical(nonce) { fail .InvalidFelt }
+    invoke_suffix(series.template, nonce, series.calldata_hash)
 }

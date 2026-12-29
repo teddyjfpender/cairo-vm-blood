@@ -173,7 +173,14 @@ priv fn absorb(s: Sponge, a: Felt, b: Felt) -> Sponge {
     permute(Sponge { x: lane_add(s.x, poseidon_in(a)), y: lane_add(s.y, poseidon_in(b)), z: s.z })
 }
 
+// Empty arrays occur in nearly every v3 envelope. This is (1,0,0)
+// after one permutation, checked against the incremental sponge in tests.
+priv const EMPTY_POSEIDON: Felt = Felt {
+    a: 0x3ee13f4fbf7a5dbc, b: 0xeaa97430e972d721, c: 0x6823304800919530, d: 0x02272be0f580fd15,
+}
+
 pub fn poseidon_hash_many(words: [Felt]) -> Felt requires valid_words(words) {
+    if words.is_empty() { return EMPTY_POSEIDON }
     hash_suffix(Sponge { x: felt(0), y: felt(0), z: felt(0) }, words)
 }
 

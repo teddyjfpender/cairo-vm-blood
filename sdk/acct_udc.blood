@@ -1,0 +1,33 @@
+namespace starknet
+
+/// Universal Deployer Contract addresses from starknet-rust-contract.
+pub const LEGACY_UDC: Felt = Felt {
+    a: 0xecd7766661ad02bf, b: 0x1742439f7afb8484, c: 0xec34b695679bc689, d: 0x041a78e741e5af2f,
+}
+pub const NEW_UDC: Felt = Felt {
+    a: 0xb1cf1634b53a2125, b: 0x01c15d7d432f71af, c: 0x34c01113685c831b, d: 0x02ceed65a4bd7310,
+}
+
+pub struct UdcDeployment {
+    pub udc: Felt
+    pub class_hash: Felt
+    pub salt: Felt
+    pub unique: bool
+    pub constructor_calldata: Vec<Felt>
+}
+
+pub fn UdcDeployment.address(d: UdcDeployment, deployer: Felt) -> Felt fails { AccountError } {
+    if !valid_address(d.udc) || !valid_address(deployer) { fail .InvalidAddress }
+    let mode: UdcUniqueness = if d.unique { .Unique(deployer, d.udc) } else { .NotUnique }
+    udc_address(d.salt, d.class_hash, d.constructor_calldata, mode)?
+}
+
+pub fn UdcDeployment.call(d: UdcDeployment) -> Call fails { AccountError } {
+    let data = Vec.with_capacity<Felt>(4 + d.constructor_calldata.len())
+    data.push(d.class_hash)
+    data.push(d.salt)
+    data.push(felt(if d.unique { 1 } else { 0 }))
+    data.push(felt(d.constructor_calldata.len()))
+    for word in d.constructor_calldata { data.push(word) }
+    Call.new(d.udc, "deployContract", move data)?
+}

@@ -1,0 +1,82 @@
+// Private-key operations use a fixed iteration count and masked point
+// selection. Keep all coordinates canonical in Montgomery form. Avoid the
+// variable-time public lookup tables, inversion and field reductions.
+// These are implementation precautions, not an audited timing guarantee.
+namespace starknet
+
+priv const FIELD_PRIME: Felt = Felt { a: 1, d: PRIME_HI }
+
+@inline(always)
+priv fn fixed_add(x: Felt, y: Felt) -> Felt {
+    subtract_if_ge(lane_add(x, y), FIELD_PRIME)
+}
+
+@inline(always)
+priv fn fixed_mul(x: Felt, y: Felt) -> Felt {
+    subtract_if_ge(mont_product(x, y), FIELD_PRIME)
+}
+
+@inline(always)
+priv fn fixed_square(x: Felt) -> Felt {
+    subtract_if_ge(stark_mont_square(x), FIELD_PRIME)
+}
+
+priv fn fixed_select(bit: u64, p: StarkPoint, q: StarkPoint) -> StarkPoint {
+    let mask = std.crypto.ct_mask_u64(bit)
+    StarkPoint {
+        x: select_word(mask, p.x, q.x), y: select_word(mask, p.y, q.y), z: select_word(mask, p.z, q.z),
+    }
+}
+
+// Standard Jacobian doubling with curve coefficient a = 1.
+priv fn fixed_double(p: StarkPoint) -> StarkPoint {
+    let yy = fixed_square(p.y)
+    let s2 = fixed_mul(fixed_add(p.x, p.x), yy)
+    let s = fixed_add(s2, s2)
+    let xx = fixed_square(p.x)
+    let m = fixed_add(fixed_add(xx, fixed_add(xx, xx)), fixed_square(fixed_square(p.z)))
+    let x = subf(fixed_square(m), fixed_add(s, s))
+    let t = fixed_square(fixed_add(yy, yy))
+    let y = subf(fixed_mul(m, subf(s, x)), fixed_add(t, t))
+    let z = fixed_mul(fixed_add(p.y, p.y), p.z)
+    StarkPoint { x, y, z }
+}
+
+// Mixed addition with the fixed generator after doubling. An accepted
+// nonzero prefix 2*k + 1 is less than the order. Thus for k > 0 the
+// selected sum cannot have 2*k*G = G or -G. For k = 0 select G directly.
+priv fn fixed_add_generator(p: StarkPoint, g: StarkPoint) -> StarkPoint {
+    let zz = fixed_square(p.z)
+    let h = subf(fixed_mul(g.x, zz), p.x)
+    let r = subf(fixed_mul(fixed_mul(g.y, zz), p.z), p.y)
+    let hh = fixed_square(h)
+    let hhh = fixed_mul(h, hh)
+    let v = fixed_mul(p.x, hh)
+    let x = subf(subf(fixed_square(r), hhh), fixed_add(v, v))
+    let y = subf(fixed_mul(r, subf(v, x)), fixed_mul(p.y, hhh))
+    let sum = StarkPoint { x, y, z: fixed_mul(p.z, h) }
+    let at_infinity = std.crypto.ct_is_zero_u64(p.z.a | p.z.b | p.z.c | p.z.d)
+    fixed_select(at_infinity, g, sum)
+}
+
+priv fn fixed_generator_x(scalar: Felt) -> Felt {
+    let g = StarkPoint {
+        x: subtract_if_ge(poseidon_in(STARK_GX), FIELD_PRIME),
+        y: subtract_if_ge(poseidon_in(STARK_GY), FIELD_PRIME),
+        z: subtract_if_ge(poseidon_in(felt(1)), FIELD_PRIME),
+    }
+    let p = StarkPoint { x: g.z, y: g.z, z: felt(0) }
+    for i in 0u64..252 {
+        let twice = fixed_double(p)
+        p = fixed_select(stark_bit(scalar, 251 - i), fixed_add_generator(twice, g), twice)
+    }
+    // X / Z^2 via a fixed Fermat exponent. The conversion out of
+    // Montgomery form uses the ordinary integer 1 as the last factor.
+    let (exponent, _) = subtract_word(FIELD_PRIME, felt(2))
+    let inv = p.z
+    for i in 0u64..251 {
+        inv = fixed_square(inv)
+        if stark_bit(exponent, 250 - i) != 0 { inv = fixed_mul(inv, p.z) }
+    }
+    fixed_mul(fixed_mul(p.x, fixed_square(inv)), felt(1))
+}

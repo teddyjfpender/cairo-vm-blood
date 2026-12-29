@@ -173,3 +173,22 @@ test "external signer receives the same query flag and hash as the envelope" {
     let invalid = Felt { a: 1, d: PRIME_HI }
     assert (try t.sign_with(chain, false, { _ => .Some([invalid]) })) is .Err(.InvalidFelt)
 }
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn invoke_series_no_alloc(t: InvokeV3, chain: Felt, nonce: Felt) -> Felt fails { AccountError } {
+    t.series(chain, false)?.hash(nonce)?
+}
+
+test "an invoke series fixes calldata and all other fields except nonce" {
+    let chain = short_string("SN_SEPOLIA")?
+    let t = full_invoke()
+    let series = t.series(chain, false)?
+    for n in 0u64..8 {
+        t.tx.nonce = felt(n)
+        assert t.hash(chain, false)? == series.hash(felt(n))?
+    }
+    assert invoke_series_no_alloc(t, chain, t.tx.nonce)? == t.hash(chain, false)?
+    t.calldata.clear()
+    assert t.hash(chain, false)? != series.hash(t.tx.nonce)?
+    assert (try series.hash(Felt { a: 1, d: PRIME_HI })) is .Err(.InvalidFelt)
+}

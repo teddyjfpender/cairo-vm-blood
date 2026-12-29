@@ -75,3 +75,38 @@ test "Universal Deployer Contract addresses commit to uniqueness and deploying a
     let unique = udc_address(unique_salt, class_hash, [felt(0x1234)], .Unique(account, udc))?
     assert unique == parse_felt("0x02406943b25942021f213b047c8765e531dddce3b981722f7aeb2ca137e18dbf")?
 }
+
+test "Starknet BLAKE2s packing matches the starknet-rust-crypto reference" {
+    let threshold = felt(1u64 << 63)
+    assert blake2s_hash_many([]) == parse_felt("0x1eed01efd0d230c1ea5a12c48b6551f7c4a3542d02111e194809079307a214a")?
+    assert blake2s_hash_single(subf(threshold, felt(1))) == parse_felt("0x354aef67e2b1a01d5afe9a85707d79349c8be8a4b261629360b2129810d8dd")?
+    assert blake2s_hash_single(threshold) == parse_felt("0xb44aeea3e1288e4614b3de3a7a6bee8d592ef9cd30c70304e7e84b52702ef2")?
+    assert blake2s_hash_single(negf(felt(1))) == parse_felt("0x7c018937c4b4968cc90a67326b1715ca808b7546ad91fb91fbc42a3dc6c52f1")?
+    let h = Blake2Hasher.new()
+    h.update(felt(42))
+    h.update(threshold)
+    assert h.finish() == blake2s_hash(felt(42), threshold)
+    h.update(felt(1337))
+    assert h.finish() == parse_felt("0x27e2140360d26bf4a53778d8bc2f9b103ddfa83abf3451308190b9c340d11a5")?
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn storage_batch_no_alloc(table: PedersenTable, keys: [Felt], mut out: [Felt]) fails { AccountError } {
+    table.storage_addresses_into("balanceOf", keys, mut out)?
+}
+
+test "batched map slots match single lookups across full and partial inversion batches" {
+    let table = PedersenTable.new()
+    let keys = [felt(0); 131]
+    let slots = [felt(1); 131]
+    for i in 0u64..keys.len() { keys[i] = subf(felt(1), felt(i)) }
+    storage_batch_no_alloc(table, keys, mut slots)?
+    for i in 0u64..keys.len() {
+        assert slots[i] == table.storage_address("balanceOf", [keys[i]])?
+    }
+    assert (try table.storage_addresses_into("balanceOf", keys[..130], mut slots)) is .Err(.LengthMismatch)
+    slots[0] = felt(0)
+    keys[130] = Felt { a: 1, d: PRIME_HI }
+    assert (try storage_batch_no_alloc(table, keys, mut slots)) is .Err(.InvalidFelt)
+    assert slots[0] == felt(0)
+}

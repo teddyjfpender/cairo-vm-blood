@@ -1,0 +1,108 @@
+namespace starknet
+
+/// Account operations can run over a local HTTP provider, a custom
+/// transport, or a deterministic test provider.
+pub service AccountProvider {
+    fn send(request: RpcRequest) -> RpcResult fails { RpcError }
+}
+
+pub layer AccountProvider.Http(provider: HttpProvider): AccountProvider needs { std.sys.Net, std.sys.Clock, std.sys.Poll } {
+    fn send(request: RpcRequest) -> RpcResult fails { RpcError } { provider.send(request)? }
+}
+
+pub struct Account {
+    pub address: Felt
+    pub chain_id: Felt
+    pub encoding: ExecutionEncoding = .New
+}
+
+pub struct PrepareOptions {
+    pub block: BlockId = .PreConfirmed
+    pub nonce: Option<Felt> = .None
+    pub tip: u64 = 0
+    pub fees: FeePolicy = FeePolicy {}
+}
+
+/// Check the provider network before beginning a batch of account operations.
+pub fn Account.check_chain(account: Account) needs { AccountProvider } fails { AccountError, RpcError } {
+    if !canonical(account.chain_id) { fail .InvalidFelt }
+    if AccountProvider.send(Rpc.chain_id())?.as_felt()? != account.chain_id { fail .ChainMismatch }
+}
+
+pub fn Account.nonce(account: Account, block: BlockId) -> Felt needs { AccountProvider } fails { RpcError } {
+    AccountProvider.send(Rpc.get_nonce(block, account.address)?)?.as_felt()?
+}
+
+priv fn account_draft(a: Account, options: PrepareOptions) -> TxV3 needs { AccountProvider } fails { AccountError, RpcError } {
+    if !valid_address(a.address) { fail .InvalidAddress }
+    if !canonical(a.chain_id) { fail .InvalidFelt }
+    let nonce = if options.nonce is .Some(n) { n } else { a.nonce(options.block)? }
+    TxV3.draft(nonce, options.tip)?
+}
+
+pub fn Account.invoke(account: Account, move tx: TxV3, calls: [Call]) -> InvokeV3 fails { AccountError } {
+    InvokeV3.from_calls(move tx, account.address, calls, account.encoding)?
+}
+
+/// Fetch a nonce unless supplied, estimate with SKIP_VALIDATE, then apply
+/// the fee policy. For signed queries use estimate_request directly.
+pub fn Account.prepare_invoke(account: Account, calls: [Call], options: PrepareOptions)
+    -> InvokeV3 needs { AccountProvider } fails { AccountError, RpcError } {
+    let t = account.invoke(account_draft(account, options)?, calls)?
+    let response = AccountProvider.send(t.estimate_request(options.block, [], true)?)?
+    t.tx.apply_estimate(response, options.fees)?
+    t
+}
+
+pub fn Account.prepare_declare(account: Account, move contract_class: FlattenedSierraClass,
+                               compiled_class_hash: Felt, options: PrepareOptions)
+    -> DeclareV3 needs { AccountProvider } fails { AccountError, RpcError } {
+    let t = DeclareV3 {
+        tx: account_draft(account, options)?, sender_address: account.address,
+        contract_class: move contract_class, compiled_class_hash,
+    }
+    let response = AccountProvider.send(t.estimate_request(options.block, [], true)?)?
+    t.tx.apply_estimate(response, options.fees)?
+    t
+}
+
+/// A deployment starts at nonce zero unless explicitly overridden.
+pub fn DeployAccountV3.prepare(class_hash: Felt, salt: Felt, move constructor_calldata: Vec<Felt>,
+                               options: PrepareOptions)
+    -> DeployAccountV3 needs { AccountProvider } fails { AccountError, RpcError } {
+    let tx = TxV3.draft(options.nonce ?? felt(0), options.tip)?
+    let t = DeployAccountV3 { tx: move tx, class_hash, contract_address_salt: salt, constructor_calldata: move constructor_calldata }
+    let response = AccountProvider.send(t.estimate_request(options.block, [], true)?)?
+    t.tx.apply_estimate(response, options.fees)?
+    t
+}
+
+priv fn checked_submission(req: RpcRequest, expected: Felt) -> Submission
+    needs { AccountProvider } fails { AccountError, RpcError } {
+    let result = AccountProvider.send(req)?.submission()?
+    if result.transaction_hash != expected { fail .HashMismatch }
+    result
+}
+
+pub fn Account.submit_invoke(account: Account, t: InvokeV3, signer: SignRequest -> Option<Vec<Felt>>)
+    -> Submission needs { AccountProvider } fails { AccountError, RpcError } {
+    if account.address != t.sender_address { fail .WrongAccount }
+    let request = t.sign_request(account.chain_id, false)?
+    let .Some(signature) = signer(request) else { fail .Rejected }
+    checked_submission(t.submission_request(signature)?, request.transaction_hash)?
+}
+
+pub fn Account.submit_declare(account: Account, t: DeclareV3, signer: SignRequest -> Option<Vec<Felt>>)
+    -> Submission needs { AccountProvider } fails { AccountError, RpcError } {
+    if account.address != t.sender_address { fail .WrongAccount }
+    let request = t.sign_request(account.chain_id, false)?
+    let .Some(signature) = signer(request) else { fail .Rejected }
+    checked_submission(t.submission_request(signature)?, request.transaction_hash)?
+}
+
+pub fn DeployAccountV3.submit(t: DeployAccountV3, chain_id: Felt, signer: SignRequest -> Option<Vec<Felt>>)
+    -> Submission needs { AccountProvider } fails { AccountError, RpcError } {
+    let request = t.sign_request(chain_id, false)?
+    let .Some(signature) = signer(request) else { fail .Rejected }
+    checked_submission(t.submission_request(signature)?, request.transaction_hash)?
+}
