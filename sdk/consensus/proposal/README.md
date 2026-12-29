@@ -40,6 +40,22 @@ Use `tx.hash(chain_id)?` to recompute a non-query Starknet transaction ID on a d
 
 The wire format distinguishes an absent L1 data gas bound from a present zero bound. Present proof facts must be nonempty. Declarations carry the full Sierra program, ASCII version, ordered entry points and UTF-8 ABI. The stored-row adapter takes the original validated Sierra 0.1.0 class because converted class bytes do not encode that input. Callers are responsible for class hash agreement, signature checks, execution and admission policy. Raw proofs and developer storage payloads are unsupported. L1 handlers decode so validation can reject them at their transaction index.
 
+## Prepare transaction IDs in parallel
+
+Use `transaction_hashes` on a bounded slice of decoded transactions. Each result occupies the same position as its input, even if a declaration fails the class hash check. The output slice must have exactly the input length. Reuse it between batches. Workers borrow the original transactions and write disjoint ranges.
+
+```blood
+namespace app
+
+pub fn prepare_ids(txs: [proposal.Transaction], chain: starknet.Felt,
+                   workers: u64, mut slots: [proposal.HashResult])
+    needs { std.tasks.Tasks } fails { starknet.AccountError } {
+    proposal.transaction_hashes(txs, chain, workers, mut slots)?
+}
+```
+
+Pass a vector initialized with `Vec.filled<proposal.HashResult>(txs.len(), .Invalid(.Rejected))`. At the application entry point, grant `.Scheduler` and use `provide { std.tasks.PoolTasks } { ... }`. Other SDK clients need no scheduler grant. Zero or one worker selects the inline path. For larger batches, start with a limit near the number of available performance cores. The runtime may schedule fewer workers. Each result is `.Ready(id)` or `.Invalid(error)`. Verify ready IDs against the corresponding reservations. A matching hash does not establish authorization or execution validity.
+
 ## Bind execution and result frames
 
 `CandidateInputs` encodes gas prices, the exact fixed-point L1 quote, execution profile, protocol version and block context. Heights start at one. Include `block_hash_n_minus_10` exactly when the height reaches ten, with the matching block number. The only supported class runtime is the VM. The codec accepts both fee modes. Production validation enforces charging.
