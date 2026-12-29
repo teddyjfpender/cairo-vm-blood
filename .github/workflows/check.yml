@@ -24,3 +24,7 @@ jobs:
           echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
       - name: Check VM, Blockifier, host SDK, proofs and published measurements
         run: make check
+      - name: Check Starknet SDK, consumer, contracts and benchmark fixtures
+        run: |
+          make sdk-check
+          make -C sdk package-check

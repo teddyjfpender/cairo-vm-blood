@@ -2,6 +2,6 @@ Package {
     name: "bindgen"
     version: "0.1.0"
     entry: "bindgen.main"
-    deps: [Dep { name: "starknet" }]
-    caps: [.Env, .Fs, .Stdio]
+    deps: [Dep { name: "starknet", caps: [.Clock, .Fs, .Net, .Random] }]
+    caps: [.Clock, .Env, .Fs, .Net, .Random, .Stdio]
 }

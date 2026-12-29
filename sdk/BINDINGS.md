@@ -20,7 +20,8 @@ Copy `build/vault.blood` into a consumer package whose workspace includes the SD
 ```blood
 Package {
     name: "consumer"
-    deps: [Dep { name: "starknet" }]
+    caps: [.Clock, .Fs, .Net, .Random]
+    deps: [Dep { name: "starknet", caps: [.Clock, .Fs, .Net, .Random] }]
 }
 ```
 

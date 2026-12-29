@@ -33,7 +33,8 @@ BLOOD
 cat > "$tmp/consumer/package.blood" <<'BLOOD'
 Package {
     name: "consumer"
-    deps: [Dep { name: "starknet" }]
+    caps: [.Clock, .Fs, .Net, .Random]
+    deps: [Dep { name: "starknet", caps: [.Clock, .Fs, .Net, .Random] }]
 }
 BLOOD
 

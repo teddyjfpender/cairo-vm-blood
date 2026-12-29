@@ -1,6 +1,6 @@
 Package {
     name: "sdkbench"
     entry: "sdkbench.main"
-    deps: [Dep { name: "starknet" }]
-    caps: [.Env, .Stdio, .Fs, .Clock]
+    deps: [Dep { name: "starknet", caps: [.Clock, .Fs, .Net, .Random] }]
+    caps: [.Clock, .Env, .Fs, .Net, .Random, .Stdio]
 }
