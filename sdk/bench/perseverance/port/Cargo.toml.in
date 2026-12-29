@@ -1,0 +1,25 @@
+[workspace]
+
+[package]
+name = "perseverance-port-check"
+edition = "2021"
+version = "0.1.0"
+publish = false
+
+[dependencies]
+tx-gossip-profile = { path = "@REF@/protocol/profiles/tx-gossip-profile" }
+mp-transactions = { path = "@REF@/protocol/types/mp-transactions", default-features = false }
+mp-rpc = { path = "@REF@/protocol/types/mp-rpc", default-features = false }
+mp-class = { path = "@REF@/protocol/types/mp-class", default-features = false }
+mp-convert = { path = "@REF@/protocol/types/mp-convert", default-features = false }
+mp-chain-config = { path = "@REF@/protocol/profiles/mp-chain-config", default-features = false }
+serde_json = { version = "1.0", default-features = false, features = ["std"] }
+
+# Match the native peer so Cargo can reuse its dependencies.
+[profile.release]
+codegen-units = 1
+lto = "fat"
+opt-level = 3
+panic = "unwind"
+rpath = false
+strip = "symbols"
