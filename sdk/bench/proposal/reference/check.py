@@ -94,6 +94,19 @@ def payload(peer, count, words):
     check(peer, ("wire", "assemble"), frame, be(len(frame)) + be(count) + stream)
 
 
+def propose(peer, count, words):
+    # A round exhausts at most one transaction from each account. The last
+    # round can be sparse. Account scores remain those of the initial heads.
+    heads = sorted(range(min(count, 1024)), key=lambda i: (i % 97, i), reverse=True)
+    indices = [start + head for start in range(0, count, 1024)
+               for head in heads if start + head < count]
+    entries = [invoke(i, words) for i in indices]
+    frame = HEADER + be(count) + b"".join(entries)
+    identifier = hashlib.sha3_384(b"L1PQ/v1/payload\0" + frame).digest()
+    stream, n = split(entries)
+    case(peer, "propose", (count, words), identifier + stream, len(frame) + identifier[0] + n)
+
+
 def reservations(peer, accounts, depth, *budget):
     order = sorted(range(accounts), key=lambda i: ((73 * i + 19) % 251, i), reverse=True)
     rows = [j * accounts + i + 1 for j in range(depth) for i in order]
@@ -144,6 +157,7 @@ def main():
     parser.add_argument("peer", type=Path)
     parser.add_argument("--checkout", type=Path, help="also check upstream vectors")
     parser.add_argument("--skip-fill", action="store_true", help="check a peer built without Fill")
+    parser.add_argument("--skip-propose", action="store_true", help="omit combined proposal checks")
     parser.add_argument("--random-fill", type=int, default=0, metavar="N",
                         help="also exercise N reproducible random offer shapes")
     args = parser.parse_args()
@@ -186,6 +200,12 @@ def main():
         reject(peer, ("verify", "fill", 1, 8, 18))
         reject(peer, ("verify", "fill-mixed", 1, 8, 5767169))
         print(f"Checked {len(offers)} offer shapes in both Fill modes and two invalid caps.")
+        if not args.skip_propose:
+            proposals = shapes + [(98, 8), (1024, 4), (1025, 4), (2049, 3), (24751, 0)]
+            for shape in proposals:
+                propose(peer, *shape)
+            reject(peer, ("verify", "propose", 11794, 8))
+            print(f"Checked {len(proposals)} proposal shapes and one invalid size.")
     if args.checkout:
         golden(peer, args.checkout)
 

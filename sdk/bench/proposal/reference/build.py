@@ -80,6 +80,8 @@ def prepare_fill(ref, src):
     # Preserve complete method bodies. Omit BuildJob and fill_block, whose
     # service and scheduling dependencies the ready-offer path does not use.
     build = (production / "build.rs").read_text()
+    facts = (production / "proof_facts.rs").read_text()
+    write(src / "proof_facts.rs", extract(facts, "pub(super) fn carries("))
     errors = (production / "error.rs").read_text()
     progress = (production / "progress.rs").read_text()
     refused = (production / "refused.rs").read_text()
@@ -88,6 +90,7 @@ def prepare_fill(ref, src):
         between(errors, "/// An execution input that failed a bound.", "impl PeerInvalid {"),
         between(progress, "/// One report of a running build.", "impl<D: ParallelRootStorage>"),
         extract(timing, "#[derive(Debug, Clone, Copy, PartialEq, Eq)]\npub(crate) enum BuildClose {"),
+        extract(build, "pub(super) fn convert_offer("),
         extract(build, "pub(super) trait ExecuteOffer {"),
         between(build, "#[derive(Clone, Copy)]\npub(super) struct Ready", "    /// This fill, reporting"),
         build[build.index("    /// Decide one offer in a parallel build"):],

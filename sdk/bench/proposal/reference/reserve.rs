@@ -45,6 +45,32 @@ pub fn run(
     if budget > MAX_N {
         return Err("BUDGET exceeds 1048576".into());
     }
+    let inputs = (0..n).map(|i| Ok(fixture(i as u64, accounts as u64)));
+    let pool = prefill(accounts, inputs)?;
+    measure(run, pool, budget, |borrowed, out| {
+        if copy {
+            let owned = owned(borrowed);
+            observe(black_box(&owned).iter(), out)
+        } else {
+            observe(black_box(&borrowed).iter().map(Arc::as_ref), out)
+        }
+    })
+}
+
+/// The owned conversion from CandidateReservations::select. Shared handles
+/// are released before the caller handles the resulting transactions.
+pub(super) fn owned(borrowed: Vec<Arc<ValidatedTransaction>>) -> Vec<ValidatedTransaction> {
+    borrowed
+        .iter()
+        .map(|tx| ValidatedTransaction::clone(tx))
+        .collect()
+}
+
+pub(super) fn prefill(
+    accounts: usize,
+    rows: impl ExactSizeIterator<Item = Result<Arc<ValidatedTransaction>>>,
+) -> Result<InnerMempool> {
+    let n = rows.len();
     let mut pool = InnerMempool::new(InnerMempoolConfig {
         score_function: ScoreFunction::Tip {
             min_tip_bump: 0.125,
@@ -57,18 +83,23 @@ pub fn run(
     });
     let now = TxTimestamp(n as u64);
     let mut removed = Vec::new();
-    for i in 0..n {
-        pool.insert_tx(
-            now,
-            fixture(i as u64, accounts as u64),
-            Nonce(Felt::ZERO),
-            &mut removed,
-        )?;
+    for tx in rows {
+        pool.insert_tx(now, tx?, Nonce(Felt::ZERO), &mut removed)?;
     }
     if pool.num_transactions() != n || pool.ready_accounts() != accounts || !removed.is_empty() {
         return Err("unexpected pool contents".into());
     }
 
+    Ok(pool)
+}
+
+pub(super) fn measure(
+    run: Run,
+    mut pool: InnerMempool,
+    budget: usize,
+    mut consume: impl FnMut(Vec<Arc<ValidatedTransaction>>, Option<&mut dyn Write>) -> Result<u64>,
+) -> Result<()> {
+    let (n, accounts) = (pool.num_transactions(), pool.ready_accounts());
     run.measure(|out| {
         let pool = black_box(&mut pool);
         let owner = pool.open_reservation_owner(0);
@@ -76,21 +107,11 @@ pub fn run(
         if borrowed.len() != n.min(budget) {
             return Err("unexpected reservation count".into());
         }
-        let sum = if copy {
-            // Same owned result conversion as CandidateReservations::select.
-            let owned: Vec<_> = borrowed
-                .iter()
-                .map(|tx| ValidatedTransaction::clone(tx))
-                .collect();
-            drop(borrowed);
-            observe(black_box(&owned).iter(), out)?
-        } else {
-            observe(black_box(&borrowed).iter().map(Arc::as_ref), out)?
-        };
+        let result = consume(borrowed, out);
         if !pool.close_reservation_owner(owner) {
             return Err("failed to close owner".into());
         }
-        Ok(sum)
+        result
     })?;
     if pool.num_transactions() != n
         || pool.ready_accounts() != accounts

@@ -1,10 +1,14 @@
 namespace proposalbench
 
-priv fn fixture(count: u64, words: u64, mixed: bool) -> Vec<proposal.Transaction> fails { BenchError } {
+priv fn check_size(count: u64, words: u64) fails { BenchError } {
     let room = LIMITS.max_payload_bytes - proposal.PAYLOAD_HEADER_BYTES
     if words > room / 32 || count > LIMITS.max_txs.to_u64() || count > room / (233 + 32 * words) {
         fail .Arguments
     }
+}
+
+priv fn fixture(count: u64, words: u64, mixed: bool) -> Vec<proposal.Transaction> fails { BenchError } {
+    check_size(count, words)?
     let result = Vec.with_capacity<proposal.Transaction>(count)
     let bound = starknet.ResourceBounds.new(100, 1000)
     for i in 0u64..count {

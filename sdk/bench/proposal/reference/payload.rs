@@ -96,28 +96,34 @@ pub fn run(run: Run, mode: &str, count: usize, words: usize) -> Result<()> {
             }
             Ok(black_box(&bytes).len() as u64)
         }),
-        "build" | "bind" => run.measure(|out| {
-            let bytes = black_box(&payload).encode(&LIMITS)?;
-            let id = if mode == "bind" {
-                // candidate/bind.rs also validates locally encoded bytes here.
-                let (_, id) = payload_id_of(&bytes, &LIMITS)?;
-                id.0
-            } else {
-                pq_profile::digest("payload", &bytes)?
-            };
-            let parts = split(&bytes)?;
-            if let Some(writer) = out {
-                writer.write_all(&id)?;
-                batches(writer, &parts)?;
-            }
-            Ok((bytes.len() + black_box(&parts).len()) as u64 + u64::from(black_box(&id)[0]))
-        }),
+        "build" | "bind" => run.measure(|out| package(black_box(&payload), mode == "bind", out)),
         _ => {
             let frame = payload.encode(&LIMITS)?;
             drop(payload);
             consume(run, mode, &frame, count as u32)
         }
     }
+}
+
+pub(super) fn package(
+    payload: &CandidatePayload,
+    validate: bool,
+    out: Option<&mut dyn Write>,
+) -> Result<u64> {
+    let bytes = payload.encode(&LIMITS)?;
+    let id = if validate {
+        // candidate/bind.rs also validates locally encoded bytes here.
+        let (_, id) = payload_id_of(&bytes, &LIMITS)?;
+        id.0
+    } else {
+        pq_profile::digest("payload", &bytes)?
+    };
+    let parts = split(&bytes)?;
+    if let Some(writer) = out {
+        writer.write_all(&id)?;
+        batches(writer, &parts)?;
+    }
+    Ok((bytes.len() + black_box(&parts).len()) as u64 + u64::from(black_box(&id)[0]))
 }
 
 fn consume(run: Run, mode: &str, frame: &[u8], count: u32) -> Result<()> {

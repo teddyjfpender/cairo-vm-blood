@@ -50,6 +50,7 @@ priv fn dispatch(args: [str]) needs { std.sys.Stdio }
         return
     }
     if args.len() != 4 { fail BenchError.Arguments }
+    if mode == "propose" { propose(run, a, b)?; return }
     let input = fixture(a, b, false)?
     match mode {
         "encode" | "size" | "build" | "bind" => produce(run, mode, input)?

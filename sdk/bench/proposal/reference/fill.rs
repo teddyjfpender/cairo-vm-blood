@@ -1,13 +1,14 @@
 //! Drive the node's parallel per-offer decision with already prepared transactions.
 //! The only execution is a deterministic outcome schedule. No VM is started.
 
-use crate::{Run, convert, payload};
+use crate::{Run, convert, payload, reserve};
 use candidate_value::{self as cv, Frame};
 use consensus_profile::MAX_PAYLOAD_BYTES;
 use mp_convert::Felt;
 use mp_transactions::validated::{TxTimestamp, ValidatedTransaction};
 use std::{
     hint::black_box,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -49,20 +50,24 @@ struct Prepared {
     hash: Felt,
 }
 
-fn prepare(index: usize, tx: &cv::Transaction) -> crate::Result<Prepared> {
+fn validated(index: usize, tx: &cv::Transaction) -> crate::Result<ValidatedTransaction> {
     let cv::Transaction::InvokeV3(invoke) = tx else {
         return Err("expected an invoke fixture".into());
     };
     let hash = Felt::from(index as u64 + 1);
-    let validated = ValidatedTransaction {
+    Ok(ValidatedTransaction {
         transaction: convert::to_node(tx).ok_or("cannot prepare invoke")?,
         paid_fee_on_l1: None,
         contract_address: convert::felt(invoke.sender_address),
-        arrived_at: TxTimestamp::UNIX_EPOCH,
+        arrived_at: TxTimestamp(index as u64 + 1),
         declared_class: None,
         hash,
         charge_fee: true,
-    };
+    })
+}
+
+fn prepare(validated: ValidatedTransaction) -> crate::Result<Prepared> {
+    let hash = validated.hash;
     let (blockifier, _, _) = validated.into_blockifier_for_sequencing()?;
     let tx = CandidateTx::verified(blockifier, None)?;
     if tx.hash() != hash || !tx.is_allowed() {
@@ -71,8 +76,14 @@ fn prepare(index: usize, tx: &cv::Transaction) -> crate::Result<Prepared> {
     Ok(Prepared { tx, hash })
 }
 
+mod proof_facts {
+    use super::cv;
+    include!("proof_facts.rs");
+}
+
 #[allow(dead_code, unexpected_cfgs)]
 mod decision {
+    use super::ValidatedTransaction;
     use super::{
         CandidateExecutionError, CandidateTx, LocalProfile, Prepared, RejectionCause, TxOutcome, cv,
     };
@@ -171,7 +182,7 @@ pub fn run(
     let prepared = offered
         .iter()
         .enumerate()
-        .map(|(i, tx)| prepare(i, tx))
+        .map(|(i, tx)| prepare(validated(i, tx)?))
         .collect::<crate::Result<Vec<_>>>()?;
     let deadline = Instant::now() + Duration::from_secs(3600);
 
@@ -233,5 +244,72 @@ pub fn run(
             writer.write_all(&frame)?;
         }
         Ok(black_box(&frame).len() as u64)
+    })
+}
+
+/// The end-to-end in-memory path from a populated candidate pool to an
+/// identified, split payload. Prepared executable forms are indexed by arrival.
+pub fn propose(run: Run, count: usize, words: usize) -> crate::Result<()> {
+    let profile = LocalProfile {
+        codec: payload::LIMITS,
+    };
+    let mut prepared = Vec::with_capacity(count.min(payload::LIMITS.max_transactions() as usize));
+    let offered = payload::fixture(count, words, false)?.transactions;
+    let pool = reserve::prefill(
+        count.min(1024),
+        offered.into_iter().enumerate().map(|(i, tx)| {
+            let row = validated(i, &tx)?;
+            prepared.push(prepare(row.clone())?);
+            Ok(Arc::new(row))
+        }),
+    )?;
+    let deadline = Instant::now() + Duration::from_secs(3600);
+    reserve::measure(run, pool, count, |borrowed, out| {
+        let rows = reserve::owned(borrowed);
+        let mut fill = Fill::new(
+            &profile,
+            cv::CandidatePayload::default(),
+            cv::PAYLOAD_HEADER_BYTES,
+        );
+        let mut executor = Script {
+            index: 0,
+            count,
+            mixed: false,
+        };
+        let mut prefix_open = true;
+        for row in black_box(&rows) {
+            let index = row.arrived_at.0 as usize - 1;
+            let item = &prepared[index];
+            let (hash, tx) = decision::convert_offer(row);
+            let ready = Ready {
+                tx: &item.tx,
+                hash: item.hash,
+            };
+            if fill
+                .step(
+                    (Some(hash), tx),
+                    Some(ready),
+                    &mut executor,
+                    deadline,
+                    &mut prefix_open,
+                )?
+                .is_some()
+            {
+                return Err("unexpected early close".into());
+            }
+        }
+        if fill.included.len() != count || fill.payload.transactions.len() != count {
+            return Err("proposer failed to include every offer".into());
+        }
+        if out.is_some() {
+            for (row, tx) in rows.iter().zip(&fill.included) {
+                let id = blockifier::transaction::transaction_execution::Transaction::tx_hash(tx);
+                if id.0 != row.hash {
+                    return Err("executable differs from reservation".into());
+                }
+            }
+        }
+        black_box(&fill);
+        payload::package(&fill.payload, true, out)
     })
 }

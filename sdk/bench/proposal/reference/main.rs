@@ -27,7 +27,7 @@ const USAGE: &str = "usage:
   proposal-reference [verify] fill|fill-mixed [LOOPS] COUNT WORDS [CAP]
   proposal-reference [verify] reserve|reserve-copy [LOOPS] ACCOUNTS DEPTH [BUDGET]
   proposal-reference wire decode|id|split|assemble < data.bin
-MODE is size, encode, decode, id, split, assemble, build or bind. Omit LOOPS when verifying.";
+MODE is size, encode, decode, id, split, assemble, build, bind or propose. Omit LOOPS when verifying.";
 
 fn main() -> Result<()> {
     let args = env::args().skip(1).collect::<Vec<_>>();
@@ -51,6 +51,7 @@ fn main() -> Result<()> {
     let run = Run { verify, loops };
     let (a, b) = (a.parse::<usize>()?, b.parse::<usize>()?);
     match mode {
+        "propose" if extra.is_empty() => fill::propose(run, a, b),
         "fill" | "fill-mixed" if extra.len() <= 1 => {
             let cap = extra.first().map(|x| x.parse()).transpose()?;
             fill::run(run, a, b, cap, mode == "fill-mixed")

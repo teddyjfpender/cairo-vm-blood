@@ -14,6 +14,7 @@ python3 sdk/bench/proposal/reference/check.py "$peer" --checkout "$ref"
 "$peer" bind 10 128 8
 "$peer" reserve 10 1024 8 4096
 "$peer" fill-mixed 10 1024 8 131072
+"$peer" propose 10 4096 8
 ```
 
 The build checks the clean revision, uses the pinned node toolchain and lockfile, and rejects extra resolved packages apart from the adapter. It builds in `proposal-project` in the native peer build directory. Options include `--offline` for a populated cache, `--jobs N` for compile parallelism (default four), and `--out-dir DIR` for alternate scratch space. Give each checkout its own scratch directory. The release configuration uses the node's production settings and native CPU instructions.
@@ -72,6 +73,21 @@ Each cycle creates a fresh `Fill` and submits the offers in order to `Fill::step
 
 [build.py](build.py) extracts the complete `Fill::new`, `step`, `offer`, [refusal methods][refusal] and required upstream transaction and outcome types. The [adapter](fill.rs) supplies the codec limits and the `ExecuteOffer` implementation. It provides types for unused scheduler handles and fails the run if the node requests serial preparation. It exercises only the already-prepared branch with matching, unique IDs. The benchmark excludes the scheduler, real execution, rejection classification from VM errors, resource accounting beyond the payload cap, state roots and persistence. It makes no throughput claim for an executing node. The verifier covers both schedules under fifteen shapes and rejects invalid caps. Use `--random-fill 56` to add 56 deterministic input shapes, or `--skip-fill` to check an older executable without these commands.
 
+### Combined in-memory proposer
+
+`propose LOOPS COUNT WORDS` starts each cycle from a populated pool and ends after releasing the reservation owner. It uses the full-width Invoke V3 fixture and payload limits above. The pool is populated in ascending index order before timing, with the same synthetic ID `i + 1` assigned to the hash and arrival time. Every offer has a prepared Blockifier form. The working set includes those forms and the pool's validated transactions throughout the run.
+
+Each iteration performs these steps.
+
+1. Open a fresh owner and borrow all COUNT transactions with the interleaved policy. This workload uses up to 1,024 accounts, head tip `i % 97` and sender `i % 1024 + 1`. The last round may contain fewer accounts. This differs from the smaller data fields and tip schedule of the isolated `reserve` fixture.
+2. Clone the selected `ValidatedTransaction` values as in the reservation service. [Invoke calldata and signature][rows] are reference counted, so this clone shares their arrays.
+3. Run [convert_offer][offer] and the node's proof-facts filter on each selected row. The conversion materializes fresh candidate vectors in reservation order. Look up the prepared executable by arrival index and pass it to `Fill::step`. The executor reports `Included` for every offer.
+4. Encode the resulting payload, recheck it with `payload_id_of`, split the entries and close the owner. Verification checks the included executable hashes against the reservations.
+
+The output format and timed counter are those of `bind`. The reservation order changes the identifier and the batches. The combined path retains the same limits on scope as the individual stages. It measures the in-memory work from a prepared transaction pool to the split payload with scripted outcomes. It excludes the node's async service layer, compilation, transaction execution, commitments to execution results, state transitions and network messages.
+
+The verifier checks fourteen workloads from zero entries to a near-limit payload, including tied account scores, partial final rounds, and a single transaction spanning multiple parts. Use `--skip-propose` when testing the previous peer. `--skip-fill` also skips this combined path.
+
 ## Independent byte inputs
 
 `wire decode` reads a frame and re-encodes its decoded content. `wire id` returns the raw validated payload identifier. `wire split` returns the length-prefixed batches. `wire assemble` expects a big-endian u32 payload length, a big-endian u32 entry count and those batches. It returns the reconstructed frame. Each command reads stdin to EOF, bounds its input and exits nonzero on an error. Compare the shared v1 payload subset when the SDK excludes dev storage transactions.
@@ -92,3 +108,5 @@ Each cycle creates a fresh `Fill` and submits the offers in order to `Fill::step
 [convert]: https://github.com/starknet-innovation/perseverance/blob/baafacf8c9a62832d825d9c4b7d08b05399e36e4/domains/block-production/mc-block-production/src/candidate/convert.rs
 [executable]: https://github.com/starknet-innovation/perseverance/blob/baafacf8c9a62832d825d9c4b7d08b05399e36e4/domains/execution/mc-exec/src/candidate/execute.rs#L53-L253
 [refusal]: https://github.com/starknet-innovation/perseverance/blob/baafacf8c9a62832d825d9c4b7d08b05399e36e4/domains/block-production/mc-block-production/src/candidate/refused.rs#L51-L84
+[rows]: https://github.com/starknet-innovation/perseverance/blob/baafacf8c9a62832d825d9c4b7d08b05399e36e4/protocol/types/mp-transactions/src/lib.rs#L30-L31
+[offer]: https://github.com/starknet-innovation/perseverance/blob/baafacf8c9a62832d825d9c4b7d08b05399e36e4/domains/block-production/mc-block-production/src/candidate/build.rs#L105-L113
