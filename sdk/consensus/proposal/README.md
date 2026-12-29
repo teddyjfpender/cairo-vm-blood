@@ -34,6 +34,8 @@ Use `builder.bytes()` for a borrowed complete frame, or `builder.entries()` foll
 
 For untrusted values use `entry_len` and `stored_entry_len`. These check every field element. The structural size helpers assume canonical field elements and can return a size even if one is out of range. They still enforce length, class version, proof-fact presence and profile constraints. Every encoding path rechecks field elements, including after structural sizing. Batch encoding measures the frame before reserving its destination once. Incremental building reserves each entry as it arrives.
 
+Use `tx.hash(chain_id)?` to recompute a non-query Starknet transaction ID on a decoded `Transaction`. This checks the Sierra 0.1.0 class hash for declarations. The V3 paths lend calldata, deployment data and paymaster data directly to the SDK's account hashing routines. Check authorization and execution separately. The 32-byte transaction ID is distinct from the 48-byte payload identity.
+
 The wire format distinguishes an absent L1 data gas bound from a present zero bound. Present proof facts must be nonempty. Declarations carry the full Sierra program, ASCII version, ordered entry points and UTF-8 ABI. The stored-row adapter takes the original validated Sierra 0.1.0 class because converted class bytes do not encode that input. Callers are responsible for class hash agreement, signature checks, execution and admission policy. Raw proofs and developer storage payloads are unsupported. L1 handlers decode so validation can reject them at their transaction index.
 
 ## Bind execution and result frames

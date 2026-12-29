@@ -32,11 +32,17 @@ priv const CLASS_PREFIX: Felt = Felt {
 }
 
 pub fn FlattenedSierraClass.class_hash(c: FlattenedSierraClass) -> Felt fails { AccountError } {
-    if !valid_words(c.sierra_program) { fail .InvalidFelt }
     let ep = c.entry_points_by_type
+    sierra_class_hash(c.sierra_program, ep.external, ep.l1_handler, ep.constructor, c.abi)?
+}
+
+/// Sierra 0.1.0 hash over the original entry lists and exact ABI text.
+pub fn sierra_class_hash(program: [Felt], external: [SierraEntryPoint], handler: [SierraEntryPoint],
+                         constructor: [SierraEntryPoint], abi: str) -> Felt fails { AccountError } {
+    if !valid_words(program) { fail .InvalidFelt }
     normalize_address(poseidon_hash_many([
-        CLASS_PREFIX, sierra_entry_hash(ep.external)?, sierra_entry_hash(ep.l1_handler)?,
-        sierra_entry_hash(ep.constructor)?, starknet_keccak(c.abi), poseidon_hash_many(c.sierra_program),
+        CLASS_PREFIX, sierra_entry_hash(external)?, sierra_entry_hash(handler)?,
+        sierra_entry_hash(constructor)?, starknet_keccak(abi), poseidon_hash_many(program),
     ]))
 }
 

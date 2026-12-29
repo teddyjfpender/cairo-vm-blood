@@ -1,0 +1,51 @@
+namespace proposal
+
+@budget(max_heap_allocs: 0)
+priv fn checked_id(tx: Transaction, expected: starknet.Felt) fails { starknet.AccountError } {
+    assert tx.hash(starknet.MAINNET)? == expected
+}
+
+test "borrowed invoke IDs cover both gas layouts and do not hash the signature" {
+    let bound = starknet.ResourceBounds.new(8, 11)
+    let base = starknet.TxV3 {
+        nonce: starknet.felt(5), tip: 9, resource_bounds: starknet.ResourceBoundsMapping {
+            l1_gas: bound, l2_gas: bound, l1_data_gas: starknet.ResourceBounds.new(0, 0)
+        },
+        paymaster_data: [starknet.felt(11)], fee_data_availability_mode: .L2
+    }
+    let invoke = starknet.InvokeV3 {
+        tx: move base, calldata: [starknet.felt(2)], sender_address: starknet.felt(13),
+        account_deployment_data: [starknet.felt(12)]
+    }
+    let typed = InvokeV3 {
+        nonce: invoke.tx.nonce, tip: invoke.tx.tip, resource_bounds: ResourceBounds.current(invoke.tx.resource_bounds),
+        calldata: invoke.calldata.clone(), sender_address: invoke.sender_address, signature: [starknet.felt(3)],
+        paymaster_data: invoke.tx.paymaster_data.clone(), fee_data_availability_mode: .L2,
+        account_deployment_data: invoke.account_deployment_data.clone()
+    }
+    let current = invoke.hash(starknet.MAINNET, false)?
+    let tx: Transaction = .Invoke(typed.clone())
+    checked_id(tx, current)?
+    typed.resource_bounds.l1_data_gas = .None
+    let old: starknet.HistoricalTransaction = .InvokeV3 { tx: move invoke, resources: .L1AndL2 }
+    let older = old.hash(starknet.MAINNET, false)?
+    assert older != current
+    let legacy: Transaction = .Invoke(typed.clone())
+    checked_id(legacy, older)?
+    typed.proof_facts = .Some([])
+    let invalid: Transaction = .Invoke(move typed)
+    assert (try invalid.hash(starknet.MAINNET)) is .Err(.Rejected)
+}
+
+test "candidate declaration IDs require the supplied class hash to agree with Sierra" {
+    let class = SierraClass { sierra_program: [starknet.felt(1)], abi: "[]" }
+    let decl = DeclareV3 {
+        sender_address: starknet.felt(42), compiled_class_hash: starknet.felt(9), class_hash: starknet.felt(1),
+        class: move class
+    }
+    let bad: Transaction = .Declare(decl.clone())
+    assert (try bad.hash(starknet.MAINNET)) is .Err(.HashMismatch)
+    decl.class_hash = starknet.sierra_class_hash(decl.class.sierra_program, [], [], [], "[]")?
+    let good: Transaction = .Declare(move decl)
+    assert good.hash(starknet.MAINNET)? != good.hash(starknet.felt(1))?
+}

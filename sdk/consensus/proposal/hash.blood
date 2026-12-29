@@ -1,0 +1,46 @@
+namespace proposal
+
+priv fn hash_input(f: Fees) -> starknet.V3HashInput {
+    let data = f.data ?? starknet.ResourceBounds.new(0, 0)
+    starknet.V3HashInput {
+        nonce: f.nonce, resource_bounds: starknet.ResourceBoundsMapping {
+            l1_gas: f.l1, l2_gas: f.l2, l1_data_gas: data
+        },
+        resources: if f.data.is_some() { .All } else { .L1AndL2 },
+        tip: f.tip, paymaster_data: f.paymaster,
+        nonce_data_availability_mode: f.nonce_da, fee_data_availability_mode: f.fee_da
+    }
+}
+
+/// Compute the non-query Starknet transaction ID. This excludes signatures.
+/// For a declaration, recompute and check the original Sierra class hash.
+/// The host still has to check the compiled class, fees and authorization.
+pub fn Transaction.hash(tx: Transaction, chain: starknet.Felt) -> starknet.Felt
+    fails { starknet.AccountError } {
+    match parts(tx) {
+        .Invoke(f, sender, calldata, deployment, facts) => {
+            if facts is .Some(words) && words.is_empty() { fail .Rejected }
+            let proof: [starknet.Felt] = facts ?? []
+            hash_input(f).invoke(chain, sender, calldata, deployment, proof)?
+        }
+        .Deploy(f, salt, calldata, class_hash) =>
+            hash_input(f).deploy_account(chain, class_hash, salt, calldata)?
+        .Declare(f, sender, compiled, class_hash, deployment, _) => {
+            let .Declare(t) = tx else { fail .InvalidClass }
+            let c = t.class
+            if c.contract_class_version != "0.1.0" { fail .InvalidClass }
+            let id = starknet.sierra_class_hash(c.sierra_program, c.external, c.l1_handler, c.constructor, c.abi)?
+            if class_hash != id { fail .HashMismatch }
+            hash_input(f).declare(chain, sender, id, compiled, deployment)?
+        }
+        .Handler(version, nonce, address, selector, _, _) => {
+            let .L1Handler(t) = tx else { fail .Rejected }
+            if !starknet.iszero(version) { fail .Rejected }
+            let item: starknet.HistoricalTransaction = .L1HandlerV0 {
+                contract_address: address, entry_point_selector: selector, calldata: t.calldata.clone(),
+                nonce: starknet.felt(nonce)
+            }
+            item.hash(chain, false)?
+        }
+    }
+}

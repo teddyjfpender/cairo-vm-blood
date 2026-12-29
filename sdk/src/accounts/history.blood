@@ -47,8 +47,9 @@ priv fn historical_hash(tx: HistoricalTransaction, chain: Felt, query: bool, pai
         .DeclareV3 { tx: t, resources, sender_address, class_hash, compiled_class_hash, account_deployment_data: data } => {
             if !valid_address(sender_address) { fail .InvalidAddress }
             if !canonical(class_hash) || !canonical(compiled_class_hash) || !valid_words(data) { fail .InvalidFelt }
-            let prefix = transaction_prefix(t, TX_DECLARE, sender_address, chain, query, resources)?
-            return declaration_suffix(prefix, t, data, class_hash, compiled_class_hash)
+            let header = t.hash_input(resources)
+            let prefix = transaction_prefix(header, TX_DECLARE, sender_address, chain, query)?
+            return declaration_suffix(prefix, header, data, class_hash, compiled_class_hash)
         },
         .InvokeV0 { contract_address: address, entry_point_selector: entry, calldata: data, max_fee: fee } => {
             if !valid_words(data) { fail .InvalidFelt }
