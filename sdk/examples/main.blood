@@ -1,0 +1,15 @@
+namespace quickstart
+
+pub fn main() fails { starknet.RpcError, starknet.AccountError, starknet.CodecError,
+    starknet.SignatureError, starknet.AdmissionError, starknet.JournalError,
+    std.sys.IoError, starknet.RelayError } {
+    provide { std.sys.Host } {
+        let amount = demo_balance()?
+        std.sys.Stdio.write_out("Pinned block 42, balance ${amount.decimal()} raw units\n")?
+        let tmp = std.test.TempDir.with_prefix("starknet-demo-")?
+        defer tmp.close_quiet()
+        let id = admit_and_reopen(tmp.join("example.log")?)?
+        std.sys.Stdio.write_out("Committed and recovered ${starknet.hex(id)}\n")?
+        std.sys.Stdio.write_out("One relay job queued, duplicate suppressed\n")?
+    }
+}

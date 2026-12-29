@@ -1,0 +1,61 @@
+namespace quickstart
+
+// This is a public test key and a synthetic transaction. Never fund this
+// account. A node must separately run its own admission and state checks.
+priv fn transfer() -> starknet.StoredTransaction
+    fails { starknet.AccountError, starknet.SignatureError } {
+    let account = starknet.Account { address: starknet.felt(9), chain_id: starknet.SEPOLIA }
+    let token = starknet.Erc20 { address: starknet.felt(7) }
+    let call = token.transfer(starknet.felt(3), starknet.U256.from_u64(42))?
+    let settings = starknet.TxV3.draft(starknet.felt(0), 1)?
+    let tx = account.invoke(move settings, [move call])?
+    let hash = tx.hash(account.chain_id, false)?
+    let bytes = starknet.felt_bytes(starknet.felt(1))
+    let key = starknet.StarkSigningKey.from_bytes(mut bytes)?
+    defer starknet.StarkSigningKey.wipe(move key)
+    let signature = key.sign(hash)?
+    assert starknet.stark_verify(key.public_key(), hash, signature)?
+    starknet.StoredTransaction {
+        hash, contract_address: account.address, arrived_at: 1000,
+        signature: signature.words(), payload: .Invoke(move tx)
+    }
+}
+
+// The stable commit is the boundary for acknowledging and relaying data.
+// In a service, stage several validated rows before committing the group.
+pub fn admit_and_reopen(path: str) -> starknet.Felt needs { std.sys.Fs }
+    fails { starknet.AccountError, starknet.SignatureError, starknet.AdmissionError,
+        starknet.JournalError, std.sys.IoError, starknet.RelayError } {
+    let network = starknet.RelayNetwork { genesis: [1u8; 48], chain: [2u8; 32] }
+    let limits = starknet.PoolLimits {
+        max_transactions: 1024, max_bytes: 8388608, max_per_account: 64, ttl_ms: 60000
+    }
+    let row = transfer()?
+    let id = row.hash
+    {
+        let writer = starknet.DurablePool.open(path, network, limits, .Strict)?
+        defer writer.discard()
+        let _ = writer.stage(move row, starknet.felt(0), 1000)?
+        let _ = writer.commit()?
+        writer.compact()?
+    }
+
+    let queue = starknet.DurablePool.open(path, network, limits, .Strict)?
+    defer queue.discard()
+    let .Some(head) = queue.peek()? else { fail starknet.AdmissionError.Missing }
+    assert head.hash == id
+    let .Invoke(tx) = head.payload else { fail starknet.JournalError.InvalidRow }
+    let json = tx.broadcast_json(head.signature, false)?
+    let group = starknet.RelayGroup.new(.Push)?
+    group.push(.Invoke, json)?
+    let wire = network.encode_group(group)?
+
+    // Inspect a borrowed frame before copying any work into a bounded queue.
+    let items = network.inspect(.Request, wire)?.items()?
+    let .Some(item) = items.next() else { fail starknet.RelayError.Count }
+    let validation = starknet.ValidationQueue.new(128, 1048576)
+    let cache = starknet.RelaySeen.new(1024, 60000, 1000)
+    assert validation.offer(mut cache, 1, item, 1001)? == .Queued
+    assert validation.offer(mut cache, 2, item, 1002)? == .Duplicate
+    id
+}

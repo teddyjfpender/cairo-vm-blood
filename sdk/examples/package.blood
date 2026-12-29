@@ -1,0 +1,6 @@
+Package {
+    name: "quickstart"
+    entry: "quickstart.main"
+    deps: [Dep { name: "starknet" }]
+    caps: [.Stdio, .Env, .Fs, .Clock]
+}
