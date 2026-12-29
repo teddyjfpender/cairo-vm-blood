@@ -1,0 +1,200 @@
+// Consensus-profile wire sections 1 and 2. The negotiated stream version
+// selects Init kind 5 and Fin kind 6. Both nested frame versions remain one.
+namespace proposal_stream
+
+pub const BATCH_HEADER_BYTES: u64 = 60
+pub const MAX_MESSAGE_BYTES: u64 = MAX_PART_BYTES + BATCH_HEADER_BYTES
+pub const MAX_ROUND: u32 = 0xfffffffe
+priv const STREAM_MAGIC: str = "PSCP/STREAM\0\x00\x01"
+priv const PART_MAGIC: str = "PSCP/PART\0\x00\x01"
+priv const INPUTS_MAGIC: str = "SNCV/INPUTS\0\x00\x01"
+priv const END_BYTES: u64 = 35
+priv const FIN_BYTES: u64 = 268
+
+@derive(Copy, Eq, Show)
+pub struct StreamId {
+    pub height: u64
+    pub round: u32
+}
+
+@derive(Copy)
+pub struct Init {
+    pub proposer: [u8]
+    pub inputs: [u8]
+}
+
+/// The final 64 bytes are opaque. The caller owns consensus authentication.
+@derive(Copy)
+pub struct Fin {
+    pub summary: Summary
+    pub candidate_id: [u8]
+    pub authenticator: [u8]
+}
+
+@derive(Copy)
+pub enum Part { Init(Init), Batch(Batch), Fin(Fin), End(u32) }
+
+/// All variable-size fields borrow the supplied message.
+pub struct Message {
+    pub id: StreamId
+    pub sequence: u64
+    pub part: Part
+}
+
+priv fn position(id: StreamId) fails { StreamError } {
+    if id.height == 0 || id.round > MAX_ROUND { fail .Position }
+}
+
+priv fn input_felt(data: [u8], at: u64) fails { StreamError } {
+    if (try starknet.felt_from_be(data[at..at + 32])).is_err() { fail .Inputs }
+}
+
+// CandidateInputs v1 is fixed-width except for the h-10 block-hash record.
+// Check the exact layout, canonical fields and height binding in place.
+priv fn check_init(id: StreamId, init: Init) fails { StreamError } {
+    if init.proposer.len() != 48 { fail .Proposer }
+    let data = init.inputs
+    let history = id.height >= 10
+    let expected: u64 = if history { 402 } else { 362 }
+    if data.len() != expected || !std.bytes.starts_with(data, INPUTS_MAGIC) { fail .Inputs }
+    if std.bytes.load_u64_be(data, 126) != id.height { fail .Position }
+    if data[354] > 1 || data[expected - 2] > 1 || data[expected - 1] != 0 { fail .Inputs }
+    if history {
+        if data[359] != 1 || std.bytes.load_u64_be(data, 360) != id.height - 10 { fail .Inputs }
+        input_felt(data, 368)?
+    } else if data[359] != 0 { fail .Inputs }
+    input_felt(data, 14)?
+    input_felt(data, 46)?
+    input_felt(data, 134)?
+    input_felt(data, 174)?
+}
+
+priv fn append_head(id: StreamId, sequence: u64, tag: u8, mut out: std.bytes.Bytes) {
+    out.push_str(STREAM_MAGIC)
+    out.push_u64_be(id.height)
+    out.push_u32_be(id.round)
+    out.push_u64_be(sequence)
+    out.push_byte(tag)
+}
+
+priv fn append_part(id: StreamId, sequence: u64, kind: u8, body: u64, mut out: std.bytes.Bytes) {
+    append_head(id, sequence, 1, mut out)
+    out.push_u32_be((body + 13).to_u32())
+    out.push_str(PART_MAGIC)
+    out.push_byte(kind)
+}
+
+/// Append the whole Init message. Errors leave the destination unchanged.
+pub fn StreamId.write_init(id: StreamId, init: Init, mut out: std.bytes.Bytes) fails { StreamError } {
+    position(id)?
+    check_init(id, init)?
+    append_part(id, 0, 5, 64 + init.inputs.len(), mut out)
+    out.push_u64_be(id.height)
+    out.push_u32_be(id.round)
+    out.push_bytes(init.proposer)
+    out.push_u32_be(init.inputs.len().to_u32())
+    out.push_bytes(init.inputs)
+}
+
+/// Append only the 60-byte prefix for a vectored write with batch.bytes.
+pub fn StreamId.write_batch_header(id: StreamId, batch: Batch, mut out: std.bytes.Bytes) fails { StreamError } {
+    position(id)?
+    check_batch(batch.index, batch.bytes.len())?
+    append_part(id, batch.index.to_u64() + 1, 2, 8 + batch.bytes.len(), mut out)
+    out.push_u32_be(batch.index)
+    out.push_u32_be(batch.bytes.len().to_u32())
+}
+
+pub fn StreamId.write_batch(id: StreamId, batch: Batch, mut out: std.bytes.Bytes) fails { StreamError } {
+    id.write_batch_header(batch, mut out)?
+    out.push_bytes(batch.bytes)
+}
+
+pub fn StreamId.write_fin(id: StreamId, fin: Fin, mut out: std.bytes.Bytes) fails { StreamError } {
+    position(id)?
+    check_summary(fin.summary, Limits {})?
+    if fin.candidate_id.len() != 144 || fin.authenticator.len() != 64 { fail .Fin }
+    append_part(id, fin.summary.batches.to_u64() + 1, 6, FIN_BYTES - 52, mut out)
+    out.push_u32_be(fin.summary.payload_len)
+    out.push_u32_be(fin.summary.count)
+    out.push_bytes(fin.candidate_id)
+    out.push_bytes(fin.authenticator)
+}
+
+pub fn StreamId.write_end(id: StreamId, batches: u32, mut out: std.bytes.Bytes) fails { StreamError } {
+    position(id)?
+    if batches > MAX_BATCHES { fail .Batches }
+    append_head(id, batches.to_u64() + 2, 2, mut out)
+}
+
+/// Inspect an incoming prefix before reserving a message buffer. None needs
+/// more prefix bytes. A returned size includes the prefix itself.
+pub fn message_size(prefix: [u8]) -> Option<u64> fails { StreamError } {
+    if prefix.len() < END_BYTES { return .None }
+    if !std.bytes.starts_with(prefix, STREAM_MAGIC) { fail .Header }
+    if prefix[34] == 2 { return .Some(END_BYTES) }
+    if prefix[34] != 1 { fail .Kind }
+    if prefix.len() < 39 { return .None }
+    let size = 39 + std.bytes.load_u32_be(prefix, 35).to_u64()
+    if size < 52 || size > MAX_MESSAGE_BYTES { fail .Length }
+    .Some(size)
+}
+
+priv fn close_count(sequence: u64, extra: u64) -> u32 fails { StreamError } {
+    if sequence < extra || sequence - extra > MAX_BATCHES.to_u64() { fail .Sequence }
+    (sequence - extra).to_u32()
+}
+
+priv fn read_init(id: StreamId, sequence: u64, data: [u8]) -> Init from { data } fails { StreamError } {
+    if sequence != 0 { fail .Sequence }
+    if data.len() < 116 || std.bytes.load_u32_be(data, 112).to_u64() != data.len() - 116 { fail .Length }
+    if std.bytes.load_u64_be(data, 52) != id.height || std.bytes.load_u32_be(data, 60) != id.round {
+        fail .Position
+    }
+    let init = Init { proposer: data[64..112], inputs: data[116..data.len()] }
+    check_init(id, init)?
+    init
+}
+
+priv fn read_batch(sequence: u64, data: [u8], limits: Limits) -> Batch from { data } fails { StreamError } {
+    if data.len() < BATCH_HEADER_BYTES { fail .Length }
+    let index = std.bytes.load_u32_be(data, 52)
+    let size = std.bytes.load_u32_be(data, 56).to_u64()
+    if size != data.len() - BATCH_HEADER_BYTES { fail .Length }
+    check_batch(index, size)?
+    if sequence != index.to_u64() + 1 { fail .Sequence }
+    if size > limits.max_payload_bytes - HEADER_BYTES { fail .PayloadSize }
+    Batch { index, bytes: data[BATCH_HEADER_BYTES..data.len()] }
+}
+
+priv fn read_fin(sequence: u64, data: [u8], limits: Limits) -> Fin from { data } fails { StreamError } {
+    if data.len() != FIN_BYTES { fail .Length }
+    let summary = Summary {
+        payload_len: std.bytes.load_u32_be(data, 52)
+        count: std.bytes.load_u32_be(data, 56)
+        batches: close_count(sequence, 1)?
+    }
+    check_summary(summary, limits)?
+    Fin { summary, candidate_id: data[60..204], authenticator: data[204..268] }
+}
+
+/// Strictly consume one v2 message and validate its sequence slot.
+pub fn Message.decode(data: [u8], limits: Limits) -> Message from { data } fails { StreamError } {
+    check_limits(limits)?
+    let .Some(size) = message_size(data)? else { fail .Length }
+    if data.len() != size { fail .Length }
+    let id = StreamId { height: std.bytes.load_u64_be(data, 14), round: std.bytes.load_u32_be(data, 22) }
+    position(id)?
+    let sequence = std.bytes.load_u64_be(data, 26)
+    if data[34] == 2 {
+        return Message { id, sequence, part: .End(close_count(sequence, 2)?) }
+    }
+    if !std.bytes.starts_with(data[39..size], PART_MAGIC) { fail .Header }
+    let part: Part = match data[51] {
+        5 => .Init(read_init(id, sequence, data)?)
+        2 => .Batch(read_batch(sequence, data, limits)?)
+        6 => .Fin(read_fin(sequence, data, limits)?)
+        _ => fail .Kind
+    }
+    Message { id, sequence, part }
+}

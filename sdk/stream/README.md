@@ -30,6 +30,21 @@ An `Emitter` owns one growing candidate frame. Commit complete headerless entrie
 
 Use `seal()?` for an emitter-built frame or `seal_with(frame)?` to close against a separately built candidate. The latter checks the entire committed prefix, including unsent bytes. Drain the last batches, then obtain the Fin metadata from `finish()?`. Borrow `payload()?`, transfer ownership with `Emitter.into_payload(move emitter)?`, or call `reset()?` to reuse storage.
 
+## Frame messages
+
+A `StreamId { height, round }` writes a complete v2 message into a reusable `std.bytes.Bytes`. The writers append on success and leave the buffer untouched on error. The two nested framing versions stay at 1. The v2 part kinds and lengths follow the [consensus profile](https://github.com/starknet-innovation/perseverance/blob/baafacf8c9a62832d825d9c4b7d08b05399e36e4/protocol/profiles/consensus-profile/src/part.rs).
+
+| Writer | Sequence | Fields |
+| --- | --- | --- |
+| `id.write_init(init, mut out)?` | 0 | 48-byte proposer and a 362- or 402-byte CandidateInputs frame |
+| `id.write_batch(batch, mut out)?` | index + 1 | Zero-based index and 1 to 1,048,576 bytes |
+| `id.write_fin(fin, mut out)?` | batches + 1 | Payload length, count, 144-byte candidate ID and 64 opaque authentication bytes |
+| `id.write_end(batches, mut out)?` | batches + 2 | End marker |
+
+For a vectored send, `id.write_batch_header(batch, mut out)?` appends just the 60-byte prefix. Transmit the prefix and `batch.bytes` as one logical message. Advance the producer only after both slices were accepted.
+
+`message_size(prefix)?` returns the bounded total size or `.None` while waiting for the first 35 to 39 bytes. `Message.decode(bytes, limits)?` consumes exactly one frame and lends its contents. It checks the sequence slot, position, inner lengths, input field encodings and the height-dependent historical block record. The Fin parser checks widths, leaving authentication to the consensus layer.
+
 ## Scope
 
 These operations check stream framing. Transaction bodies remain opaque. Validate the reconstructed payload with the candidate codec and check consensus bindings before accepting it. Treat early entries as speculative. The default `Limits {}` checks the maximum physical payload size. Set `max_txs` and `max_payload_bytes` from the network profile. The development-only tag `0x20` is permitted only at entry zero with `allow_dev_storage: true` and payload version 2. Ordinary payloads use version 1 even on stream v2.

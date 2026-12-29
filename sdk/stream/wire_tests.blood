@@ -1,0 +1,165 @@
+namespace proposal_stream
+
+// Perseverance baafacf8, consensus-profile/tests/fixtures/wire-ed25519.json.
+// As in tests/acceptance/stream_v2.rs, change Init to kind 5, move the
+// payload length out of Init and shorten the outer part length by four.
+priv const RECORDED_INIT: str = "505343502f53545245414d000001000000000000000500000002000000000000000001000001b7505343502f50415254000001050000000000000005000000024155283ade426ec2ccdeacb80aed6cc750206e0312b7d933c020fbbbe1d8f57ed68f90194497f019d3435cc2fb1569fd0000016a534e43562f494e505554530000010000000000000000000000000000000000000000000000000000534e5f534550000000000000000000000000000000000000000000000000000000000000005a5f769e676bb3341875bd170bb8e09f62b9ec0de5ab2a708d9c7dc867def2f9e5793a05eb1cbee647653fa4572f31cf010000000000000005000000000000000000000000000000000000000000000000000000000000009e000000006553f10a00000000000000000000000000000000000000000000000000000000000010010000000000000000000000000000000100000000000000000000000000000002000000000000000000000000000000030000000000000000000000000000000400000000000000000000000000000005000000000000000000000000000000060000000000000000000000000000000700000000000000000000000000000008000000000000000000000000000000090000001200000e0100000100"
+priv const RECORDED_BATCH: str = "505343502f50415254000001020000000000000013534e43562f5041594c4f414400000100000000"
+priv const RECORDED_END: str = "505343502f53545245414d000001000000000000000500000002000000000000000302"
+
+priv fn sample_id() -> StreamId { StreamId { height: 12, round: 7 } }
+
+priv fn sample_inputs(id: StreamId) -> std.bytes.Bytes {
+    let input = std.bytes.Bytes.new()
+    input.push_str("SNCV/INPUTS\0\x00\x01")
+    input.resize(126, 0)
+    input.push_u64_be(id.height)
+    input.resize(359, 0)
+    if id.height >= 10 {
+        input.push_byte(1)
+        input.push_u64_be(id.height - 10)
+        input.resize(400, 0)
+    } else { input.push_byte(0) }
+    input.push_byte(1)
+    input.push_byte(0)
+    input
+}
+
+priv fn sample_init(id: StreamId) -> std.bytes.Bytes fails { StreamError } {
+    let out = std.bytes.Bytes.new()
+    let inputs = sample_inputs(id)
+    let proposer = [9u8; 48]
+    id.write_init(Init { proposer, inputs: inputs.view_of() }, mut out)?
+    out
+}
+
+priv fn sample_fin(id: StreamId, summary: Summary) -> std.bytes.Bytes fails { StreamError } {
+    let out = std.bytes.Bytes.new()
+    let candidate = [7u8; 144]
+    let opaque = [3u8; 64]
+    id.write_fin(Fin { summary, candidate_id: candidate, authenticator: opaque }, mut out)?
+    out
+}
+
+priv fn sample_end(id: StreamId, batches: u32) -> std.bytes.Bytes fails { StreamError } {
+    let out = std.bytes.Bytes.new()
+    id.write_end(batches, mut out)?
+    out
+}
+
+priv fn sample_batch(id: StreamId, index: u32, data: [u8]) -> std.bytes.Bytes fails { StreamError } {
+    let out = std.bytes.Bytes.with_capacity(BATCH_HEADER_BYTES + data.len())
+    id.write_batch(Batch { index, bytes: data }, mut out)?
+    out
+}
+
+@budget(max_heap_allocs: 0)
+priv fn reencode(data: [u8], mut out: std.bytes.Bytes) fails { StreamError } {
+    out.clear()
+    let message = Message.decode(data, Limits {})?
+    match message.part {
+        .Init(init) => message.id.write_init(init, mut out)?
+        .Batch(batch) => message.id.write_batch(batch, mut out)?
+        .Fin(fin) => message.id.write_fin(fin, mut out)?
+        .End(n) => message.id.write_end(n, mut out)?
+    }
+    assert std.bytes.eq(data, out)
+}
+
+test "wire matches the recorded upstream Init conversion, Batch part and End frame" {
+    let data = std.enc.hex_decode_vec(RECORDED_INIT)?
+    let id = StreamId { height: 5, round: 2 }
+    let stream = Message.decode(data, Limits {})?
+    assert stream.id == id && stream.sequence == 0
+    assert stream.part is .Init(init) && init.inputs.len() == 362 && init.proposer.len() == 48
+    let output = std.bytes.Bytes.with_capacity(518)
+    reencode(data, mut output)?
+    let raw_batch = std.enc.hex_decode_vec(RECORDED_BATCH)?
+    let packet = sample_batch(id, 0, raw_batch.view_of()[21..raw_batch.len()])?
+    assert std.bytes.eq(packet.view_of()[39..packet.len()], raw_batch)
+    reencode(packet, mut output)?
+    let end = sample_end(id, 1)?
+    assert std.enc.hex_str(end) == RECORDED_END
+    reencode(end, mut output)?
+}
+
+test "wire Fin layout and bounded message framing include empty proposals" {
+    let id = sample_id()
+    let first = sample_init(id)?
+    assert first.len() == 518
+    let summary = Summary { payload_len: 19, count: 0, batches: 0 }
+    let last = sample_fin(id, summary)?
+    assert last.len() == 268
+    assert std.enc.hex_str(last.view_of()[26..60]) == "000000000000000101000000e5505343502f50415254000001060000001300000000"
+    let message = Message.decode(last, Limits {})?
+    assert message.part is .Fin(fin) && fin.summary == summary && fin.candidate_id.len() == 144 &&
+        fin.authenticator.len() == 64 && fin.authenticator[63] == 3
+    let end = sample_end(id, 0)?
+    let output = std.bytes.Bytes.with_capacity(518)
+    reencode(first, mut output)?
+    reencode(last, mut output)?
+    reencode(end, mut output)?
+    for wire in [first.view_of(), last.view_of(), end.view_of()] {
+        for n in 0..wire.len() { assert (try Message.decode(wire[0..n], Limits {})).is_err() }
+    }
+    for i in 0..39 { assert message_size(first.view_of()[0..i])?.is_none() }
+    assert message_size(first.view_of()[0..39])? == .Some(first.len())
+    assert message_size(end)? == .Some(35)
+    last.push_byte(0)
+    assert (try Message.decode(last, Limits {})) is .Err(.Length)
+}
+
+test "wire rejects invalid positions, inputs and reserved kinds before exposing their bytes" {
+    let id = sample_id()
+    let first = sample_init(id)?
+    for i in [0u64, 13, 21, 25, 33, 34, 35, 38, 39, 50, 51, 52, 63, 115, 116, 129,
+        130, 162, 242, 250, 290, 470, 475, 476, 484, 516, 517] {
+        let old = first.byte(i)
+        first.set(i, 0xff)
+        assert (try Message.decode(first, Limits {})).is_err()
+        first.set(i, old)
+    }
+    first.set(51, 1)
+    assert (try Message.decode(first, Limits {})) is .Err(.Kind)
+    let fin = sample_fin(id, Summary { payload_len: 148, count: 1, batches: 1 })?
+    fin.set(33, 1)
+    assert (try Message.decode(fin, Limits {})) is .Err(.Batches)
+    fin.set(33, 2)
+    assert (try Message.decode(fin, Limits { max_txs: 0 })) is .Err(.Count)
+    assert (try Message.decode(fin, Limits { max_payload_bytes: 147 })) is .Err(.PayloadSize)
+    let end = sample_end(id, 0)?
+    end.set(33, 1)
+    assert (try Message.decode(end, Limits {})) is .Err(.Sequence)
+    let sink = std.bytes.Bytes.new()
+    sink.push_byte(7)
+    let invalid = StreamId { height: 1, round: 0xffffffff }
+    assert (try invalid.write_end(0, mut sink)) is .Err(.Position)
+    assert (try id.write_end(1025, mut sink)) is .Err(.Batches)
+    let empty: Vec<u8> = []
+    let none = Fin {
+        summary: Summary { payload_len: 19, count: 0, batches: 0 }
+        candidate_id: empty.view_of()
+        authenticator: empty.view_of()
+    }
+    assert (try id.write_fin(none, mut sink)) is .Err(.Fin)
+    assert sink.len() == 1 && sink.byte(0) == 7
+}
+
+test "a scatter-gather batch has the same 60-byte header as the contiguous frame" {
+    let id = sample_id()
+    let body = std.bytes.Bytes.zeroed(MAX_PART_BYTES)
+    let prefix = std.bytes.Bytes.with_capacity(BATCH_HEADER_BYTES)
+    let view = Batch { index: 1023, bytes: body.view_of() }
+    id.write_batch_header(view, mut prefix)?
+    assert prefix.len() == BATCH_HEADER_BYTES && message_size(prefix)? == .Some(MAX_MESSAGE_BYTES)
+    let frame = sample_batch(id, 1023, body)?
+    assert frame.len() == MAX_MESSAGE_BYTES && std.bytes.starts_with(frame, prefix)
+    let event = Message.decode(frame, Limits {})?
+    assert event.sequence == 1024 && event.part is .Batch(b) && b.index == 1023 && std.bytes.eq(b.bytes, body)
+    frame.set(55, 0)
+    assert (try Message.decode(frame, Limits {})) is .Err(.Sequence)
+    frame.set(56, 1)
+    assert (try Message.decode(frame, Limits {})) is .Err(.Length)
+    frame.set(35, 255)
+    assert (try message_size(frame)) is .Err(.Length)
+}
