@@ -10,6 +10,8 @@ These comparisons isolate parts of a node’s transaction path. The reference is
 
 The [proposal comparisons](bench/proposal) use the same pinned node. They measure candidate reservation, per-offer decisions, publication through the live progress channel, payload encoding, identification, and stream packing and assembly. The [one-command comparison](bench#run-a-proposal-comparison) verifies output equality before timing. Additional untimed runs used `--random-fill 2048` on each peer for 2,063 shapes in each fill mode. The mixed-payload checker with `--cases 1000 --seed 20261229` verified 1,000 original frames and 3,000 required refusals. Of 1,000 additional one-byte changes, the peers agreed on 873 acceptances and 127 refusals. A separate [continuous execution check](bench/proposal/EXECUTION.md) applies the native Blood VM to 100 consecutive blocks and checks the proposal order, receipts and net state changes.
 
+The [70-minute checkpoint](results/proposal-checkpoint.csv) at `d3918220` covers 337,000 rounds, 862,720,000 synthetic transaction inclusions, 6,655,750 batches and 1,769,250 retried deliveries. The whole process peaked at 12.06 MiB. This was a paced test of reuse and reassembly. It ended before the planned 90 minutes. The two-pair timing pilots ran under concurrent load. The full isolated comparison remains outstanding. Linux `wait4` reported identical peaks for several small cases, so verify the effect of the parent process before drawing memory comparisons from Linux runs.
+
 ## What each time covers
 
 | Measurement | Work inside the timer | How to interpret it |
@@ -59,7 +61,7 @@ python3 sdk/bench/compare.py --peer "$peer" --disk "$disk" \
 
 Omit `--disk` to skip RocksDB. Omit `--extended` for a smaller sweep. Select specific operations with `--modes admission,gaps,seen`. Use the [Linux procedure](bench/perseverance/linux/README.md) for ten pairs per disk workload in a single guest.
 
-The [report generator](bench/report.py) validates the complete published sweeps and load checks. Run `python3 sdk/bench/report.py --check` to check the committed tables and chart. To render a new full report without changing the published one, place the two JSON files and three CSV files under a scratch directory with the same filenames, then pass that directory with `--root`.
+The [report generator](bench/report.py) validates the complete published sweeps and load checks. Run `python3 sdk/bench/report.py --check` to check the committed tables and chart. To render a new full report without changing the published one, place the two JSON files and eight admission and recovery CSV files under a scratch directory with the same filenames, then pass that directory with `--root`.
 
 ## Correctness checks
 
@@ -106,8 +108,10 @@ These are deliberately paced, synthetic workloads. They run without a node, use 
 | `23571e55` | `build/sdkbench soak 21600 512 8 100` | 4,096-item waves with 100 ms pauses. Alternating nonce order, duplicates, row codecs, relay groups, fair queues, cache limits, complete drains |
 | `7552d9ee` | `build/sdkbench recovery 18900 128 1000` | A temporary journal, stable commits, nonce advancement, link refusal, timeouts, stale replies, compact and reopen after each 16 rounds |
 | `ab25505f` | `build/sdkbench recovery 17100 512 1000` | The same exercise with 512 senders, synchronization after reopening and a priority check on every selected batch |
+| `87a69749` | `build/sdkbench soak 3600 8192 16 1250` | 131,072-item waves with 1,250 ms pauses |
+| `87a69749` | `build/sdkbench recovery 3600 1024 2500` | 1,024 senders with 2,500 ms pauses |
 
-Journal runs pause for one second between rounds. Each round admits two transactions per sender and consumes the earlier nonce. The writer stages a removal after each checkpoint, discards the uncommitted change and verifies the row remains present after reopening. The commands show the intended durations. A restart interrupted all three processes. The report counts only completed work up to the last recorded sample. The three runs overlap in time. They exercise long-lived state independently of the paired timing measurements.
+The 128- and 512-sender journal runs pause for one second between rounds. Each round admits two transactions per sender and consumes the earlier nonce. The writer stages a removal after each checkpoint, discards the uncommitted change and verifies the row remains present after reopening. The commands show the intended durations. A host restart split the first three workloads into separate processes using the same respective binaries and fresh journals. All five workloads stopped early. The report counts work through the last complete sample of each process. The runs overlap in time. They exercise long-lived state independently of the paired timing measurements.
 
 For simulated failures, [checkpoint tests](src/node/storage/checkpoint_tests.blood) cut power on either side of modifying filesystem operations. [Recovery histories](src/node/storage/recovery_tests.blood) compare the committed pool with an uninterrupted in-memory model across replacements, expirations, partial staging and ten simulated crashes per history. [Seeded properties](src/tests/invariants_tests.blood) check Cairo values, row canonicality, malformed relay frames and ownership of every outbound queue slot. [Batch selection](src/node/admission/ready_tests.blood) checks both priority policies against a destructive drain.
 

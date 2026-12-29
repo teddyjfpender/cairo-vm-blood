@@ -134,32 +134,56 @@ def report(root):
     for c, row in linux.items():
         if row["verify_sha256"] != mac[c]["verify_sha256"]:
             raise ValueError(f"disk readback differs across systems for {c}")
-    hot = soak(root / "soak-1.csv", 13560, 4096)
-    small = soak(root / "recovery-128-1.csv", 11825, 256, True)
-    large = soak(root / "recovery-512-1.csv", 9436, 1024, True)
+    def combined(stem, first, second, width, disk=False):
+        logs = [soak(root / f"{stem}-{i}.csv", duration, width, disk)
+                for i, duration in enumerate((first, second), 1)]
+        keys = ("elapsed_ns", "transactions", "retried_items", "reopens") if disk else (
+            "elapsed_ns", "transactions", "waves")
+        totals = {key: sum(log[key] for log in logs) for key in keys}
+        totals["peak_bytes"] = max(log["peak_bytes"] for log in logs)
+        if disk:
+            totals["max_log_bytes"] = max(log["max_log_bytes"] for log in logs)
+        return totals
+
+    hot = combined("soak", 13560, 6000, 4096)
+    small = combined("recovery-128", 11825, 6000, 256, True)
+    large = combined("recovery-512", 9436, 6010, 1024, True)
+    burst = soak(root / "soak-large.csv", 2280, 131072)
+    full = soak(root / "recovery-1024.csv", 2296, 2048, True)
 
     def journal_row(count, commit, log):
-        return (f"| [{count} senders](recovery-{count}-1.csv) | {log['elapsed_ns']/1e9:,.0f} | `{commit}` | "
+        stem = f"recovery-{count}"
+        link = (f"[one run]({stem}.csv)" if count == 1024
+                else f"[1]({stem}-1.csv), [2]({stem}-2.csv)")
+        return (f"| {count:,} · {link} | {log['elapsed_ns']/1e9:,.0f} | `{commit}` | "
                 f"{log['transactions']:,} | {log['retried_items']:,} | {log['reopens']:,} | "
                 f"{log['max_log_bytes']:,} | {log['peak_bytes']/2**20:.2f} |")
 
     lines = [
         "# SDK measurements", "",
+        "[Proposal checkpoint](../BENCHMARKS.md#proposing-a-block) · [Proposal methodology](../bench/proposal)", "",
         "Generated with [report.py](../bench/report.py). Read the [methodology and scope](../BENCHMARKS.md) "
         "before comparing these components with a running node.", "",
         "Times are the median and median absolute deviation across fresh processes. Units are ns per "
         "input transaction for admission, per row for storage, per item for relay and per event for "
         "duplicate tracking. A ratio above 1 means less elapsed time in Blood. Memory is the median "
-        "whole-process peak RSS in MiB. A zero barrier means no explicit sync during writes.", "",
+        "whole-process peak RSS in MiB. The Linux peak may include memory inherited from the runner and should be treated as an upper bound. A zero barrier means no explicit sync during writes.", "",
         "## Sustained load", "",
-        f"The [in-memory run](soak-1.csv) at `23571e55` processed **{hot['transactions']:,}** synthetic "
+        "Across [segment 1](soak-1.csv) and [segment 2](soak-2.csv), the in-memory writer at `23571e55` "
+        f"processed **{hot['transactions']:,}** synthetic "
         f"transactions over {hot['waves']:,} waves in {hot['elapsed_ns']/1e9:,.0f} seconds. Peak RSS was {hot['peak_bytes']/2**20:.2f} MiB.", "",
-        "| Journal | Seconds | Revision | Transactions | Retried items | Reopens | Max log bytes | Peak MiB |",
+        f"The [larger in-memory run](soak-large.csv) at `87a69749` processed "
+        f"**{burst['transactions']:,}** transactions over {burst['waves']:,} waves of 131,072. "
+        f"In {burst['elapsed_ns']/1e9:,.0f} seconds, peak RSS was {burst['peak_bytes']/2**20:.2f} MiB.", "",
+        "| Journal senders · logs | Seconds | Revision | Transactions | Retried items | Reopens | Max log bytes | Peak MiB |",
         "| --- | --- | --- | ---: | ---: | ---: | ---: | ---: |",
         journal_row(128, "7552d9ee", small),
-        journal_row(512, "ab25505f", large), "",
-        "A worker restart interrupted all three checks. Counts end at the last complete sample. "
-        "The 512-sender run includes the reopen barriers and priority batch checks. The runs deliberately "
+        journal_row(512, "ab25505f", large),
+        journal_row(1024, "87a69749", full), "",
+        "Only completed intervals count. A host restart split the first three workloads. Each two-part result adds the elapsed time "
+        "and counts through the last complete sample of separate processes running the same binary. "
+        "Maxima take the larger value. The journal started fresh in the second process. "
+        "The larger in-memory and 1,024-sender runs each used one continuous process. The runs deliberately "
         "pause between waves, use separate revisions and overlap in time. They check sustained reuse, "
         "so these counts cannot be interpreted as maximum throughput.", "",
         *table(native, mac, "Apple silicon · macOS"),

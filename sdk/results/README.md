@@ -1,19 +1,24 @@
 # SDK measurements
 
+[Proposal checkpoint](../BENCHMARKS.md#proposing-a-block) · [Proposal methodology](../bench/proposal)
+
 Generated with [report.py](../bench/report.py). Read the [methodology and scope](../BENCHMARKS.md) before comparing these components with a running node.
 
-Times are the median and median absolute deviation across fresh processes. Units are ns per input transaction for admission, per row for storage, per item for relay and per event for duplicate tracking. A ratio above 1 means less elapsed time in Blood. Memory is the median whole-process peak RSS in MiB. A zero barrier means no explicit sync during writes.
+Times are the median and median absolute deviation across fresh processes. Units are ns per input transaction for admission, per row for storage, per item for relay and per event for duplicate tracking. A ratio above 1 means less elapsed time in Blood. Memory is the median whole-process peak RSS in MiB. The Linux peak may include memory inherited from the runner and should be treated as an upper bound. A zero barrier means no explicit sync during writes.
 
 ## Sustained load
 
-The [in-memory run](soak-1.csv) at `23571e55` processed **303,009,792** synthetic transactions over 73,977 waves in 13,560 seconds. Peak RSS was 6.50 MiB.
+Across [segment 1](soak-1.csv) and [segment 2](soak-2.csv), the in-memory writer at `23571e55` processed **501,006,336** synthetic transactions over 122,316 waves in 19,560 seconds. Peak RSS was 7.34 MiB.
 
-| Journal | Seconds | Revision | Transactions | Retried items | Reopens | Max log bytes | Peak MiB |
+The [larger in-memory run](soak-large.csv) at `87a69749` processed **166,723,584** transactions over 1,272 waves of 131,072. In 2,281 seconds, peak RSS was 67.88 MiB.
+
+| Journal senders · logs | Seconds | Revision | Transactions | Retried items | Reopens | Max log bytes | Peak MiB |
 | --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| [128 senders](recovery-128-1.csv) | 11,825 | `7552d9ee` | 2,916,352 | 486,016 | 712 | 685,448 | 4.83 |
-| [512 senders](recovery-512-1.csv) | 9,436 | `ab25505f` | 9,191,424 | 382,976 | 561 | 2,755,658 | 9.19 |
+| 128 · [1](recovery-128-1.csv), [2](recovery-128-2.csv) | 17,825 | `7552d9ee` | 4,427,776 | 737,920 | 1,081 | 685,448 | 5.08 |
+| 512 · [1](recovery-512-1.csv), [2](recovery-512-2.csv) | 15,447 | `ab25505f` | 15,237,120 | 634,880 | 930 | 2,755,658 | 9.22 |
+| 1,024 · [one run](recovery-1024.csv) | 2,297 | `87a69749` | 1,867,776 | 38,912 | 57 | 5,527,114 | 16.64 |
 
-A worker restart interrupted all three checks. Counts end at the last complete sample. The 512-sender run includes the reopen barriers and priority batch checks. The runs deliberately pause between waves, use separate revisions and overlap in time. They check sustained reuse, so these counts cannot be interpreted as maximum throughput.
+Only completed intervals count. A host restart split the first three workloads. Each two-part result adds the elapsed time and counts through the last complete sample of separate processes running the same binary. Maxima take the larger value. The journal started fresh in the second process. The larger in-memory and 1,024-sender runs each used one continuous process. The runs deliberately pause between waves, use separate revisions and overlap in time. They check sustained reuse, so these counts cannot be interpreted as maximum throughput.
 
 ## Apple silicon · macOS
 
