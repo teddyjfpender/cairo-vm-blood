@@ -33,4 +33,23 @@ Use `builder.bytes()` for a borrowed complete frame, or `builder.entries()` foll
 
 The wire format distinguishes an absent L1 data gas bound from a present zero bound. Present proof facts must be nonempty. Declarations carry the full Sierra program, ASCII version, ordered entry points and UTF-8 ABI. The stored-row adapter takes the original validated Sierra 0.1.0 class because converted class bytes do not encode that input. Callers are responsible for class hash agreement, signature checks, execution and admission policy. Raw proofs and developer storage payloads are unsupported. L1 handlers decode so validation can reject them at their transaction index.
 
-Run `blood test consensus/proposal --release` from the SDK workspace. The tests check golden identities, exact lengths, typed and streamed round trips, stored rows, malformed words and tags, count bounds, rollback and byte mutations.
+## Bind execution and result frames
+
+`CandidateInputs` encodes gas prices, the exact fixed-point L1 quote, execution profile, protocol version and block context. Heights start at one. Include `block_hash_n_minus_10` exactly when the height reaches ten, with the matching block number. The only supported class runtime is the VM. The codec accepts both fee modes. Production validation enforces charging.
+
+`ClassesFrame` stores disjoint declared and migrated lists, each strictly ascending by class hash. The declared list is bounded by `limits.max_txs` and the migrated list by 65,536 entries. The fixed 416-byte `ResultFrame` contains `classes_id`, the 32-byte payload commitment and the commitments and weights returned by execution.
+
+```blood
+namespace example
+
+pub fn identify(builder: proposal.PayloadBuilder, inputs: proposal.CandidateInputs,
+                result: proposal.ResultFrame) -> proposal.CandidateId fails { proposal.Error } {
+    proposal.CandidateId { payload: builder.id(), inputs: inputs.id()?, result: result.id()? }
+}
+```
+
+Use `.encode()?`, `.encode_into(mut out)?` and `.decode(bytes)?` for inputs and result. For classes, add `limits` as the final argument, including for `classes.id(limits)?`. The `proposal.inputs_id_of`, `proposal.result_id_of` and `proposal.classes_id_of` functions validate the received frame and hash its exact bytes. `proposal.execution_profile_id(profile, execution_code_id)?` accepts a production v1 profile header and treats the remaining profile body as opaque. `CandidateId.to_bytes()` and `CandidateId.from_bytes(bytes)` convert the three 48-byte IDs to and from a 144-byte store key in payload, inputs, result order.
+
+Validate cross-frame agreement separately, including height, counts, profile and commitment values. An ID alone establishes no execution or consensus decision.
+
+Run `blood test consensus/proposal --release` from the SDK workspace. The tests check all 16 upstream v1 frame identities, the profile ID, exact lengths, typed and streamed round trips, stored rows, malformed words and tags, count bounds, rollback and byte mutations.

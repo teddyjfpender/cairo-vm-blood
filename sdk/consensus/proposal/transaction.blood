@@ -23,7 +23,7 @@ pub enum Error {
     NonCanonicalFelt, BadOption, BadEnum, EmptyProofFacts, NotAscii, NotUtf8,
     Transactions, PayloadBytes, ClassBytes, MissingClass, UnexpectedClass, Unsupported,
     WrongSender, InvalidRollback, InvalidHeight, BlockHashEntry, DeclaredClasses, MigratedClasses,
-    Unsorted, Duplicate
+    Unsorted, Duplicate, Overlap
 }
 
 priv const ZERO: starknet.Felt = starknet.Felt { a: 0 }

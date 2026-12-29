@@ -1,0 +1,120 @@
+namespace proposal
+
+pub const CLASSES_MAGIC: [u8; 13] = b"SNCV/CLASSES\x00"
+pub const CLASSES_BASE_BYTES: u64 = 23
+pub const V1_MAX_MIGRATED_CLASSES: u32 = 65536
+
+@derive(Copy, Eq)
+pub struct DeclaredClass {
+    pub class_hash: starknet.Felt
+    pub compiled_class_hash: starknet.Felt
+}
+
+@derive(Copy, Eq)
+pub struct MigratedClass {
+    pub class_hash: starknet.Felt
+    pub compiled_class_hash_v2: starknet.Felt
+}
+
+/// The lists must be disjoint and strictly ascending by class_hash.
+@derive(Eq)
+pub struct ClassesFrame {
+    pub declared: Vec<DeclaredClass> = []
+    pub migrated: Vec<MigratedClass> = []
+}
+
+// Each list is a sequence of 64-byte pairs. Big-endian hashes compare in
+// numeric order, so both directions can check the frame without a hash set.
+priv fn ascending(pairs: [u8]) fails { Error } {
+    let i = 64u64
+    while i < pairs.len() {
+        match std.bytes.cmp(pairs[i - 64..i - 32], pairs[i..i + 32]) {
+            .Less => {}
+            .Equal => { fail .Duplicate }
+            .Greater => { fail .Unsorted }
+        }
+        i += 64
+    }
+}
+
+priv fn check_lists(declared: [u8], migrated: [u8]) fails { Error } {
+    ascending(declared)?
+    ascending(migrated)?
+    let i = 0u64
+    let j = 0u64
+    while i < declared.len() && j < migrated.len() {
+        match std.bytes.cmp(declared[i..i + 32], migrated[j..j + 32]) {
+            .Less => { i += 64 }
+            .Greater => { j += 64 }
+            .Equal => { fail .Overlap }
+        }
+    }
+}
+
+pub fn ClassesFrame.encode_into(x: ClassesFrame, mut out: Vec<u8>, limits: Limits) fails { Error } {
+    if x.declared.len() > limits.max_txs.to_u64() { fail .DeclaredClasses }
+    if x.migrated.len() > V1_MAX_MIGRATED_CLASSES.to_u64() { fail .MigratedClasses }
+    let start = out.len()
+    errdefer out.truncate(start)
+    out.reserve_u8(CLASSES_BASE_BYTES + 64 * (x.declared.len() + x.migrated.len()))
+    put_header(mut out, CLASSES_MAGIC)
+    out.push_u32_be(x.declared.len().to_u32())
+    let declared_start = out.len()
+    for pair in x.declared {
+        put_word(mut out, pair.class_hash, true)?
+        put_word(mut out, pair.compiled_class_hash, true)?
+    }
+    let declared_end = out.len()
+    out.push_u32_be(x.migrated.len().to_u32())
+    for pair in x.migrated {
+        put_word(mut out, pair.class_hash, true)?
+        put_word(mut out, pair.compiled_class_hash_v2, true)?
+    }
+    check_lists(out[declared_start..declared_end], out[declared_end + 4..])?
+}
+
+pub fn ClassesFrame.encode(x: ClassesFrame, limits: Limits) -> Vec<u8> fails { Error } {
+    let out: Vec<u8> = []
+    x.encode_into(mut out, limits)?
+    move out
+}
+
+// Locate both lists and check their sizes before allocating either of them.
+priv fn read_classes(bytes: [u8], limits: Limits, own: bool) -> ClassesFrame fails { Error } {
+    let r = Reader { bytes }
+    read_header(mut r, CLASSES_MAGIC)?
+    let k = read_be32(mut r)?
+    if k > limits.max_txs { fail .DeclaredClasses }
+    let d = read_take(mut r, k.to_u64() * 64)?
+    let m = read_be32(mut r)?
+    if m > V1_MAX_MIGRATED_CLASSES { fail .MigratedClasses }
+    let v = read_take(mut r, m.to_u64() * 64)?
+    read_finish(r)?
+    check_lists(d, v)?
+    let declared = Vec.with_capacity<DeclaredClass>(if own { k.to_u64() } else { 0 })
+    let migrated = Vec.with_capacity<MigratedClass>(if own { m.to_u64() } else { 0 })
+    for i in 0u64..k.to_u64() {
+        let class_hash = load_word(d, i * 64)?
+        let compiled_class_hash = load_word(d, i * 64 + 32)?
+        if own { declared.push(DeclaredClass { class_hash, compiled_class_hash }) }
+    }
+    for i in 0u64..m.to_u64() {
+        let class_hash = load_word(v, i * 64)?
+        let compiled_class_hash_v2 = load_word(v, i * 64 + 32)?
+        if own { migrated.push(MigratedClass { class_hash, compiled_class_hash_v2 }) }
+    }
+    ClassesFrame { declared: move declared, migrated: move migrated }
+}
+
+pub fn ClassesFrame.decode(bytes: [u8], limits: Limits) -> ClassesFrame fails { Error } {
+    read_classes(bytes, limits, true)?
+}
+
+pub fn ClassesFrame.id(x: ClassesFrame, limits: Limits) -> [u8; 48] fails { Error } {
+    identity("result", x.encode(limits)?)
+}
+
+pub fn classes_id_of(bytes: [u8], limits: Limits) -> [u8; 48] fails { Error } {
+    let _ = read_classes(bytes, limits, false)?
+    identity("result", bytes)
+}

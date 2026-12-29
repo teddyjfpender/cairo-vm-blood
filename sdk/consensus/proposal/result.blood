@@ -1,0 +1,124 @@
+namespace proposal
+
+pub const RESULT_MAGIC: [u8; 12] = b"SNCV/RESULT\x00"
+pub const RESULT_BYTES: u64 = 416
+
+@derive(Copy, Eq, Show)
+pub enum CommitmentScheme { StarknetPoseidon }
+
+@derive(Copy, Eq, Show)
+pub enum PayloadCommitmentScheme { Blake2s256V1 }
+
+@derive(Copy, Eq)
+pub struct BouncerWeights {
+    pub l1_gas: u64 = 0
+    pub message_segment_length: u64 = 0
+    pub n_events: u64 = 0
+    pub state_diff_size: u64 = 0
+    pub sierra_gas: u64 = 0
+    pub n_txs: u64 = 0
+    pub proving_gas: u64 = 0
+    pub receipt_l2_gas: u64 = 0
+}
+
+/// Fixed-size v1 wire result. Compute classes_id with ClassesFrame.id(limits).
+@derive(Eq)
+pub struct ResultFrame {
+    pub height: u64
+    pub transaction_count: u64
+    pub event_count: u64
+    pub state_diff_length: u64
+    pub commitment_scheme: CommitmentScheme = .StarknetPoseidon
+    pub transaction_commitment: starknet.Felt
+    pub event_commitment: starknet.Felt
+    pub receipt_commitment: starknet.Felt
+    pub state_diff_commitment: starknet.Felt
+    pub post_state_root: starknet.Felt
+    pub payload_commitment_scheme: PayloadCommitmentScheme = .Blake2s256V1
+    pub payload_commitment: [u8; 32]
+    pub next_validator_set_id: [u8; 48] = [0u8; 48]
+    pub l2_gas_used: starknet.U128
+    pub bouncer_weights: BouncerWeights
+    pub classes_id: [u8; 48]
+}
+
+pub fn ResultFrame.encode_into(x: ResultFrame, mut out: Vec<u8>) fails { Error } {
+    if x.height == 0 { fail .InvalidHeight }
+    let start = out.len()
+    errdefer out.truncate(start)
+    out.reserve_u8(RESULT_BYTES)
+    put_header(mut out, RESULT_MAGIC)
+    out.push_u64_be(x.height)
+    out.push_u64_be(x.transaction_count)
+    out.push_u64_be(x.event_count)
+    out.push_u64_be(x.state_diff_length)
+    out.push_byte(match x.commitment_scheme { .StarknetPoseidon => 1 })
+    put_word(mut out, x.transaction_commitment, true)?
+    put_word(mut out, x.event_commitment, true)?
+    put_word(mut out, x.receipt_commitment, true)?
+    put_word(mut out, x.state_diff_commitment, true)?
+    put_word(mut out, x.post_state_root, true)?
+    out.push_byte(match x.payload_commitment_scheme { .Blake2s256V1 => 1 })
+    out.push_bytes(x.payload_commitment)
+    out.push_bytes(x.next_validator_set_id)
+    put_128(mut out, x.l2_gas_used)
+    out.push_u64_be(x.bouncer_weights.l1_gas)
+    out.push_u64_be(x.bouncer_weights.message_segment_length)
+    out.push_u64_be(x.bouncer_weights.n_events)
+    out.push_u64_be(x.bouncer_weights.state_diff_size)
+    out.push_u64_be(x.bouncer_weights.sierra_gas)
+    out.push_u64_be(x.bouncer_weights.n_txs)
+    out.push_u64_be(x.bouncer_weights.proving_gas)
+    out.push_u64_be(x.bouncer_weights.receipt_l2_gas)
+    out.push_bytes(x.classes_id)
+}
+
+pub fn ResultFrame.encode(x: ResultFrame) -> Vec<u8> fails { Error } {
+    let out: Vec<u8> = []
+    x.encode_into(mut out)?
+    move out
+}
+
+pub fn ResultFrame.decode(bytes: [u8]) -> ResultFrame fails { Error } {
+    let r = Reader { bytes }
+    read_header(mut r, RESULT_MAGIC)?
+    let height = read_be64(mut r)?
+    let transaction_count = read_be64(mut r)?
+    let event_count = read_be64(mut r)?
+    let state_diff_length = read_be64(mut r)?
+    if read_byte(mut r)? != 1 { fail .BadEnum }
+    let transaction_commitment = read_word(mut r)?
+    let event_commitment = read_word(mut r)?
+    let receipt_commitment = read_word(mut r)?
+    let state_diff_commitment = read_word(mut r)?
+    let post_state_root = read_word(mut r)?
+    if read_byte(mut r)? != 1 { fail .BadEnum }
+    let payload_commitment = [0u8; 32]
+    let _ = std.slice.copy_bytes(mut payload_commitment, read_take(mut r, 32)?)
+    let next_validator_set_id = read_id(mut r)?
+    let l2_gas_used = read_be128(mut r)?
+    let bouncer_weights = BouncerWeights {
+        l1_gas: read_be64(mut r)?, message_segment_length: read_be64(mut r)?,
+        n_events: read_be64(mut r)?, state_diff_size: read_be64(mut r)?,
+        sierra_gas: read_be64(mut r)?, n_txs: read_be64(mut r)?,
+        proving_gas: read_be64(mut r)?, receipt_l2_gas: read_be64(mut r)?
+    }
+    let classes_id = read_id(mut r)?
+    read_finish(r)?
+    if height == 0 { fail .InvalidHeight }
+    ResultFrame {
+        height, transaction_count, event_count, state_diff_length, transaction_commitment,
+        event_commitment, receipt_commitment, state_diff_commitment, post_state_root,
+        payload_commitment, next_validator_set_id, l2_gas_used,
+        bouncer_weights, classes_id
+    }
+}
+
+pub fn ResultFrame.id(x: ResultFrame) -> [u8; 48] fails { Error } {
+    identity("result", x.encode()?)
+}
+
+pub fn result_id_of(bytes: [u8]) -> [u8; 48] fails { Error } {
+    let _ = ResultFrame.decode(bytes)?
+    identity("result", bytes)
+}
