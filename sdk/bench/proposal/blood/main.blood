@@ -26,7 +26,7 @@ priv fn number(s: str) -> u64 fails { BenchError } {
 }
 
 priv fn dispatch(args: [str]) needs { std.sys.Stdio }
-    fails { BenchError, proposal.Error, proposal_stream.StreamError, starknet.AdmissionError, std.sys.IoError } {
+    fails { BenchError, block_builder.Error, proposal.Error, proposal_stream.StreamError, starknet.AdmissionError, std.sys.IoError } {
     if args.len() == 2 && args[0] == "wire" { wire(args[1])?; return }
     if args.len() < 4 || args.len() > 5 { fail BenchError.Arguments }
     let verify = args[0] == "verify"
@@ -42,8 +42,15 @@ priv fn dispatch(args: [str]) needs { std.sys.Stdio }
         reserve(run, a, b, budget, mode == "reserve-copy")?
         return
     }
+    if mode == "fill" || mode == "fill-mixed" {
+        let cap = if args.len() == 5 { number(args[4])? } else { LIMITS.max_payload_bytes }
+        let mixed = mode == "fill-mixed"
+        let txs = fixture(a, b, mixed)?
+        fill(run, txs, cap, mixed)?
+        return
+    }
     if args.len() != 4 { fail BenchError.Arguments }
-    let input = fixture(a, b)?
+    let input = fixture(a, b, false)?
     match mode {
         "encode" | "size" | "build" | "bind" => produce(run, mode, input)?
         "decode" | "id" | "split" | "assemble" => {

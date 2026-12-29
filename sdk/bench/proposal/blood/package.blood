@@ -3,6 +3,7 @@ Package {
     entry: "proposalbench.main"
     deps: [
         Dep { name: "starknet", caps: [.Clock, .Fs, .Net, .Random] },
+        Dep { name: "block_builder", caps: [.Clock, .Fs, .Net, .Random] },
         Dep { name: "proposal", caps: [.Clock, .Fs, .Net, .Random] },
         Dep { name: "proposal_stream", caps: [.Clock, .Fs, .Net, .Random] }
     ]
