@@ -32,6 +32,8 @@ Use `builder.bytes()` for a borrowed complete frame, or `builder.entries()` foll
 | Decode into owned values | `proposal.decode(bytes, limits)?` or `proposal.decode_entry(bytes, limits)?` |
 | Compute the 48-byte SHA3-384 identity of a received frame | `proposal.payload_id_of(bytes, limits)?` |
 
+For Perseverance, use `inspect_candidate(bytes, limits)?` before execution or `validate_candidate_entry(bytes, limits)?` for a single early entry. Both reject [unverified Invoke proof facts](https://github.com/starknet-innovation/perseverance/blob/baafacf8c9a62832d825d9c4b7d08b05399e36e4/domains/block-production/mc-block-production/src/candidate/proof_facts.rs) while scanning the frame. General codec operations preserve this optional field for interoperability.
+
 For untrusted values use `entry_len` and `stored_entry_len`. These check every field element. The structural size helpers assume canonical field elements and can return a size even if one is out of range. They still enforce length, class version, proof-fact presence and profile constraints. Every encoding path rechecks field elements, including after structural sizing. Batch encoding measures the frame before reserving its destination once. Incremental building reserves each entry as it arrives.
 
 Use `tx.hash(chain_id)?` to recompute a non-query Starknet transaction ID on a decoded `Transaction`. This checks the Sierra 0.1.0 class hash for declarations. The V3 paths lend calldata, deployment data and paymaster data directly to the SDK's account hashing routines. Check authorization and execution separately. The 32-byte transaction ID is distinct from the 48-byte payload identity.

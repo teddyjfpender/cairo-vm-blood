@@ -159,7 +159,7 @@ priv fn append(mut b: Builder, body: Body) fails { proposal.Error } {
     match body {
         .Typed(tx) => b.payload.push(tx)?
         .Stored(row, class) => b.payload.push_stored(row, class)?
-        .Entry(bytes) => b.payload.push_entry(bytes)?
+        .Entry(bytes) => b.payload.push_candidate_entry(bytes)?
         .Missing => { fail .Unsupported }
     }
 }
@@ -170,7 +170,7 @@ priv fn check_single(body: Body, limits: proposal.Limits) fails { proposal.Error
     match body {
         .Typed(tx) => { let _ = proposal.entry_len(tx, limits)? }
         .Stored(row, class) => { let _ = proposal.stored_entry_len(row, class, limits)? }
-        .Entry(bytes) => proposal.validate_entry(bytes, limits)?
+        .Entry(bytes) => proposal.validate_candidate_entry(bytes, limits)?
         .Missing => { fail .Unsupported }
     }
 }
@@ -207,8 +207,18 @@ pub fn Builder.offer(mut b: Builder, now: u64, origin: Origin, hash: starknet.Fe
     if origin is .Pool(_) { b.prefix_open = false }
     if body is .Missing { return skip(mut b, origin, .Missing) }
     let handler = match body {
-        .Typed(tx) => tx is .L1Handler(_)
-        .Stored(row, _) => row.payload is .L1Handler(_)
+        .Typed(tx) => {
+            if tx is .Invoke(t) && t.proof_facts is .Some(facts) && !facts.is_empty() {
+                return skip(mut b, origin, .Invalid(.ProofFacts))
+            }
+            tx is .L1Handler(_)
+        }
+        .Stored(row, _) => {
+            if row.payload is .Invoke(t) && !t.proof_facts.is_empty() {
+                return skip(mut b, origin, .Invalid(.ProofFacts))
+            }
+            row.payload is .L1Handler(_)
+        }
         .Entry(bytes) => !bytes.is_empty() && bytes[0] == 16
         .Missing => false
     }

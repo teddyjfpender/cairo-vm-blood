@@ -144,3 +144,35 @@ test "an invalidated input cannot be swapped for an unrelated stored row" {
     expected.push_stored(row, .None)?
     assert std.bytes.eq(expected.bytes(), b.bytes()?)
 }
+
+test "the codec represents proof facts but no offer can execute or publish them" {
+    let b = Builder.new(91, limits(), 100)?
+    let h = starknet.felt(9)
+    let tx: proposal.Transaction = .Invoke(proposal.InvokeV3 { sender_address: h, proof_facts: .Some([h]) })
+    let bound = starknet.ResourceBounds.new(0, 0)
+    let row = starknet.StoredTransaction {
+        hash: h, contract_address: h, arrived_at: 1,
+        payload: .Invoke(starknet.InvokeV3 {
+            tx: starknet.TxV3 {
+                nonce: h, tip: 0,
+                resource_bounds: starknet.ResourceBoundsMapping { l1_gas: bound, l2_gas: bound, l1_data_gas: bound }
+            },
+            sender_address: h, calldata: [], proof_facts: [h]
+        })
+    }
+    let src = proposal.PayloadBuilder.new(limits())?
+    src.push(invoke(2))?
+    let at = src.len()
+    src.push(tx)?
+    let entry = src.bytes()[at..]
+    assert proposal.inspect(src.bytes(), limits())?.count() == 2
+    assert (try proposal.inspect_candidate(src.bytes(), limits())) is .Err(.ProofFacts)
+    assert (try proposal.validate_candidate_entry(entry, limits())) is .Err(.ProofFacts)
+    execute(mut b, 1, invoke(2), .Included)?
+    let expected: Decision = .Skipped(.Invalid(.ProofFacts))
+    assert b.offer(1, .Pool(h), h, .Typed(tx))? == expected
+    assert b.offer(1, .Pool(h), h, .Stored(row, .None))? == expected
+    assert b.offer(1, .Pool(h), h, .Entry(entry))? == expected
+    assert b.seal()? == .Exhausted && b.refused()?.len() == 3
+    assert proposal.inspect_candidate(b.bytes()?, limits())?.count() == 1 && b.bytes()?.len() == at
+}

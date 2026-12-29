@@ -2,8 +2,12 @@ namespace proposal
 
 // Retaining and scanning follow exactly the same field order and checks.
 // A scan keeps lists and strings in the original frame.
+@derive(Copy, Eq)
+priv enum Scan { Inspect, Own, Candidate }
+
 @inline(always)
-priv fn body(mut r: Reader, tag: u8, limits: Limits, own: bool) -> Option<Transaction> fails { Error } {
+priv fn body(mut r: Reader, tag: u8, limits: Limits, mode: Scan) -> Option<Transaction> fails { Error } {
+    let own = mode == .Own
     match tag {
         1 => {
             let sender = read_word(mut r)?
@@ -21,6 +25,7 @@ priv fn body(mut r: Reader, tag: u8, limits: Limits, own: bool) -> Option<Transa
                 let start = r.pos
                 let words = read_words(mut r, own)?
                 if r.pos - start == 4 { fail .EmptyProofFacts }
+                if mode == .Candidate { fail .ProofFacts }
                 if own { facts = .Some(move words) }
             }
             if !own { return .None }
@@ -90,11 +95,11 @@ priv fn body(mut r: Reader, tag: u8, limits: Limits, own: bool) -> Option<Transa
 }
 
 @inline(always)
-priv fn next_entry(mut r: Reader, limits: Limits, own: bool) -> Option<Transaction> fails { Error } {
+priv fn next_entry(mut r: Reader, limits: Limits, mode: Scan) -> Option<Transaction> fails { Error } {
     let tag = read_byte(mut r)?
     let n = read_be32(mut r)?.to_u64()
     let entry = Reader { bytes: read_take(mut r, n)? }
-    let result = body(mut entry, tag, limits, own) catch {
+    let result = body(mut entry, tag, limits, mode) catch {
         Error.Truncated => fail .LengthMismatch
         _ => ?
     }
@@ -113,9 +118,13 @@ priv fn begin_payload(mut r: Reader, limits: Limits) -> u32 fails { Error } {
 
 /// Validate every entry, returning the transaction count without owning lists.
 pub fn validate(bytes: [u8], limits: Limits) -> u32 fails { Error } {
+    scan(bytes, limits, .Inspect)?
+}
+
+priv fn scan(bytes: [u8], limits: Limits, mode: Scan) -> u32 fails { Error } {
     let r = Reader { bytes }
     let n = begin_payload(mut r, limits)?
-    for _ in 0u64..n.to_u64() { let _ = next_entry(mut r, limits, false)? }
+    for _ in 0u64..n.to_u64() { let _ = next_entry(mut r, limits, mode)? }
     read_finish(r)?
     n
 }
@@ -126,7 +135,7 @@ pub fn decode(bytes: [u8], limits: Limits) -> Vec<Transaction> fails { Error } {
     let n = begin_payload(mut r, limits)?
     let out = Vec.with_capacity<Transaction>(n.to_u64())
     for _ in 0u64..n.to_u64() {
-        let .Some(tx) = next_entry(mut r, limits, true)? else { fail .LengthMismatch }
+        let .Some(tx) = next_entry(mut r, limits, .Own)? else { fail .LengthMismatch }
         out.push(move tx)
     }
     read_finish(r)?
@@ -139,24 +148,42 @@ priv fn entry_room(bytes: [u8], limits: Limits) fails { Error } {
 }
 
 pub fn validate_entry(bytes: [u8], limits: Limits) fails { Error } {
+    scan_entry(bytes, limits, .Inspect)?
+}
+
+/// The production node has no proof verifier. Refuse claimed outputs before
+/// executing or forwarding a single entry, even during speculative receipt.
+pub fn validate_candidate_entry(bytes: [u8], limits: Limits) fails { Error } {
+    scan_entry(bytes, limits, .Candidate)?
+}
+
+priv fn scan_entry(bytes: [u8], limits: Limits, mode: Scan) fails { Error } {
     entry_room(bytes, limits)?
     let r = Reader { bytes }
-    let _ = next_entry(mut r, limits, false)?
+    let _ = next_entry(mut r, limits, mode)?
     read_finish(r)?
 }
 
 pub fn decode_entry(bytes: [u8], limits: Limits) -> Transaction fails { Error } {
     entry_room(bytes, limits)?
     let r = Reader { bytes }
-    let .Some(tx) = next_entry(mut r, limits, true)? else { fail .LengthMismatch }
+    let .Some(tx) = next_entry(mut r, limits, .Own)? else { fail .LengthMismatch }
     read_finish(r)?
     move tx
 }
 
 pub fn PayloadBuilder.push_entry(mut b: PayloadBuilder, bytes: [u8]) fails { Error } {
+    push_checked(mut b, bytes, .Inspect)?
+}
+
+pub fn PayloadBuilder.push_candidate_entry(mut b: PayloadBuilder, bytes: [u8]) fails { Error } {
+    push_checked(mut b, bytes, .Candidate)?
+}
+
+priv fn push_checked(mut b: PayloadBuilder, bytes: [u8], mode: Scan) fails { Error } {
     if b.count >= b.limits.max_txs { fail .Transactions }
     if bytes.len() > b.limits.max_payload_bytes - b.data.len() { fail .PayloadBytes }
-    validate_entry(bytes, b.limits)?
+    scan_entry(bytes, b.limits, mode)?
     let previous = b.data.len()
     b.data.push_bytes(bytes)
     advance(mut b, previous)
@@ -171,6 +198,12 @@ pub struct PayloadView {
 
 pub fn inspect(bytes: [u8], limits: Limits) -> PayloadView fails { Error } {
     PayloadView { data: bytes, count: validate(bytes, limits)? }
+}
+
+/// Validate the entire wire layout and reject proof facts in the same pass.
+/// The host must still check the chain context and execute the transactions.
+pub fn inspect_candidate(bytes: [u8], limits: Limits) -> PayloadView fails { Error } {
+    PayloadView { data: bytes, count: scan(bytes, limits, .Candidate)? }
 }
 
 pub fn PayloadView.bytes(v: PayloadView) -> [u8] { v.data }
