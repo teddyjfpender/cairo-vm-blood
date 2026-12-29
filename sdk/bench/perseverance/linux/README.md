@@ -23,20 +23,22 @@ The build runs the [in-memory smoke tests](../check.py) and [small storage check
 
 ## Run the Blood peer in the same environment
 
-Use a Linux arm64 build of the SDK benchmark executable. Place it at `/home/ubuntu/blood/sdkbench` in this container. For an existing Linux binary, copy just that file from the host.
+Run the following from the repository root. The script exports the committed SDK directory, checks the Linux arm64 Blood archive against its pinned SHA-256, builds the executable and checks a fresh database. It creates a new directory per SDK commit. Use the already built executable for repeat measurements.
 
 ```sh
-docker exec -i "$box" sh -ec 'test ! -e blood/sdkbench && cat > blood/sdkbench && chmod u+x blood/sdkbench' < build/sdkbench-linux-aarch64
+sh "$linux_dir/blood.sh" "$box"
+rev=$(git rev-parse HEAD)
 docker exec "$box" sh -ec '
-    dir=sdk/bench/perseverance
-    peer=build/target/release/perseverance-peer
-    disk=build/target/release/perseverance-disk-peer
-    python3 "$dir/check_wire.py" "$peer" blood/sdkbench --checkout perseverance
-    python3 "$dir/disk/check.py" "$disk" "$peer" --blood blood/sdkbench
-'
+    cd "blood/$1"
+    peer=$HOME/build/target/release/perseverance-peer
+    disk=$HOME/build/target/release/perseverance-disk-peer
+    python3 sdk/bench/compare.py --blood ./sdkbench --peer "$peer" --disk "$disk" \
+        --modes disk --pairs 10 --revision "$1" --out disk.json
+' sh "$rev"
+docker cp "$box:/home/ubuntu/blood/$rev/disk.json" build/linux-disk.json
 ```
 
-Both executables run in `/home/ubuntu` with `TMPDIR=/tmp` on the guest’s writable Linux filesystem. For full samples use the [paired CLI protocol](../README.md#protocol) and the [disk workload](../disk/README.md#workload). Run the two peers sequentially once compilation finishes. Match row count, calldata, barrier cadence and verification output. Keep unsynchronized samples separate from explicit barriers.
+Both executables run in the same guest directory with `TMPDIR=/tmp` on the guest’s writable Linux filesystem. For full samples use the [paired CLI protocol](../README.md#protocol) and the [disk workload](../disk/README.md#workload). Run the two peers sequentially once compilation finishes. Match row count, calldata, barrier cadence and verification output. Keep unsynchronized samples separate from explicit barriers.
 
 ## Check Linux barrier calls separately
 
@@ -51,7 +53,7 @@ docker exec "$box" sh -ec '
 '
 docker exec "$box" python3 sdk/bench/perseverance/linux/check_sync.py \
     build/target/release/perseverance-disk-peer \
-    --blood blood/sdkbench --strace sync-check/usr/bin/strace
+    --blood "blood/$rev/sdkbench" --strace sync-check/usr/bin/strace
 ```
 
 The check runs three rows, eight calldata words per row, with barriers 0, 1, 2 and 3. It compares all readback bytes and counts successful calls on each WAL or journal file. Against the zero-barrier run, it expects 3, 2 and 1 additional `fdatasync` calls respectively and unchanged file `fsync` counts. The trace covers the entire process including creation and reopen. Directory and metadata syncs are reported separately. Never use traced runs for timing.
@@ -78,3 +80,7 @@ The reference is the pinned mc-db mempool writer, including a WAL and indexed st
 With the default Linux options, RocksDB’s [SyncWAL](https://github.com/starknet-innovation/perseverance/blob/baafacf8c9a62832d825d9c4b7d08b05399e36e4/third_party/vendor/rust-rocksdb/librocksdb-sys/rocksdb/db/db_impl/db_impl.cc#L1535-L1610) uses [the file data-sync path](https://github.com/starknet-innovation/perseverance/blob/baafacf8c9a62832d825d9c4b7d08b05399e36e4/third_party/vendor/rust-rocksdb/librocksdb-sys/rocksdb/env/io_posix.cc#L1405-L1417), which calls `fdatasync`. The engine may additionally sync the directory when the WAL file first needs it. File sync in a virtualized filesystem and a normal reopen do not establish physical power-loss behavior.
 
 The local run used Docker 29.8.2 on OrbStack, Linux aarch64 7.2.12, Ubuntu 24.04.5, GCC 13.3.0, clang 18.1.3, Python 3.12.3, rustup 1.29.4 and rustc 1.96.1. The local Ubuntu image ID was `sha256:73b999393d07f2bf65a40373778a44dc9a6d54ad7718d29247d8ff9413c4d6a8`. Record the image ID and compiler versions when comparing across hosts. Package feeds and mutable image tags can change.
+
+## Finish
+
+After copying the measurement files out, run `docker rm -f "$box"` on the dedicated test container created above. It has no persistent volumes.
