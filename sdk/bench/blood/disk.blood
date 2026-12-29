@@ -9,12 +9,16 @@ priv fn save_rows(path: str, input: [starknet.StoredTransaction], barrier: u64) 
     defer log.close_quiet()
     let batch = starknet.JournalBatch.new()
     let n = input.len()
+    // Linux maps Ordered to fdatasync, matching the pinned RocksDB build.
+    // macOS has no equivalent Blood standard library mode for fsync. Use the stronger
+    // F_FULLFSYNC and report macOS barrier samples separately.
+    let how: starknet.Durability = if std.os.target() is .Linux { .Ordered } else { .Stable }
     let start = std.perf.now_ns()
     for i in 0u64..n {
         batch.clear()
         batch.put(input[i], starknet.felt(0))?
         let sync = barrier != 0 && ((i + 1) % barrier == 0 || i + 1 == n)
-        let _ = log.append(mut batch, if sync { .Stable } else { .Buffered })?
+        let _ = log.append(mut batch, if sync { how } else { .Buffered })?
     }
     std.perf.now_ns() - start
 }

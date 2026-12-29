@@ -11,7 +11,7 @@ disk=$(python3 sdk/bench/perseverance/disk/build.py "$ref")
 python3 sdk/bench/perseverance/disk/check.py "$disk" "$peer"
 ```
 
-The builder reads the node lockfile and toolchain at the same pinned revision. It creates an isolated Cargo project under `build/sdk/disk`. Pass `--offline` for an already populated Cargo cache, `--jobs N` to change the four-job default, or `--out-dir DIR` to select scratch space for build artifacts. The production optimization settings match the in-memory peer.
+The builder reads the node lockfile and toolchain at the same pinned revision. It creates an isolated Cargo project under `build/sdk/disk`. Pass `--offline` for an already populated Cargo cache, `--jobs N` to change the four-job default, or `--out-dir DIR` to select scratch space for build artifacts. The production optimization settings match the in-memory peer. On macOS, set `SDKROOT` and `LIBCLANG_PATH` if the installed developer tools are not discovered automatically. The tested arm64 build used `SDKROOT=/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk` and `LIBCLANG_PATH=/Library/Developer/CommandLineTools/usr/lib`.
 
 ## Workload
 

@@ -8,6 +8,7 @@ mod inner;
 mod pool;
 mod reservation;
 mod store;
+mod trace;
 mod wire;
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
@@ -15,10 +16,14 @@ type Result<T> = std::result::Result<T, Box<dyn Error>>;
 const USAGE: &str = "usage:
   perseverance-peer [verify] MODE [COUNT] ARG1 ARG2
   perseverance-peer wire request|response < message.bin
+  perseverance-peer trace < commands.txt
 MODE is admission, gaps, persist, restore or relay. Omit COUNT when verifying.";
 
 fn main() -> Result<()> {
     let args = env::args().skip(1).collect::<Vec<_>>();
+    if args == ["trace"] {
+        return trace::run();
+    }
     if let [mode, direction] = &args[..] {
         if mode == "wire" {
             return wire::recode(direction);

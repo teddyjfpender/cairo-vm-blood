@@ -63,6 +63,41 @@ def main():
     run("wire", "request", data=wire[:-1], reject=True)
     run("verify", "relay", 65, 3, reject=True)
     run("verify", "relay", 1, 262046, reject=True)
+    # Commands and expected replies are independent of the Rust adapter.
+    # Cover both orders, gap closure, exact tip threshold and quota precedence.
+    trace = [
+        ("0 3 1 0 0", "0 0 0 0 0"),
+        ("1 10 7 1 20 101 0 0 101", "0 1 1 0 0"),
+        ("1 11 7 0 8 102 0 0 102", "0 2 1 1 0"),
+        ("1 11 7 0 8 102 0 0 102", "1 2 1 1 0"),
+        ("1 12 7 0 8 103 0 0 103", "6 2 1 1 0"),
+        ("1 13 7 0 9 104 2 0 104", "0 2 1 1 1 11"),
+        ("6 7 0", "0 2 1 1 1 13"),
+        ("1 14 8 1 1 105 1 0 105", "3 2 1 1 0"),
+        ("1 15 8 0 1 106 1 0 106", "0 3 2 2 0"),
+        ("1 16 9 0 1 107 1 0 107", "8 3 2 2 0"),
+        ("1 17 9 0 1 108 0 0 108", "7 3 2 2 0"),
+        ("2 15", "0 2 1 1 1 15"),
+        ("4", "0 1 1 0 1 13"),
+        ("3 7 1", "0 1 1 1 0"),
+        ("3 7 0", "0 1 1 1 0"),
+        ("1 18 7 0 30 109 0 0 109", "2 1 1 1 0"),
+        ("4", "0 0 0 0 1 10"),
+        ("0 2 1 10 1", "0 0 0 0 0"),
+        ("1 20 8 0 0 10 3 0 19", "0 1 1 1 0"),
+        ("1 21 8 0 0 10 3 0 19", "5 1 1 1 0"),
+        ("1 22 7 0 0 10 0 0 19", "0 2 2 2 0"),
+        ("1 20 8 0 0 10 3 0 20", "4 2 2 2 0"),
+        ("5 20 2", "0 2 2 2 0"),
+        ("5 21 1", "0 1 1 1 1 22"),
+        ("5 21 1", "0 0 0 0 1 20"),
+    ]
+    commands = "".join(cmd + "\n" for cmd, _ in trace).encode()
+    replies = "".join(reply + "\n" for _, reply in trace).encode()
+    if run("trace", data=commands) != replies:
+        raise ValueError("admission trace differs from expected decisions")
+    run("trace", data=b"4\n", reject=True)
+
     print("Perseverance peer checks passed")
 
 

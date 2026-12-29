@@ -67,3 +67,31 @@ python3 sdk/bench/perseverance/check_wire.py "$peer" build/sdkbench --checkout "
 ```
 
 The check uses no timers. Both programs must accept or reject the same input, return canonical bytes unchanged on success and write nothing to stdout on rejection. The explicit vectors cover all five message kinds, direction, the network binding, sorted canonical hashes, truncations, exact byte and item limits, and transaction kinds. With `--checkout`, it also checks all 40 upstream golden vectors. The script substitutes the driver’s fixed test network in the recorded frames while retaining the bit differences in wrong-network cases. The randomized cases include freshly generated valid messages and mutations to fields, lengths and payloads. Pass `--seed 0x50565458 --mutations 300` to repeat the default sequence. A disagreement prints the case label and input digest.
+
+## Admission decisions
+
+The [trace protocol](TRACE.md) exercises individual pool operations beyond the two throughput workloads. Send decimal commands on stdin. Each response gives status, queued transactions, nonempty accounts, ready accounts, the number of affected hashes and those hashes in order. No time measurement is involved.
+
+```sh
+"$peer" trace <<'TRACE'
+0 2 1 10 0
+1 1 7 0 8 10 0 0 19
+1 1 7 0 8 10 0 0 19
+1 1 7 0 8 10 0 0 20
+5 20 2
+5 21 2
+TRACE
+```
+
+This pool uses a 10 ms TTL. The first repeat is a duplicate (1). At 20 ms the admission cutoff takes precedence and returns too old (4). The sweep leaves the existing entry at exactly 20 ms and expires it at 21 ms. The expected replies are
+
+```text
+0 0 0 0 0
+0 1 1 1 0
+1 1 1 1 0
+4 1 1 1 0
+0 1 1 1 0
+0 0 0 0 1 1
+```
+
+For a replacement and nonce gap example, see [the full protocol](TRACE.md#replies). A tip of 8 can be replaced by 9. In oldest-first mode a later or equal arrival conflicts. A declare with a future nonce is refused. When the declare and transaction caps are both full, a new declare at its current nonce reaches the declare limit first. The [smoke checks](check.py) exercise each of these boundaries.
