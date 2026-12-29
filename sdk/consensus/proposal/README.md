@@ -50,6 +50,22 @@ pub fn identify(builder: proposal.PayloadBuilder, inputs: proposal.CandidateInpu
 
 Use `.encode()?`, `.encode_into(mut out)?` and `.decode(bytes)?` for inputs and result. For classes, add `limits` as the final argument, including for `classes.id(limits)?`. The `proposal.inputs_id_of`, `proposal.result_id_of` and `proposal.classes_id_of` functions validate the received frame and hash its exact bytes. `proposal.execution_profile_id(profile, execution_code_id)?` accepts a production v1 profile header and treats the remaining profile body as opaque. `CandidateId.to_bytes()` and `CandidateId.from_bytes(bytes)` convert the three 48-byte IDs to and from a 144-byte store key in payload, inputs, result order.
 
-Validate cross-frame agreement separately, including height, counts, profile and commitment values. An ID alone establishes no execution or consensus decision.
+### Check received frames together
 
-Run `blood test consensus/proposal --release` from the SDK workspace. The tests check all 16 upstream v1 frame identities, the profile ID, exact lengths, typed and streamed round trips, stored rows, malformed words and tags, count bounds, rollback and byte mutations.
+```blood
+namespace example
+
+pub fn check(value: [u8], payload: [u8], inputs: [u8], result: [u8], classes: [u8],
+             limits: proposal.Limits) -> [u8; 48] fails { proposal.Error } {
+    let envelope = proposal.ValueEnvelope.decode(value)?
+    let frames = proposal.CandidateFrames { payload, inputs, result, classes }
+    envelope.check_frames(frames, limits)?
+    envelope.id()?
+}
+```
+
+`frames.id(limits)?` checks all four frame layouts, input and result heights, transaction count, classes ID and payload commitment. `envelope.check_frames(frames, limits)?` also checks the 304-byte value envelope's height and three IDs. Use `proposal.value_id_of(value)?` for the envelope identity alone. Check the chain context, execution profile, transaction validity, reproduced execution and consensus decision separately. The codec has no access to that state.
+
+`error.code()` gives a stable category for diagnostics, with `error.limit()` naming the exceeded limit when applicable.
+
+Run `blood test consensus/proposal --release` from the SDK workspace. The tests check all 16 upstream v1 frame identities, the profile and value envelope IDs, frame linkage, exact lengths, typed and streamed round trips, stored rows, malformed words and tags, count bounds, rollback and byte mutations.
