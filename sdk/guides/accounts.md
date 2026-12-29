@@ -13,7 +13,7 @@ An account combines a Starknet address, a chain ID, and a call encoding. Prepari
 
 ## Prepare an ERC-20 transfer
 
-Use a local or trusted node with [the HTTP provider](PROVIDERS.md). Include `.Net` and `.Clock` in the application's package capabilities and provide `std.sys.Host` at its root. Set `account.chain_id` to the intended network, for example `starknet.short_string("SN_SEPOLIA")?`. Choose `.New` for modern accounts or `.Legacy` for Cairo 0 offset-based multicalls.
+Use a local or trusted node with [the HTTP provider](providers.md). Include `.Net` and `.Clock` in the application's package capabilities and provide `std.sys.Host` at its root. Set `account.chain_id` to the intended network, for example `starknet.short_string("SN_SEPOLIA")?`. Choose `.New` for modern accounts or `.Legacy` for Cairo 0 offset-based multicalls.
 
 The example first checks the node's chain ID. It fetches a nonce and estimates the transfer on the pre-confirmed state. It rounds gas amounts up by 25% and prices by 10%, then checks both against caller-supplied limits for each resource. No transaction has been submitted when this function returns.
 
@@ -96,4 +96,4 @@ Use `HistoricalTransaction.hash(chain_id, query_only)?` or `hash_with_table(tabl
 
 The native signer and Blood toolchain are unaudited. Treat this as interoperability support. Use an independently reviewed signer for live custody. Source-array wiping and key disposal do not guarantee erasure of every temporary value, and the implementation carries no constant-time guarantee.
 
-See [the differential checks and microbenchmarks](bench/accounts/README.md) for reproducing the interoperability tests.
+See [the differential checks and microbenchmarks](../bench/accounts/README.md) for reproducing the interoperability tests.

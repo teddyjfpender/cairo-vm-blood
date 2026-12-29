@@ -1,6 +1,6 @@
 # Measuring starknet.blood
 
-[All timings and memory measurements](results/README.md) · [Admission and relay API](ADMISSION.md) · [Perseverance reference programs](bench/perseverance/README.md)
+[All timings and memory measurements](results/README.md) · [Admission and relay API](guides/admission.md) · [Perseverance reference programs](bench/perseverance/README.md)
 
 These comparisons isolate parts of a node’s transaction path. The reference is [Perseverance at baafacf8](https://github.com/starknet-innovation/perseverance/tree/baafacf8c9a62832d825d9c4b7d08b05399e36e4). Rust and Blood run in separate processes. Each SDK benchmark calls the same public Blood APIs as an application. The SDK has no dependency on any comparison program.
 
@@ -105,12 +105,12 @@ These are deliberately paced, synthetic workloads. They run without a node, use 
 
 Journal runs pause for one second between rounds. Each round admits two transactions per sender and consumes the earlier nonce. The writer stages a removal after each checkpoint, discards the uncommitted change and verifies the row remains present after reopening. The commands show the intended durations. A restart interrupted all three processes. The report counts only completed work up to the last recorded sample. The three runs overlap in time. They exercise long-lived state independently of the paired timing measurements.
 
-For simulated failures, [checkpoint tests](checkpoint_tests.blood) cut power on either side of modifying filesystem operations. [Recovery histories](recovery_tests.blood) compare the committed pool with an uninterrupted in-memory model across replacements, expirations, partial staging and ten simulated crashes per history. [Seeded properties](invariants_tests.blood) check Cairo values, row canonicality, malformed relay frames and ownership of every outbound queue slot. [Batch selection](ready_tests.blood) checks both priority policies against a destructive drain.
+For simulated failures, [checkpoint tests](src/node/storage/checkpoint_tests.blood) cut power on either side of modifying filesystem operations. [Recovery histories](src/node/storage/recovery_tests.blood) compare the committed pool with an uninterrupted in-memory model across replacements, expirations, partial staging and ten simulated crashes per history. [Seeded properties](src/tests/invariants_tests.blood) check Cairo values, row canonicality, malformed relay frames and ownership of every outbound queue slot. [Batch selection](src/node/admission/ready_tests.blood) checks both priority policies against a destructive drain.
 
 ```sh
 cd sdk
-blood test invariants_tests.blood ready_tests.blood --release --guard --seeds 0:5000
-blood test recovery_tests.blood --release --guard --seeds 0:125
+blood test src/tests/invariants_tests.blood src/node/admission/ready_tests.blood --release --guard --seeds 0:5000
+blood test src/node/storage/recovery_tests.blood --release --guard --seeds 0:125
 ```
 
 Each recovery seed runs 32 independent histories, starting at 32 times the seed. The two commands above cover 5,000 cases per property and 4,000 recovery histories. Advance the two starting seeds by 5,000 and 125 respectively to extend the ranges. Use `--seed N` or the displayed replay token to reproduce a failure.

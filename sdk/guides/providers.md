@@ -1,6 +1,6 @@
 # Starknet RPC in Blood
 
-Build a request once. Send it through the included HTTP client, or exchange its JSON through your own transport. The codec uses only Blood's standard library. Pure requests require no host services. For a Git dependency, grant the [package capabilities](README.md#install) at import time.
+Build a request once. Send it through the included HTTP client, or exchange its JSON through your own transport. The codec uses only Blood's standard library. Pure requests require no host services. For a Git dependency, grant the [package capabilities](../README.md#install) at import time.
 
 ## Read a nonce
 
@@ -268,7 +268,7 @@ test "subscribe over a recorded WebSocket" {
 }
 ```
 
-The [flow tests](rpc_ws_flow_tests.blood) cover short writes, control frames and absolute deadlines. The [session tests](rpc_ws_session_tests.blood) exercise reordered replies, cancellation races and ID reuse across connections. The allocation tests allow one message buffer for an unfragmented head notice and no new heap allocations for routing the owned message. They cover a short subscription ID and a result up to 128 KiB of extra data. Fragmented input, long IDs and larger sets of JSON keys can require additional memory.
+The [flow tests](../src/providers/websocket/flow_tests.blood) cover short writes, control frames and absolute deadlines. The [session tests](../src/providers/websocket/session_tests.blood) exercise reordered replies, cancellation races and ID reuse across connections. The allocation tests allow one message buffer for an unfragmented head notice and no new heap allocations for routing the owned message. They cover a short subscription ID and a result up to 128 KiB of extra data. Fragmented input, long IDs and larger sets of JSON keys can require additional memory.
 
 
 ### WebSocket framing over transport bytes
@@ -281,7 +281,7 @@ For a byte stream, `WebSocketClient` implements the client handshake and frame c
 4. Route `.Text(json)` to the matching subscription. Echo a `.Ping(bytes)` with `client.pong(bytes, starknet.WebSocketMask.fresh()?)?` as soon as possible. The codec permits control frames between data fragments and validates text as UTF-8 after reassembly.
 5. On `.Close(info)`, if the state is `.PeerClosing`, send `client.close(info, starknet.WebSocketMask.fresh()?)?`. If you initiated the close, wait for the peer's reply. `client.eof()?` reports a truncated stream unless both close frames were exchanged. A framing or UTF-8 error is terminal. Discard the client and close the transport.
 
-By default one message may contain up to 64 MiB in 4,096 fragments. Adjust `WebSocketLimits` within the supported bounds of 1 byte through 64 MiB and 1 through 65,536 fragments. Control payloads are limited to 125 bytes. For large outbound text, split at UTF-8 boundaries and call `.text_part(text, final, move mask)?` for each part. See the [local frame vectors](rpc_websocket_tests.blood) for fragmented messages, control frames and both close directions.
+By default one message may contain up to 64 MiB in 4,096 fragments. Adjust `WebSocketLimits` within the supported bounds of 1 byte through 64 MiB and 1 through 65,536 fragments. Control payloads are limited to 125 bytes. For large outbound text, split at UTF-8 boundaries and call `.text_part(text, final, move mask)?` for each part. See the [local frame vectors](../src/providers/websocket/websocket_tests.blood) for fragmented messages, control frames and both close directions.
 
 ## Bounded decoding and reuse
 
@@ -309,6 +309,6 @@ test "decode a call without materializing its JSON result" {
 }
 ```
 
-The [allocation-budget test](rpc_tests.blood) enforces zero heap allocations and zero buffer copies for a warmed two-request batch and an unescaped contract reply with preallocated output. Larger responses, long or escaped field names, error data and growing output buffers can allocate. The [transport tests](rpc_http_tests.blood) use Blood's simulated network, including partial I/O, timeouts, and persistent connection shutdown.
+The [allocation-budget test](../src/providers/rpc/rpc_tests.blood) enforces zero heap allocations and zero buffer copies for a warmed two-request batch and an unescaped contract reply with preallocated output. Larger responses, long or escaped field names, error data and growing output buffers can allocate. The [transport tests](../src/providers/http/http_tests.blood) use Blood's simulated network, including partial I/O, timeouts, and persistent connection shutdown.
 
-Run the [external TCP fixture and codec benchmarks](bench/providers/README.md) to check the public API on real loopback sockets and compare fresh versus reused buffers.
+Run the [external TCP fixture and codec benchmarks](../bench/providers/README.md) to check the public API on real loopback sockets and compare fresh versus reused buffers.

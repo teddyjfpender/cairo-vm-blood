@@ -49,4 +49,4 @@ For a vectored send, `id.write_batch_header(batch, mut out)?` appends just the 6
 
 These operations check stream framing. Transaction bodies remain opaque. Validate the reconstructed payload with the candidate codec and check consensus bindings before accepting it. Treat early entries as speculative. The default `Limits {}` checks the maximum physical payload size. Set `max_txs` and `max_payload_bytes` from the network profile. The development-only tag `0x20` is permitted only at entry zero with `allow_dev_storage: true` and payload version 2. Ordinary payloads use version 1 even on stream v2.
 
-Run `blood test stream --release --guard` from the SDK workspace.
+Run `blood test consensus/stream --release --guard` from the SDK workspace.

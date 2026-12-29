@@ -33,4 +33,4 @@ Use `builder.bytes()` for a borrowed complete frame, or `builder.entries()` foll
 
 The wire format distinguishes an absent L1 data gas bound from a present zero bound. Present proof facts must be nonempty. Declarations carry the full Sierra program, ASCII version, ordered entry points and UTF-8 ABI. The stored-row adapter takes the original validated Sierra 0.1.0 class because converted class bytes do not encode that input. Callers are responsible for class hash agreement, signature checks, execution and admission policy. Raw proofs and developer storage payloads are unsupported. L1 handlers decode so validation can reject them at their transaction index.
 
-Run `blood test proposal --release` from the SDK workspace. The tests check golden identities, exact lengths, typed and streamed round trips, stored rows, malformed words and tags, count bounds, rollback and byte mutations.
+Run `blood test consensus/proposal --release` from the SDK workspace. The tests check golden identities, exact lengths, typed and streamed round trips, stored rows, malformed words and tags, count bounds, rollback and byte mutations.

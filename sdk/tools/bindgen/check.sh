@@ -18,12 +18,9 @@ trap 'rm -R "$tmp"' EXIT
     "$blood" build bindgen.main -o "$tmp/starknet-bindgen"
 )
 mkdir "$tmp/starknet" "$tmp/consumer"
-for src in "$sdk"/*.blood; do
-    case "$src" in
-        */workspace.blood|*_tests.blood) continue ;;
-    esac
-    cp "$src" "$tmp/starknet/"
-done
+cp "$sdk/package.blood" "$tmp/starknet/"
+cp -R "$sdk/src" "$tmp/starknet/"
+find "$tmp/starknet/src" -name '*_tests.blood' -type f -delete
 cat > "$tmp/workspace.blood" <<'BLOOD'
 Workspace {
     members: ["starknet", "consumer"]

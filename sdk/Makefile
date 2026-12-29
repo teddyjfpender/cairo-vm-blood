@@ -14,7 +14,7 @@ lint:
 
 test:
 	$(BLOOD) test --release --guard --timeout 90
-	$(BLOOD) test invariants_tests.blood ready_tests.blood candidates_tests.blood --release --guard --seeds 128
+	$(BLOOD) test src/tests/invariants_tests.blood src/node/admission/ready_tests.blood src/node/admission/candidates_tests.blood --release --guard --seeds 128
 
 demo:
 	$(BLOOD) run --release quickstart.main

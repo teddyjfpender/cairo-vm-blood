@@ -4,7 +4,7 @@
 
 ## Generate a binding
 
-From the repository root, use Blood 0.0.25 and the bundled [Vault ABI](tools/bindgen/fixtures/vault.json).
+From the repository root, use Blood 0.0.25 and the bundled [Vault ABI](../tools/bindgen/fixtures/vault.json).
 
 ```sh
 mkdir -p build
@@ -48,7 +48,7 @@ pub fn replacement(address: starknet.Felt, trader: starknet.Felt)
 }
 ```
 
-Supply `starknet.AccountProvider.Http(provider)` in a `provide` block or use a custom layer. The [consumer tests](tools/bindgen/fixtures/consumer.blood.in) show a deterministic provider and verify the method, block, address, calldata and selector. Pass the `starknet.Call` returned by `replacement` to the normal account or multicall flow. Building a call never signs or submits a transaction.
+Supply `starknet.AccountProvider.Http(provider)` in a `provide` block or use a custom layer. The [consumer tests](../tools/bindgen/fixtures/consumer.blood.in) show a deterministic provider and verify the method, block, address, calldata and selector. Pass the `starknet.Call` returned by `replacement` to the normal account or multicall flow. Building a call never signs or submits a transaction.
 
 | Generated API | Purpose |
 | --- | --- |
@@ -87,7 +87,7 @@ pub fn transfer_value(vault: Vault, row: starknet.EmittedEvent)
 
 The matcher returns `.None` for another emitter. A malformed event from the selected address raises `starknet.CodecError`. Use `Vault.decode_event(keys, data)?` for raw words when the caller has already checked the emitter. Both paths consume keys and data independently, in field order, and reject unknown selectors, truncated payloads, out-of-range values and trailing words in either stream.
 
-The generated enum preserves the component hierarchy. In the Vault fixture, `Ledger` is flat, so `.Ledger(.Transfer(payment))` starts with just the `Transfer` selector. `Audit` is nested, so `.Audit(.OwnerChanged(owner))` starts with the `Audit` and `OwnerChanged` selectors in that order. The [Pulse ABI](tools/bindgen/fixtures/pulse.json) has a root struct. Its first key belongs to the struct, so its generated filter matches only the address.
+The generated enum preserves the component hierarchy. In the Vault fixture, `Ledger` is flat, so `.Ledger(.Transfer(payment))` starts with just the `Transfer` selector. `Audit` is nested, so `.Audit(.OwnerChanged(owner))` starts with the `Audit` and `OwnerChanged` selectors in that order. The [Pulse ABI](../tools/bindgen/fixtures/pulse.json) has a root struct. Its first key belongs to the struct, so its generated filter matches only the address.
 
 For an indexer that needs no callable methods, choose `--events-only` or call `bindgen.generate_events(json, "consumer", "Vault")?`. This mode skips method signatures, including opaque types used solely by those methods. Unsupported event payloads still fail generation.
 

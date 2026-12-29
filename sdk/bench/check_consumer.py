@@ -16,7 +16,7 @@ def install_guides(path: Path, url: str, revision: str):
     """Compile the documented Git manifest and every complete Blood example."""
     path.mkdir()
     snippets = []
-    for name in ("README", "ACCOUNTS", "PROVIDERS", "ADMISSION"):
+    for name in ("README", "guides/accounts", "guides/providers", "guides/admission"):
         guide = (ROOT / "sdk" / f"{name}.md").read_text()
         blocks = re.findall(r"^```blood\n(.*?)^```$", guide, re.MULTILINE | re.DOTALL)
         if not blocks:

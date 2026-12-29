@@ -4,7 +4,7 @@ A Starknet SDK written in Blood. Read contracts, sign transactions and typed dat
 
 **0.1.0 · preview · Blood 0.0.25**
 
-[Install](#install) · [Accounts](ACCOUNTS.md) · [RPC](PROVIDERS.md) · [Contracts](BINDINGS.md) · [Admission and relay](ADMISSION.md) · [Benchmarks](BENCHMARKS.md)
+[Install](#install) · [Source guide](#source-guide) · [Accounts](guides/accounts.md) · [RPC](guides/providers.md) · [Contracts](guides/bindings.md) · [Admission and relay](guides/admission.md) · [Benchmarks](BENCHMARKS.md)
 
 ## Try it without a node
 
@@ -49,7 +49,7 @@ Run `blood pkg lock` once and commit `package.lock`. Use `blood check --frozen` 
 
 ## Read a contract
 
-Resolve the block once to keep related reads on the same state. An application supplies the `AccountProvider` service. The [offline example](examples/read.blood) supplies deterministic replies. The [provider guide](PROVIDERS.md) shows how to use a local RPC endpoint.
+Resolve the block once to keep related reads on the same state. An application supplies the `AccountProvider` service. The [offline example](examples/read.blood) supplies deterministic replies. The [provider guide](guides/providers.md) shows how to use a local RPC endpoint.
 
 ```blood
 namespace app
@@ -63,7 +63,7 @@ pub fn balance(token: starknet.Felt, owner: starknet.Felt) -> starknet.U256
 }
 ```
 
-`Erc20` uses snake_case entry points and raw token units. Use `U256.from_decimal` and `.decimal()` for lossless amounts. For any other ABI, generate typed methods with [starknet-bindgen](BINDINGS.md) or pass a `Call` to `block.call`.
+`Erc20` uses snake_case entry points and raw token units. Use `U256.from_decimal` and `.decimal()` for lossless amounts. For any other ABI, generate typed methods with [starknet-bindgen](guides/bindings.md) or pass a `Call` to `block.call`.
 
 ## Prepare a transfer
 
@@ -80,9 +80,26 @@ pub fn transfer(account: starknet.Account, token: starknet.Felt,
 }
 ```
 
-Preparation fetches a nonce unless supplied and estimates resources using a query with validation skipped. Set fee ceilings explicitly, coordinate nonces per account and use [signed queries](ACCOUNTS.md) when validation matters. Submission requires a separate action. `Starknet.confirmed` polls once. `Starknet.wait_for` limits attempts and polls only receipts. Check the returned execution status, since a confirmed transaction can revert.
+Preparation fetches a nonce unless supplied and estimates resources using a query with validation skipped. Set fee ceilings explicitly, coordinate nonces per account and use [signed queries](guides/accounts.md) when validation matters. Submission requires a separate action. `Starknet.confirmed` polls once. `Starknet.wait_for` limits attempts and polls only receipts. Check the returned execution status, since a confirmed transaction can revert.
 
 **The built-in signer is unaudited.** Use an independently reviewed signer through `sign_request` or `sign_with` for live custody. The public API keeps the signing key linear and requires explicit disposal. No formal constant-time or end-to-end erasure guarantee is claimed.
+
+## Source guide
+
+The [workspace](workspace.blood) keeps one application import, `starknet`, across the [SDK source](src). The [consensus packages](consensus) can be used independently. A file named `*_tests.blood` exercises the code beside it.
+
+| I want to work on | Start here |
+| --- | --- |
+| Field values, serialization and proofs | [Core](src/core) · [Merkle and state proofs](src/core/proofs) |
+| Accounts and transactions | [Account API](src/accounts) · [Sierra and CASM](src/accounts/classes) · [Typed messages](src/accounts/typed_data) |
+| Contracts and events | [ABI and messaging](src/contracts) · [Binding generator](tools/bindgen) |
+| Signing and hashing | [Signing](src/crypto/signing) · [Hash functions](src/crypto/hash) |
+| Requests and subscriptions | [RPC](src/providers/rpc) · [HTTP](src/providers/http) · [WebSocket](src/providers/websocket) |
+| Transaction processing | [Admission and reservations](src/node/admission) · [Storage and recovery](src/node/storage) · [Relay](src/node/relay) |
+| Consensus proposals | [Candidate values](consensus/proposal) · [Streaming](consensus/stream) |
+| Running and measuring code | [Examples](examples) · [Benchmarks](bench) · [Published results](results) |
+
+Run focused tests from `sdk/` with `blood test src/node/admission --release --guard` or `blood test consensus/stream --release --guard`.
 
 ## Coverage
 

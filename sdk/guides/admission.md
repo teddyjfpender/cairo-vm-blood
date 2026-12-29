@@ -1,6 +1,6 @@
 # Transaction admission, storage and relay
 
-These components are single-writer building blocks for a Starknet node. The integration target is [Perseverance at baafacf8](https://github.com/starknet-innovation/perseverance/tree/baafacf8c9a62832d825d9c4b7d08b05399e36e4). Start with the [offline consumer](examples/admission.blood) and the [comparison methodology](BENCHMARKS.md).
+These components are single-writer building blocks for a Starknet node. The integration target is [Perseverance at baafacf8](https://github.com/starknet-innovation/perseverance/tree/baafacf8c9a62832d825d9c4b7d08b05399e36e4). Start with the [offline consumer](../examples/admission.blood) and the [comparison methodology](../BENCHMARKS.md).
 
 ## Choose an ownership model
 
@@ -89,7 +89,7 @@ A process crash during compaction may leave a sibling temporary file. Recovery r
 
 ## Exchange rows with Perseverance
 
-`StoredTransaction.encode_into` reuses a `StoreRow` key and value. `decode_store_row` checks widths, tags, canonical encodings and limits. Supported rows cover current Invoke V3, DeployAccount V3, Declare V3 and L1Handler. Invoke proof facts are retained. A nonempty raw proof is rejected because the reference row cannot carry it. Converted declaration class bytes pass through opaquely up to 4,154,982 bytes. Validate them in the host. At most 1,048,576 variable-length field words are accepted per row. The [row comparison](bench/perseverance/check_rows.py) uses actual serialized Rust values.
+`StoredTransaction.encode_into` reuses a `StoreRow` key and value. `decode_store_row` checks widths, tags, canonical encodings and limits. Supported rows cover current Invoke V3, DeployAccount V3, Declare V3 and L1Handler. Invoke proof facts are retained. A nonempty raw proof is rejected because the reference row cannot carry it. Converted declaration class bytes pass through opaquely up to 4,154,982 bytes. Validate them in the host. At most 1,048,576 variable-length field words are accepted per row. The [row comparison](../bench/perseverance/check_rows.py) uses actual serialized Rust values.
 
 ## Relay bounded work
 
