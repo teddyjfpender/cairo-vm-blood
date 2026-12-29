@@ -1,0 +1,105 @@
+// A single private state for an ordered batch. The stream contains
+// the initial parent once. Never consume intermediate state updates.
+namespace cairo
+
+// Use the entire canonical felt as key. Distinct senders may have the
+// same low word. A missing opening is different from a zero nonce.
+priv fn read_nonces(mut r: Reader) -> Map<Felt, u64> fails { Fault } {
+    let count = reader_size(mut r, 8192)?
+    let rows = Map.with_capacity<Felt, u64>(count)
+    for _ in 0..count {
+        let address = take_word(mut r)?
+        let value = narrow(take_word(mut r)?)?
+        if address.d >> 59 != 0 { fail .Address }
+        if rows.replace(address, value) is .Some(_) { fail .Conflict }
+    }
+    rows
+}
+
+priv fn check_nonce(nonces: Map<Felt, u64>, tx: MainnetTx) fails { Fault } {
+    let .Some(value) = nonces.get_cloned(tx.account) else { fail .Missing }
+    if value != tx.previous { fail .Transaction }
+}
+
+@derive(Copy, Eq)
+pub enum ExecutionMode { Reference, Fast }
+
+// Pure batch boundary for embedders. Supply 32 fresh random bytes per
+// block, in order. No state or partial output escapes on failure.
+pub fn replay_chain(move image: str, mode: ExecutionMode, entropy: [u8]) -> std.bytes.Bytes needs { std.tasks.Tasks } fails { Fault } {
+    replay_with_workers(move image, mode, entropy, 1)?
+}
+
+// Width limits outstanding bodies. One worker runs the canonical serial
+// path, including in reference mode. All state is private to this batch.
+pub fn replay_with_workers(move image: str, mode: ExecutionMode, entropy: [u8], width: u64) -> std.bytes.Bytes needs { std.tasks.Tasks } fails { Fault } {
+    if width == 0 || width > 8 || (mode == .Reference && width != 1) { fail .Limit }
+    execute_blocks(move image, mode, entropy, width)?
+}
+
+priv fn execute_blocks(move image: str, mode: ExecutionMode, entropy: [u8], width: u64) -> std.bytes.Bytes needs { std.tasks.Tasks } fails { Fault } {
+    let fast = mode == .Fast
+    let r = Reader { data: move image }
+    let e = read_registry(mut r, fast, true)?
+    let pool = new_pool(mut e, width)
+    let nonces = read_nonces(mut r)?
+    let count = reader_size(mut r, 1024)?
+    if count == 0 { fail .Operand }
+    if entropy.len() < 32 * count { fail .Hint }
+    let block = read_window(mut r)?
+    let run = mainnet_host(block.items[0], felt(0), felt(0), e.token, fast)?
+    let s = WindowState { run: move run, bindings: block.bindings.clone(), changes: [], panics: [] }
+    let height = block.items[0].height
+    let timestamp = block.items[0].timestamp
+    if height < 10 { fail .Operand }
+    // Stage a bounded answer. A bad tail, missing opening or host fault
+    // aborts the entire batch before emitting even the first receipt.
+    let output = std.bytes.Bytes.new()
+    for k in 0..count {
+        if k > 0 {
+            block = read_window(mut r)?
+            if !block.bindings.is_empty() || !block.items[0].slots.is_empty() { fail .Conflict }
+            if height == std.u64.MAX || block.items[0].height != height + 1 ||
+               block.items[0].timestamp < timestamp { fail .Transaction }
+            height += 1
+            timestamp = block.items[0].timestamp
+        }
+        for j in 0u64..4 { s.run.host.seed[j] = std.bytes.load_u64_le(entropy, 32 * k + 8 * j) }
+        s.run.host.draws = 0
+        let journal: Vec<Change> = []
+        let keys: Vec<AliasKey> = []
+        let edits: Vec<AliasEdit> = []
+        output.push_str("[")
+        for i in 0..block.items.len() {
+            let tx = block.items[i]
+            check_nonce(nonces, tx)?
+            if i == 0 {
+                start_next(mut s, block, i)?
+                set_slot(mut s.run.host, felt(1), felt(height - 10), tx.history)?
+            }
+            let bill = ordered_tx(mut e, mut pool, mut s, block, i)?
+            nonces.insert(tx.account, s.run.host.nonce)
+            record_alias_inputs(s, tx.account, mut keys, mut journal)
+            let last = i + 1 == block.items.len()
+            if last { edits = allocate_aliases(mut s.run.host, journal, mut keys)? }
+            let json = window_json(s, height, bill, edits, last)
+            let row = json.view_of()
+            if output.len() + row.len() + 2 > 134217728 { fail .Limit }
+            if i != 0 { output.push_str(",") }
+            output.push_bytes(row[..row.len() - 1])
+        }
+        output.push_str("]\n")
+    }
+    if !finished(mut r) { fail .Operand }
+    output
+}
+
+priv fn chain_cli(args: [str]) needs { std.tasks.Tasks, std.sys.Random, std.sys.Fs, std.sys.Stdio } fails { Fault, std.sys.IoError } {
+    if args.len() > 4 { fail .Operand }
+    let fast = args.len() == 2 || mode(args[2])?
+    let width = if args.len() == 4 { decimal(args[3])? } else { 1 }
+    let reader = read_image(args[1])?
+    let .Ok(bytes) = try std.sys.Random.bytes(32 * 1024) else { fail .Hint }
+    let output = replay_with_workers(move reader.data, if fast { .Fast } else { .Reference }, bytes, width)?
+    std.sys.Stdio.write_out(output.view_of())?
+}

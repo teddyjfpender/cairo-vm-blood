@@ -1,0 +1,264 @@
+namespace cairo
+
+priv fn window_call(mut e: Registry, catalog: [Program], mut s: WindowState, tx: MainnetTx, hash: Felt,
+                    call: Call, data: [Felt], parent_steps: bool) -> Returned fails { Fault } {
+    if s.depth >= 300 || s.run.host.calls >= 16384 { fail .Limit }
+    let index = resolve_code(e, hash)?
+    let steps = parent_steps || !e.meta[index].sierra
+    let actual = call.clone()
+    if steps { actual.gas = 10000000000 }
+    s.depth += 1
+    activate(mut e, index)
+    let nested = e.meta[index].busy
+    if nested {
+        while e.spare.len() < s.depth { e.spare.push(CallMemory { regs: start(0, 0), price: felt(0) }) }
+        swap_memory(mut e.code[index].vm, mut e.spare[s.depth - 1])
+    }
+    e.meta[index].busy = true
+    // Unwind even on a host fault. A speculative lane can be reused
+    // immediately after the coordinator discards its candidate state.
+    let result = try run_frame(mut e, catalog, mut s, tx, hash, call, data, index, actual, steps)
+    if nested { swap_memory(mut e.code[index].vm, mut e.spare[s.depth - 1]) }
+    e.meta[index].busy = nested
+    s.depth -= 1
+    match result {
+        .Ok(outcome) => outcome,
+        .Err(err) => { fail err },
+    }
+}
+
+priv fn run_frame(mut e: Registry, catalog: [Program], mut s: WindowState, tx: MainnetTx, hash: Felt,
+                  call: Call, data: [Felt], index: u64, actual: Call, steps: bool) -> Returned fails { Fault } {
+    let id = s.run.calls.len()
+    s.run.calls.push(MainnetCall { contract: call.contract, selector: call.name, result: [] })
+    s.run.host.calls += 1
+    let f = begin_call(mut e.code[index], actual, data)?
+    let visits = AccessSet { stack: [], extra: [] }
+    while e.code[index].vm.regs.pc.seg == 0 {
+        let pc = e.code[index].vm.regs.pc.off
+        if pc >= catalog[index].first.len() || s.run.host.steps >= 10000000 { fail .Limit }
+        s.pc = pc
+        s.image = index
+        s.hint = 0
+        let i = catalog[index].first[pc].to_u64()
+        while i < catalog[index].hints.len() && catalog[index].hints[i].pc == pc {
+            let hint = catalog[index].hints[i]
+            s.hint = hint.kind + 1
+            if hint.kind == 5 {
+                let p = eval_expr(e.code[index].vm, catalog[index].args[hint.at])?
+                window_syscall(mut e, catalog, mut s, tx, index, mut f, p, steps)?
+            } else {
+                hint_op(mut e.code[index].vm, mut f, mut s.run.host, hint.kind, catalog[index].args[hint.at..])?
+            }
+            i += 1
+        }
+        if s.run.host.steps >= 10000000 { fail .Limit }
+        let remaining = 10000000 - s.run.host.steps
+        if steps {
+            if s.charged_steps >= s.step_limit { fail .Limit }
+            remaining = std.num.min(remaining, s.step_limit - s.charged_steps)
+        }
+        let result = try program_span(mut e.code[index].vm, catalog[index].plans, catalog[index].first, catalog[index].hints.len(), mut s.run.host, mut visits, steps, remaining)
+        let .Ok(count) = result else {
+            if s.pc != e.code[index].vm.regs.pc.off { s.hint = 0 }
+            s.pc = e.code[index].vm.regs.pc.off
+            let .Err(err) = result else { fail .Assertion }
+            fail err
+        }
+        if steps {
+            s.charged_steps += count
+            s.run.meter.steps += count
+        }
+    }
+    let ranges = s.run.host.ranges
+    let hashes = s.run.host.hashes
+    let permutations = s.run.host.permutations
+    let ec = s.run.host.ec
+    let bitwise = s.run.host.bitwise
+    let arenas = s.run.host.arenas
+    let ranges96 = s.run.host.ranges96
+    let add_mods = s.run.host.add_mods
+    let mul_mods = s.run.host.mul_mods
+    let outcome = finish_call(e.code[index].vm, f, mut s.run.host)?
+    if steps {
+        s.run.meter.holes += hole_count(e.code[index].vm, mut visits, f.entry.n + 4)?
+        s.run.meter.range += s.run.host.ranges - ranges
+        s.run.meter.hashes += s.run.host.hashes - hashes
+        s.run.meter.permutations += s.run.host.permutations - permutations
+        s.run.meter.ec += s.run.host.ec - ec
+        s.run.meter.bitwise += s.run.host.bitwise - bitwise
+        s.arenas += s.run.host.arenas - arenas
+        s.ranges96 += s.run.host.ranges96 - ranges96
+        s.add_mods += s.run.host.add_mods - add_mods
+        s.mul_mods += s.run.host.mul_mods - mul_mods
+        outcome.gas = call.gas
+    }
+    if outcome.failed {
+        s.panics.push(PanicFrame { address: call.contract, hash, selector: call.name, words: outcome.words.clone() })
+    }
+    s.run.calls[id].result = outcome.words.clone()
+    outcome
+}
+
+priv fn window_syscall(mut e: Registry, catalog: [Program], mut s: WindowState, tx: MainnetTx,
+                       i: u64, mut f: Frame, p: Felt, steps: bool) fails { Fault } {
+    if !eqf(p, ptr(f.entry.n + 3, f.cursor)) { fail .Hint }
+    let op = scalar(e.code[i].vm, f, 0)?
+    let gas = narrow(scalar(e.code[i].vm, f, 1)?)?
+    if gas > f.call.gas { fail .Assertion }
+    s.op = op
+    if eqf(op, short_string("StorageRead")) || eqf(op, short_string("StorageWrite")) {
+        let key = scalar(e.code[i].vm, f, 3)?
+        watch_slot(mut s, f.call.contract, key)?
+        if steps {
+            s.run.meter.steps += if eqf(op, short_string("StorageRead")) { 240 } else { 599 }
+            s.run.meter.range += 1
+        }
+        syscall(mut e.code, i, mut f, mut s.run.host, p)?
+        return
+    }
+    if eqf(op, short_string("EmitEvent")) {
+        if steps { s.run.meter.steps += 47; s.run.meter.range += 1 }
+        syscall(mut e.code, i, mut f, mut s.run.host, p)?
+        return
+    }
+    s.run.host.syscalls += 1
+    if eqf(op, short_string("Keccak")) {
+        window_keccak(mut e.code[i].vm, mut f, gas, steps, mut s.run.meter)?
+        return
+    }
+    if eqf(op, short_string("SendMessageToL1")) {
+        let recipient = scalar(e.code[i].vm, f, 2)?
+        if (recipient.d | (recipient.c >> 32)) != 0 { fail .Address }
+        let args: Vec<Felt> = []
+        copy_span(e.code[i].vm, packet(e.code[i].vm, f, 3)?, packet(e.code[i].vm, f, 4)?, mut args, 4096)?
+        let debit_amount = 2770 + 600 * args.len()
+        if steps {
+            s.run.meter.steps += 127 + 6 * args.len()
+            s.run.meter.range += 1
+        }
+        if s.messages.len() >= 4096 { fail .Limit }
+        respond(mut e.code[i].vm, mut f, 5, debit(gas, debit_amount)?, false, [])?
+        s.messages.push(L1Message { sender: f.call.contract, to: recipient, payload: move args })
+        return
+    }
+    if eqf(op, short_string("GetExecutionInfo")) {
+        let info = window_info(mut e.code[i].vm, mut f, s.run.host, tx, e.meta[i].hash)?
+        respond(mut e.code[i].vm, mut f, 2, debit(gas, 1240)?, false, [info])?
+        if steps { s.run.meter.steps += 111; s.run.meter.range += 2 }
+        return
+    }
+    if eqf(op, short_string("GetBlockHash")) {
+        let number = narrow(scalar(e.code[i].vm, f, 2)?)?
+        let left = debit(gas, 810)?
+        if steps { s.run.meter.steps += 106; s.run.meter.range += 3 }
+        if tx.height < 10 || number > tx.height - 10 {
+            if f.call.validate { fail .Transaction }
+            let id = array_segment(mut e.code[i].vm, [short_string("Block number out of range")])?
+            respond(mut e.code[i].vm, mut f, 3, left, true, [ptr(id, 0), ptr(id, 1)])?
+        } else {
+            watch_slot(mut s, felt(1), felt(number))?
+            let value = lookup(s.run.host, felt(1), felt(number))
+            respond(mut e.code[i].vm, mut f, 3, left, false, [value])?
+        }
+        return
+    }
+    if eqf(op, short_string("GetClassHashAt")) {
+        let address = scalar(e.code[i].vm, f, 2)?
+        if f.call.validate { fail .Transaction }
+        if steps { s.run.meter.steps += 75; s.run.meter.range += 1 }
+        let hash = binding(s, address)?
+        respond(mut e.code[i].vm, mut f, 3, gas, false, [hash])?
+        return
+    }
+    let library = eqf(op, short_string("LibraryCall"))
+    let deploy = eqf(op, short_string("Deploy"))
+    if !library && !deploy && !eqf(op, short_string("CallContract")) { fail .Unsupported }
+    let address = scalar(e.code[i].vm, f, 2)?
+    let selector = scalar(e.code[i].vm, f, 3)?
+    let args: Vec<Felt> = []
+    copy_span(e.code[i].vm, packet(e.code[i].vm, f, 4)?, packet(e.code[i].vm, f, 5)?, mut args, 4096)?
+    let target = address
+    let caller = f.call.contract
+    let hash = address
+    let debit_amount = 81360u64
+    let saved = mark(s.run.host)
+    let previous = s.changes.len()
+    let sent = s.messages.len()
+    if deploy {
+        if f.call.validate { fail .Transaction }
+        let zero = narrow(scalar(e.code[i].vm, f, 6)?)?
+        if zero > 1 { fail .Operand }
+        let deployer = if zero == 1 { felt(0) } else { caller }
+        target = if s.run.host.fast { e.code[i].vm.table.contract_address(deployer, selector, hash, args) }
+                 else { contract_address(deployer, selector, hash, args) }
+        if !iszero(binding(s, target)?) { fail .Conflict }
+        s.changes.push(Binding { address: target, hash })
+        selector = entry_selector("constructor")
+        debit_amount = 137120 + 4850 * args.len()
+        if steps {
+            s.run.meter.steps += 1173 + 8 * args.len()
+            s.run.meter.range += 21
+            s.run.meter.hashes += 7 + args.len()
+        }
+    } else if library {
+        target = f.call.contract
+        caller = f.call.caller
+        debit_amount = 78660
+        if steps { s.run.meter.steps += 874; s.run.meter.range += 18 }
+    } else {
+        if f.call.validate && !eqf(address, f.call.contract) { fail .Transaction }
+        hash = binding(s, target)?
+        if steps { s.run.meter.steps += 901; s.run.meter.range += 18 }
+    }
+    let call = Call { contract: target, caller, name: selector, gas: debit(gas, debit_amount)?,
+                      validate: f.call.validate, category: if deploy { 0 } else { 1 } }
+    let result = window_call(mut e, catalog, mut s, tx, hash, call, args, steps)?
+    activate(mut e, i)
+    if result.failed {
+        if deploy { fail .Transaction }
+        restore(mut s.run.host, saved)
+        s.changes.truncate(previous)
+        s.messages.truncate(sent)
+        result.words.push(short_string("ENTRYPOINT_FAILED"))
+    }
+    let seg = array_segment(mut e.code[i].vm, result.words)?
+    let end = ptr(seg, result.words.len())
+    if deploy {
+        respond(mut e.code[i].vm, mut f, 7, result.gas, false, [target, ptr(seg, 0), end])?
+    } else {
+        respond(mut e.code[i].vm, mut f, 6, result.gas, result.failed, [ptr(seg, 0), end])?
+    }
+}
+
+// The syscall receives already padded 17-lane blocks. Do not apply the
+// selector hash's byte padding or truncate its output to 250 bits.
+priv fn window_keccak(mut vm: Machine, mut f: Frame, gas: u64, steps: bool, mut meter: VmCharge) fails { Fault } {
+    let words: Vec<Felt> = []
+    copy_span(vm, packet(vm, f, 2)?, packet(vm, f, 3)?, mut words, 1048576)?
+    for word in words { if (word.b | word.c | word.d) != 0 { fail .Operand } }
+    let rounds = words.len() / 17
+    let cost = rounds * 165137
+    if words.len() % 17 != 0 || gas < cost {
+        let error = if words.len() % 17 != 0 { "Invalid input length" } else { "Out of gas" }
+        let id = array_segment(mut vm, [short_string(error)])?
+        respond(mut vm, mut f, 4, gas, true, [ptr(id, 0), ptr(id, 1)])?
+        return
+    }
+    let state = [0u64; 25]
+    for i in 0..rounds {
+        for j in 0u64..17 { state[j] ^= words[i * 17 + j].a }
+        keccak_f(mut state)
+    }
+    let low = Felt { a: state[0], b: state[1] }
+    let high = Felt { a: state[2], b: state[3] }
+    respond(mut vm, mut f, 4, gas - cost, false, [low, high])?
+    if steps {
+        if !f.used_keccak { meter.steps += 100 }
+        meter.steps += 223 * rounds
+        meter.range += 45 * rounds
+        meter.bitwise += 6 * rounds
+        meter.keccak += rounds
+    }
+    f.used_keccak = true
+}
