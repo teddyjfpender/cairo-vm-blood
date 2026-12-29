@@ -1,6 +1,7 @@
 BLOOD ?= blood
 PYTHON ?= python3
-.PHONY: check demo test lint bindings package-check bench-build sanitize
+ORACLE ?= ../../cairo-vm-lean/tools/oracle
+.PHONY: check demo test lint bindings package-check bench-build sanitize mainnet-check
 
 check: lint test demo bindings bench-build
 	$(PYTHON) -B bench/perseverance/check.py ../build/sdkbench
@@ -32,3 +33,9 @@ bench-build:
 sanitize:
 	$(BLOOD) test --release --asan --timeout 150
 	$(BLOOD) test --release --ubsan --timeout 150
+
+# Optional archive check. Requires the pinned fixture only, with no live RPC.
+mainnet-check:
+	mkdir -p ../build
+	$(BLOOD) build archivecheck.main --release --opt 3 -o ../build/archivecheck
+	$(PYTHON) -B bench/mainnet/check.py ../build/archivecheck "$(ORACLE)"

@@ -32,6 +32,17 @@ These comparisons isolate parts of a node’s transaction path. The reference is
 - The report gives the median per unit and median absolute deviation (MAD). Throughput ratios divide the Rust median time by the Blood median time. Small differences within the spread warrant another run. The platform’s `wait4` records the high-water RSS of each individual child, including inputs, initialization, work and any readback. Memory includes the whole process. The table shows median peaks in MiB.
 - Native runs used an 18-core Apple M5 Max, 64 GiB RAM, macOS 27.3.1, Blood 0.0.25 and Rust 1.96.1. Both use optimized native builds. The additional Linux arm64 disk run used a five-CPU, 12 GiB Ubuntu guest on the same host. The host was shared. The timing runs were sequential, separate from the continuous tests, with no affinity or clock locking.
 
+## Example binary size
+
+Building and running the [offline quickstart](examples) at `876ad337` with `blood build quickstart.main --release --opt 3 -o ../build/quickstart` from `sdk/` gave these arm64 results. The executable includes the demo, signer, simulated provider, storage and relay paths reached by that program. Sizes depend on which SDK operations the application uses.
+
+| Platform | Bytes on disk | Dynamic dependencies |
+| --- | ---: | --- |
+| macOS | 799,735 | `libSystem.B.dylib` |
+| Linux | 788,672 | `libc.so.6` |
+
+Both binaries returned the same transaction ID after reopening the journal. The dependency lists come from `otool -L` and `readelf -d`. Neither application loads Rust or a third-party Starknet library.
+
 ## Reproduce
 
 Run from the repository root with Python 3.11 or newer. Use the SDK commit listed in the [raw results](results/README.md). Follow the [native peer setup](bench/perseverance/README.md#build) and [disk setup](bench/perseverance/disk/README.md#build-and-smoke-test) to obtain a pinned checkout in `ref` and set `peer` and `disk` to the corresponding executable paths. Use a machine with several GiB of free RAM for the extended workload.
@@ -65,6 +76,22 @@ done
 ```
 
 The [account verification program](bench/accounts/README.md) needs its own pinned starknet-rust checkout. It compares fields, selectors, addresses, signatures, class hashes, signed V3 envelopes and an independently constructed storage multiproof. The [port tests](bench/perseverance/port/README.md) check the JSON used inside the relay envelope separately from binary framing.
+
+## Mainnet archive
+
+The [standalone Blood consumer](bench/mainnet/main.blood) read **1,000 consecutive mainnet blocks**, heights 20,061,000 through 20,061,999, from the [cairo-vm-lean capture](https://github.com/starknet-innovation/cairo-vm-lean/blob/0b99be80f6269e858e9c9daa995c80235947ed3e/tools/oracle/fixtures/windows/20061000-20061999.json.gz). The [driver](bench/mainnet/check.py) checks the digest of the compressed archive, height sequence and parent links. It wraps each recorded block, hash list, trace and state update in a separate JSON-RPC response.
+
+- All 3,159 Invoke V3 and two DeployAccount V3 IDs recomputed from transaction contents matched the receipts, hash lists and traces.
+- The consumer compared resource quantities, execution status and revert reasons between traces and receipts. It reported 2,511 successes and 650 reverts. The driver compared signatures, fees, gas amounts and all 13,713 event emitters, keys and data arrays against the original records.
+- The SDK serialized each transaction into a relay Response, decoded it, recomputed its ID and checked its signature words. In each 25-block chunk the consumer wrote an isolated journal, requested stable storage, reopened and compared every key, value and nonce in order. It used the recorded chain ID context and a synthetic relay genesis.
+
+This is a check of SDK codecs, transaction IDs and recovery. It does not verify account signatures, execute the transactions or independently authenticate the chain. The [VM execution results](../blood/WINDOW.md) measure a separate capability.
+
+With the pinned cairo-vm-lean checkout available, run the following from the repository root.
+
+```sh
+make -C sdk mainnet-check ORACLE=/absolute/path/to/cairo-vm-lean/tools/oracle
+```
 
 ## Continuous checks
 

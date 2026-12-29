@@ -66,12 +66,12 @@ Observed in the local arm64 container with strace 6.8, each row below is one com
 | mc-db | 1 | 4 | 0 | 9 | 41 |
 | mc-db | 2 | 3 | 0 | 9 | 41 |
 | mc-db | 3 | 2 | 0 | 9 | 41 |
-| Blood | 0 | 0 | 1 | 1 | 0 |
-| Blood | 1 | 3 | 1 | 1 | 0 |
-| Blood | 2 | 2 | 1 | 1 | 0 |
-| Blood | 3 | 1 | 1 | 1 | 0 |
+| Blood | 0 | 0 | 1 | 2 | 0 |
+| Blood | 1 | 3 | 1 | 2 | 0 |
+| Blood | 2 | 2 | 1 | 2 | 0 |
+| Blood | 3 | 1 | 1 | 2 | 0 |
 
-Both executables issued the same additional log data-sync calls at each cadence. mc-db also issued one additional directory sync on positive-barrier runs. The Blood journal synchronizes its header and parent directory at creation, outside the timed writes. Total lifecycle counts can vary with engine defaults, platform and background work.
+Both executables issued the same additional log data-sync calls at each cadence. mc-db also issued one additional directory sync on positive-barrier runs. The Blood journal synchronizes its header and parent directory at creation, and the directory again when reopening for readback. These operations are outside the timed writes. Total lifecycle counts can vary with engine defaults, platform and background work.
 
 ## Interpreting the disk result
 

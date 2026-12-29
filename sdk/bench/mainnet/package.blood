@@ -1,0 +1,6 @@
+Package {
+    name: "archivecheck"
+    entry: "archivecheck.main"
+    deps: [Dep { name: "starknet", caps: [.Clock, .Fs, .Net, .Random] }]
+    caps: [.Clock, .Fs, .Net, .Random, .Env, .Stdio]
+}

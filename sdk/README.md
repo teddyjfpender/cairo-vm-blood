@@ -30,7 +30,7 @@ Package {
             name: "starknet"
             source: .Git {
                 url: "https://github.com/teddyjfpender/cairo-vm-blood.git"
-                rev: "cc3167347c20522a8204e0e49daff7350ab78efb"
+                rev: "876ad337fdf759ad487390565c4dbe2a159774e3"
                 path: "sdk"
             }
             caps: [.Clock, .Fs, .Net, .Random]
@@ -98,6 +98,8 @@ This preview does not cover every Rust API. In particular it omits the legacy se
 ## Check changes
 
 From the repository root, `make sdk-check` checks and lints the workspace, runs guarded tests, exercises TCP loopback and the offline app, generates contract bindings and checks benchmark fixtures. `make -C sdk package-check` verifies the **committed** SDK through a locked Git dependency and compiles the examples in this guide and the account, provider and admission guides. `make -C sdk sanitize` runs the address and undefined-behaviour sanitizers separately.
+
+The optional [mainnet archive check](BENCHMARKS.md#mainnet-archive) covers transaction IDs, receipts, events, relay messages and journal recovery across 1,000 pinned blocks.
 
 The optional [account](bench/accounts/README.md) and [Perseverance](bench/perseverance/README.md) peers are separate reference programs used for testing and measurement. The SDK never starts or links them.
 
