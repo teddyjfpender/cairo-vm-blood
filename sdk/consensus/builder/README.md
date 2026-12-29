@@ -24,3 +24,22 @@ Create a builder with `block_builder.Builder.new(writer_id, limits, deadline)?`.
 Use `reset(deadline)?` between candidates to retain capacity. A stale ticket cannot resolve an offer in a new round. `with_capacity(writer_id, limits, deadline, count_hint, bytes_hint)?` accepts bounded initial capacities. The [guarded tests](builder_tests.blood) check publication boundaries, stale tickets, failures, cancellation and allocation-free reuse.
 
 The [Perseverance reference](../../bench/proposal/reference) runs the upstream per-offer decision method with scripted outcomes. Neither the builder nor the benchmark supplies a consensus engine or executes Cairo.
+
+## Stream without a second frame
+
+Call `builder.flush(min_bytes)?` after resolving one or more offers. This freezes a range of the builder's own payload. It leaves room under the v2 batch ceiling for later commits. As soon as the candidate seals, flush once more to publish any remaining tail. The final flush ignores the threshold.
+
+```blood
+namespace app
+
+pub fn forward_batches(mut b: block_builder.Builder, mut rx: proposal_stream.Receiver)
+    fails { block_builder.Error, proposal_stream.StreamError } {
+    while b.delivery()? is .Some(item) {
+        rx.push(item.batch.index, item.batch.bytes)?
+        let ticket = item.ticket
+        b.acknowledge(ticket)?
+    }
+}
+```
+
+For a transport, use the same loop and acknowledge only after the write succeeds. While a batch is pending, the builder accepts additional transactions. A second flush reports `.Busy` until the outstanding batches are acknowledged. Each retry lends the same content. A ticket is bound to the builder ID, round and batch. After a reset, use a new stream identity and discard any prior partial result. `stream_summary()?` becomes available once the candidate is sealed and all committed bytes have been acknowledged.

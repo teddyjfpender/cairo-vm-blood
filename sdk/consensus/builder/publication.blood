@@ -1,0 +1,97 @@
+// The builder already owns the canonical bytes and each committed entry's
+// end. Freeze only the end offset of a flush. Further commits can extend the
+// same vector without changing the subset the transport is retrying.
+namespace block_builder
+
+@derive(Copy)
+priv struct Publication {
+    epoch: u64 = 0
+    accepted: u32 = 0
+    start: u64 = proposal.PAYLOAD_HEADER_BYTES
+    until: u64 = proposal.PAYLOAD_HEADER_BYTES
+    edge: u64 = proposal.PAYLOAD_HEADER_BYTES
+}
+
+@derive(Copy, Eq)
+pub struct BatchTicket {
+    priv builder: u64
+    priv epoch: u64
+    priv index: u32
+}
+
+@derive(Copy)
+pub struct Delivery {
+    pub batch: proposal_stream.Batch
+    pub ticket: BatchTicket
+}
+
+// Greedy v2 packing. Use the last complete entry ending in this part. If
+// the current entry alone will not fit, its next part is exactly 1 MiB.
+priv fn next_edge(b: Builder) -> u64 {
+    let start = b.stream.start
+    let cap = start + proposal_stream.MAX_PART_BYTES
+    if b.stream.until <= cap { return b.stream.until }
+    let lo = 0u64
+    let hi = b.included.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if b.included[mid].end.to_u64() <= cap { lo = mid + 1 }
+        else { hi = mid }
+    }
+    if lo != 0 && b.included[lo - 1].end.to_u64() > start { return b.included[lo - 1].end.to_u64() }
+    cap
+}
+
+/// Bytes committed but not yet acknowledged. Excludes the candidate header.
+pub fn Builder.unpublished(b: Builder) -> u64 { end(b, b.count()) - b.stream.start }
+
+/// Stage the current committed prefix when the threshold is met. While
+/// building, reserve enough parts for the largest possible remaining frame.
+/// After sealing, the last flush ignores the threshold.
+pub fn Builder.flush(mut b: Builder, min_bytes: u64) -> bool fails { Error } {
+    if b.aborted { fail .Aborted }
+    if b.stream.start != b.stream.until { fail .Busy }
+    let n = b.unpublished()
+    if n == 0 { return false }
+    if b.stop.is_none() {
+        if n < min_bytes { return false }
+        let keep = 2 * (proposal_stream.batch_count(n) + proposal_stream.batch_count(b.limits.max_payload_bytes))
+        if b.stream.accepted.to_u64() + keep > proposal_stream.MAX_BATCHES.to_u64() { return false }
+    }
+    b.stream.until = end(b, b.count())
+    b.stream.edge = next_edge(b)
+    true
+}
+
+/// Retry until transport acceptance. Copy the ticket, release the borrowed
+/// bytes, and acknowledge. The bytes remain stable across later offers.
+pub fn Builder.delivery(b: Builder) -> Option<Delivery> fails { Error } {
+    if b.aborted { fail .Aborted }
+    if b.stream.start == b.stream.until { return .None }
+    let bytes = b.payload.bytes()[b.stream.start..b.stream.edge]
+    let index = b.stream.accepted
+    .Some(Delivery {
+        batch: proposal_stream.Batch { index, bytes },
+        ticket: BatchTicket { builder: b.id, epoch: b.stream.epoch, index }
+    })
+}
+
+pub fn Builder.acknowledge(mut b: Builder, ticket: BatchTicket) fails { Error } {
+    if b.aborted { fail .Aborted }
+    if b.stream.start == b.stream.until || ticket.builder != b.id ||
+        ticket.epoch != b.stream.epoch || ticket.index != b.stream.accepted { fail .WrongTicket }
+    if b.stream.accepted >= proposal_stream.MAX_BATCHES { fail .Limits }
+    b.stream.start = b.stream.edge
+    b.stream.accepted += 1
+    b.stream.edge = next_edge(b)
+}
+
+/// Fin metadata for exactly the acknowledged prefix. A pending final tail
+/// must be flushed and acknowledged before the transport can send Fin.
+pub fn Builder.stream_summary(b: Builder) -> proposal_stream.Summary fails { Error } {
+    sealed(b)?
+    if b.unpublished() != 0 { fail .Busy }
+    proposal_stream.Summary {
+        count: b.count(), batches: b.stream.accepted, payload_len: b.payload.len().to_u32()
+    }
+}

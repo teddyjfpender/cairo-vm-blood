@@ -1,0 +1,76 @@
+namespace block_builder
+
+@budget(max_heap_allocs: 0)
+priv fn drain_to(mut b: Builder, mut rx: proposal_stream.Receiver) fails { Error, proposal_stream.StreamError } {
+    while b.delivery()? is .Some(d) {
+        rx.push(d.batch.index, d.batch.bytes)?
+        let ack = d.ticket
+        b.acknowledge(ack)?
+    }
+}
+
+test "a pending publication freezes exactly the prior prefix across rejection and growth" {
+    let b = Builder.new(17, limits(), 100)?
+    let rx = proposal_stream.Receiver.with_capacity(proposal_stream.Limits {}, 65536)?
+    let tx = invoke(3)
+    execute(mut b, 1, tx, .Included)?
+    let n = b.unpublished()
+    assert !b.flush(n + 1)? && b.flush(n)?
+    let .Some(first) = b.delivery()? else { fail Error.Offset }
+    let ticket = first.ticket
+    execute(mut b, 2, tx, .Rejected(.Price))?
+    execute(mut b, 3, invoke(1024), .Included)?
+    assert (try b.flush(1)) is .Err(.Busy)
+    assert b.delivery()? is .Some(d) && d.ticket == ticket && d.batch.bytes.len() == n
+    drain_to(mut b, mut rx)?
+    assert (try b.acknowledge(ticket)) is .Err(.WrongTicket)
+    let _ = b.seal()?
+    assert (try b.stream_summary()) is .Err(.Busy) && b.flush(std.u64.MAX)?
+    drain_to(mut b, mut rx)?
+    rx.finish(b.stream_summary()?)?
+    assert std.bytes.eq(rx.payload()?, b.bytes()?)
+    b.reset(100)?
+    execute(mut b, 4, tx, .Included)?
+    assert b.flush(0)?
+    assert (try b.acknowledge(ticket)) is .Err(.WrongTicket)
+    assert b.unpublished() == n
+}
+
+test "zero-copy publication agrees byte for byte with the v2 greedy split on multi-part entries" {
+    let profile = proposal.Limits.v1(64, proposal_stream.MAX_PAYLOAD_BYTES, 2097152)
+    let b = Builder.new(14, profile, 10)?
+    let i = 0u64
+    for words in [3u64, 32768, 100, 24000, 70000, 12, 20100, 3200] {
+        execute(mut b, i, invoke(words), .Included)?
+        i += 1
+    }
+    assert b.seal()? == .Exhausted && b.flush(0)?
+    let parts = b.split()?.summary()
+    assert parts.batches > 4
+    let index = 0u32
+    while b.delivery()? is .Some(d) {
+        let .Some(part) = b.split()?.batch(index) else { fail Error.Offset }
+        assert d.batch.index == index && std.bytes.eq(d.batch.bytes, part.bytes)
+        let ack = d.ticket
+        b.acknowledge(ack)?
+        index += 1
+    }
+    assert b.stream_summary()? == parts
+}
+
+test "thousands of single-entry flush requests reserve capacity for the final tail" {
+    let b = Builder.new(22, proposal.Limits.v1(4096, 1048576, 0), std.u64.MAX)?
+    let rx = proposal_stream.Receiver.with_capacity(proposal_stream.Limits {}, 1048576)?
+    let tx = invoke(0)
+    for i in 1u64..2049 {
+        execute(mut b, i, tx, .Included)?
+        if b.flush(1)? { drain_to(mut b, mut rx)? }
+    }
+    let _ = b.seal()?
+    assert b.flush(1)?
+    drain_to(mut b, mut rx)?
+    let fin = b.stream_summary()?
+    assert fin.batches <= 1024 && fin.count == 2048
+    rx.finish(fin)?
+    assert std.bytes.eq(rx.payload()?, b.bytes()?)
+}

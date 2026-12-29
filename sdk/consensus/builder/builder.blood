@@ -62,6 +62,7 @@ pub struct Builder {
     priv limits: proposal.Limits
     priv deadline: u64
     priv payload: proposal.PayloadBuilder
+    priv stream: Publication = Publication {}
     priv positions: Map<starknet.Felt, u32>
     priv included: Vec<Included> = []
     priv refusals: Vec<Refusal> = []
@@ -96,6 +97,8 @@ pub fn Builder.with_capacity(id: u64, limits: proposal.Limits, deadline: u64, co
 
 pub fn Builder.reset(mut b: Builder, deadline: u64) fails { Error } {
     if b.in_flight.is_some() { fail .Busy }
+    if b.stream.epoch == std.u64.MAX { fail .Sequence }
+    b.stream = Publication { epoch: b.stream.epoch + 1 }
     b.deadline = deadline
     b.payload.reset()
     b.positions.clear()
