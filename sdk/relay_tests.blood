@@ -91,3 +91,54 @@ test "PVTX checks counts, item limits, direction, chain and complete frames" {
     hashes[101] = 17
     assert (try net.inspect(.Request, hashes)) is .Err(.Order)
 }
+
+test "PVTX compact groups own payloads and rebuild headers for a new network" {
+    let net = test_relay_network()
+    let group = RelayGroup.new(.Push)?
+    let output: Vec<u8> = []
+    for n in 1u64..65 {
+        group.push(if n % 2 == 0 { .Invoke } else { .DeployAccount }, "{}")?
+        assert group.len() == n && group.payload_bytes() == n * 2
+        net.encode_group_into(group, mut output)?
+        let frame = net.inspect(.Request, output)?
+        let copy = frame.own_items()?
+        let items = net.decode(.Request, output)?
+        assert net.encode(items)? == net.encode_group(copy)?
+        output.clear()
+        let last = copy.item(n - 1)?
+        assert std.bytes.eq(last.payload, "{}")
+        assert (try copy.item(n)) is .Err(.Index)
+        let other = test_relay_network()
+        other.genesis[0] = 9
+        let changed = other.encode_group(copy)?
+        assert (try net.inspect(.Request, changed)) is .Err(.Genesis)
+        assert other.inspect(.Request, changed)?.len() == n
+    }
+    assert (try group.push(.Invoke, "abc")) is .Err(.Count)
+    group.clear()
+    assert (try group.push(.Declare, "{}")) is .Err(.DeclareInPush)
+    assert (try net.encode_group(group)) is .Err(.Count)
+    let empty = net.encode(.Response([]))?
+    net.inspect(.Response, empty)?.capture(mut group)?
+    assert group.kind() == .Response && group.len() == 0
+    assert net.encode_group(group)? == empty
+    group.push(.Declare, "class")?
+    assert net.encode_group(group)? == net.encode(.Response([RelayItem {
+        kind: .Declare, payload: [99, 108, 97, 115, 115]
+    }]))?
+}
+
+test "PVTX warmed group capture and encoding allocate no new buffers" {
+    let net = test_relay_network()
+    let frame_bytes = net.encode(.Push([RelayItem { kind: .Invoke, payload: [42, 7] }]))?
+    let frame = net.inspect(.Request, frame_bytes)?
+    let group = frame.own_items()?
+    let output = net.encode_group(group)?
+    let before = std.perf.heap_allocs()
+    for _ in 0u64..64 {
+        frame.capture(mut group)?
+        net.encode_group_into(group, mut output)?
+    }
+    assert std.perf.heap_allocs() == before
+    assert output == frame_bytes
+}

@@ -33,7 +33,7 @@ priv fn relay_input(net: starknet.RelayNetwork, width: u64, bytes: u64) -> Vec<u
     net.encode(.Push(move items))?
 }
 
-priv fn relay(run: Run, width: u64, bytes: u64) needs { std.sys.Stdio }
+priv fn relay(run: Run, width: u64, bytes: u64, compact: bool) needs { std.sys.Stdio }
     fails { BenchError, starknet.RelayError, std.sys.IoError } {
     let net = network()
     let input = relay_input(net, width, bytes)?
@@ -41,8 +41,13 @@ priv fn relay(run: Run, width: u64, bytes: u64) needs { std.sys.Stdio }
     let start = std.perf.now_ns()
     for _ in 0u64..run.count {
         let n = input.len().black_box()
-        let body = net.decode(.Request, input[..n])?
-        let output = net.encode(body)?
+        let output = if compact {
+            let group = net.inspect(.Request, input[..n])?.own_items()?
+            net.encode_group(group)?
+        } else {
+            let body = net.decode(.Request, input[..n])?
+            net.encode(body)?
+        }
         if run.verify { std.sys.Stdio.write_out(output)? }
         sum += output.len().black_box()
     }
@@ -89,7 +94,8 @@ priv fn dispatch(args: [str]) needs { std.sys.Stdio, std.sys.Env, std.sys.Fs }
     let a = number(args[2])?
     let b = number(args[3])?
     match args[if verify { 1u64 } else { 0u64 }] {
-        "relay" => relay(run, a, b)?
+        "relay" => relay(run, a, b, true)?
+        "relay-items" => relay(run, a, b, false)?
         "persist" => persist(run, a, b)?
         "restore" => restore(run, a, b)?
         "admission" => admission(run, a, b, false)?
