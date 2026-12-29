@@ -68,3 +68,30 @@ test "DeployAccount ingress derives the sender and declaration conversion takes 
     assert stored.payload is .Declare(d) && d.class_hash == declare.contract_class.class_hash()?
     check_store_row(stored)?
 }
+
+test "the Declare port defaults absent and null ABIs without relaxing standalone JSON parsing" {
+    let decoder = RpcDecoder.new()
+    let cls = trivial_class()
+    cls.abi = ""
+    let declare = DeclareV3 {
+        tx: example_tx(42), sender_address: felt(13), compiled_class_hash: felt(15), contract_class: move cls
+    }
+    let expected = declare.hash(SEPOLIA, false)?
+    let text = declare.broadcast_json([], false)?
+    for replacement in ["", ",\"abi\":null", ",\"abi\":\"\""] {
+        let body = std.text.replace(text, ",\"abi\":\"\"", replacement)
+        assert body != text || replacement == ",\"abi\":\"\""
+        let item = RelayItemView { kind: .Declare, payload: body }
+        let c = decoder.candidate(item, SEPOLIA, 12)?
+        assert c.row().hash == expected
+        assert c.sierra() is .Some(value) && value.abi.is_empty()
+        let json = std.json.Cursor.new(body)
+        let .Some(root) = json.next_doc()? else { fail AccountError.InvalidClass }
+        let raw = rpc_raw(root.field("contract_class")?)?
+        assert (try FlattenedSierraClass.from_json(raw)).is_ok() == (body == text)
+    }
+    let bad = std.text.replace(text, ",\"abi\":\"\"", ",\"abi\":[]")
+    let rejected: Option<RelayCandidate> = try decoder.candidate(
+        RelayItemView { kind: .Declare, payload: bad }, SEPOLIA, 20)
+    assert rejected.is_none()
+}

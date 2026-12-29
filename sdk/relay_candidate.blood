@@ -110,12 +110,14 @@ pub fn RpcDecoder.candidate(mut decoder: RpcDecoder, item: RelayItemView, chain:
         }
         .Declare => {
             address = rpc_tx_address(c, "sender_address")?
-            let raw = rpc_raw(rpc_get(c, "contract_class")?)?
+            let raw = rpc_get(c, "contract_class")?
+            let parsed: Option<FlattenedSierraClass> = try sierra_from_cursor(raw, .Port)
+            let .Some(contract_class) = parsed else { fail AccountError.InvalidClass }
             let v = DeclareV3 {
                 tx: move tx, sender_address: address,
                 account_deployment_data: rpc_felts(rpc_get(c, "account_deployment_data")?, mut budget)?,
                 compiled_class_hash: rpc_tx_felt(c, "compiled_class_hash")?,
-                contract_class: FlattenedSierraClass.from_json(raw)?
+                contract_class: move contract_class
             }
             let (id, class_hash) = declaration_hashes(v, chain, false)?
             hash = id

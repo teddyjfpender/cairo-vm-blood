@@ -70,11 +70,24 @@ priv fn parse_sierra_entries(array: std.json.Cursor) -> Vec<SierraEntryPoint>
     entries
 }
 
-priv fn parse_flattened(text: str, artifact: bool) -> FlattenedSierraClass fails { AccountError, CodecError, std.json.Bad } {
+@derive(Copy, Eq)
+priv enum SierraSource { Flat, Artifact, Port }
+
+priv fn parse_flattened(text: str, source: SierraSource) -> FlattenedSierraClass fails { AccountError, CodecError, std.json.Bad } {
     let input = std.json.Cursor.new(text)
     let .Some(root) = input.next_doc()? else { fail .InvalidClass }
     if !input.at_end() { fail .InvalidClass }
-    if artifact && root.get_field("sierra_program_debug_info")?.is_some() {
+    sierra_from_cursor(root, source)?
+}
+
+// The consensus port defaults an absent or null ABI to the empty string.
+// Keep this behavior separate from the strict flattened and artifact APIs.
+priv fn sierra_from_cursor(root: std.json.Cursor, source: SierraSource) -> FlattenedSierraClass
+    fails { AccountError, CodecError, std.json.Bad } {
+    let abi = root.get_field("abi")?
+    if source == .Port && abi.is_none() {
+        abi_valid_keys(root, ["contract_class_version", "sierra_program", "entry_points_by_type"])?
+    } else if source == .Artifact && root.get_field("sierra_program_debug_info")?.is_some() {
         abi_valid_keys(root, ["contract_class_version", "sierra_program", "entry_points_by_type", "abi", "sierra_program_debug_info"])?
     } else {
         abi_valid_keys(root, ["contract_class_version", "sierra_program", "entry_points_by_type", "abi"])?
@@ -90,13 +103,10 @@ priv fn parse_flattened(text: str, artifact: bool) -> FlattenedSierraClass fails
     let words: Vec<Felt> = []
     let program = root.field("sierra_program")?
     while program.next_elem()? is .Some(word) { words.push(parse_felt(word.as_str()?)?) }
-    let abi = root.field("abi")?
-    let abi_text = if artifact {
-        let flat = ""
-        abi_list(mut flat, abi, .Entry, 0)?
-        flat
-    } else {
-        abi.as_str()?
+    let abi_text = ""
+    if abi is .Some(value) {
+        if source == .Artifact { abi_list(mut abi_text, value, .Entry, 0)? }
+        else if source != .Port || value.kind()? != .Null { abi_text = value.as_str()? }
     }
     FlattenedSierraClass { sierra_program: move words, entry_points_by_type: move entries, abi: move abi_text }
 }
@@ -104,7 +114,7 @@ priv fn parse_flattened(text: str, artifact: bool) -> FlattenedSierraClass fails
 /// Accept exactly one flattened JSON class. Compiler artifacts with an
 /// ABI array use from_artifact instead.
 pub fn FlattenedSierraClass.from_json(text: str) -> FlattenedSierraClass fails { AccountError } {
-    let parsed: Option<FlattenedSierraClass> = try parse_flattened(text, false)
+    let parsed: Option<FlattenedSierraClass> = try parse_flattened(text, .Flat)
     let .Some(c) = parsed else { fail .InvalidClass }
     move c
 }

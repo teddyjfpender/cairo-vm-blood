@@ -134,7 +134,7 @@ priv fn abi_item(mut out: str, item: std.json.Cursor, tag: str, depth: u64)
 /// Convert a Sierra compiler artifact to flattened RPC form. ABI field
 /// order in the source JSON does not affect the canonical output.
 pub fn FlattenedSierraClass.from_artifact(text: str) -> FlattenedSierraClass fails { AccountError } {
-    let parsed: Option<FlattenedSierraClass> = try parse_flattened(text, true)
+    let parsed: Option<FlattenedSierraClass> = try parse_flattened(text, .Artifact)
     let .Some(c) = parsed else { fail .InvalidClass }
     move c
 }
