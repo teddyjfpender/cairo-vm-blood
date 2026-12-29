@@ -1,0 +1,10 @@
+Package {
+    name: "proposalbench"
+    entry: "proposalbench.main"
+    deps: [
+        Dep { name: "starknet", caps: [.Clock, .Fs, .Net, .Random] },
+        Dep { name: "proposal", caps: [.Clock, .Fs, .Net, .Random] },
+        Dep { name: "proposal_stream", caps: [.Clock, .Fs, .Net, .Random] }
+    ]
+    caps: [.Clock, .Fs, .Net, .Random, .Env, .Stdio]
+}

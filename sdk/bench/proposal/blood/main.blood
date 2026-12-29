@@ -1,0 +1,60 @@
+// A standalone client of the public SDK. No FFI or node connection.
+namespace proposalbench
+
+@derive(Copy, Show)
+priv enum BenchError { Arguments, Mismatch }
+
+@derive(Copy)
+priv struct Run { verify: bool, loops: u64 }
+
+priv const LIMITS: proposal.Limits = proposal.Limits {
+    max_txs: 65536, max_payload_bytes: 5767168, max_class_bytes: 2097152
+}
+priv const STREAM: proposal_stream.Limits = proposal_stream.Limits {
+    max_txs: 65536, max_payload_bytes: 5767168
+}
+
+priv fn report(run: Run, start: u64, work: u64) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let elapsed = std.perf.now_ns() - start
+    if !run.verify { std.sys.Stdio.write_out("$elapsed $work\n")? }
+}
+
+priv fn number(s: str) -> u64 fails { BenchError } {
+    let n: Option<u64> = try { std.num.parse_u64(s)? }
+    let .Some(x) = n else { fail .Arguments }
+    x
+}
+
+priv fn dispatch(args: [str]) needs { std.sys.Stdio }
+    fails { BenchError, proposal.Error, proposal_stream.StreamError, starknet.AdmissionError, std.sys.IoError } {
+    if args.len() == 2 && args[0] == "wire" { wire(args[1])?; return }
+    if args.len() < 4 || args.len() > 5 { fail BenchError.Arguments }
+    let verify = args[0] == "verify"
+    let mode = args[if verify { 1u64 } else { 0u64 }]
+    let run = Run { verify, loops: if verify { 1 } else { number(args[1])? } }
+    if run.loops == 0 { fail BenchError.Arguments }
+    let a = number(args[2])?
+    let b = number(args[3])?
+    if mode == "reserve" || mode == "reserve-copy" {
+        if a == 0 || b == 0 || a > 1048576 / b { fail BenchError.Arguments }
+        let budget = if args.len() == 5 { number(args[4])? } else { a * b }
+        if budget > 1048576 { fail BenchError.Arguments }
+        reserve(run, a, b, budget, mode == "reserve-copy")?
+        return
+    }
+    if args.len() != 4 { fail BenchError.Arguments }
+    let input = fixture(a, b)?
+    match mode {
+        "encode" | "size" | "build" | "bind" => produce(run, mode, input)?
+        "decode" | "id" | "split" | "assemble" => {
+            let frame = make_frame(move input)?
+            consume(run, mode, frame)?
+        }
+        _ => { fail BenchError.Arguments }
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
+    let result: Option<()> = try { dispatch(std.os.args())? }
+    if result.is_some() { 0 } else { 1 }
+}

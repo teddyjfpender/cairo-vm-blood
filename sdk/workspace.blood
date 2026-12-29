@@ -1,4 +1,4 @@
 Workspace {
-    members: [".", "proposal", "stream", "bench/blood", "bench/accounts", "bench/providers", "bench/mainnet", "tools/bindgen", "examples"]
+    members: [".", "proposal", "stream", "bench/blood", "bench/accounts", "bench/providers", "bench/mainnet", "bench/proposal/blood", "tools/bindgen", "examples"]
     toolchain: "0.0.25"
 }
