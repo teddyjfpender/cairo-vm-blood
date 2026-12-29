@@ -1,0 +1,227 @@
+// One bounded reordering window per caller-admitted publisher and stream.
+// Membership, publisher authentication and global capacity stay with the host.
+namespace proposal_stream
+
+priv const MAX_BUFFERED: u64 = MAX_PAYLOAD_BYTES - HEADER_BYTES
+
+@derive(Copy, Eq, Show)
+pub struct Window {
+    /// Additional batches held beyond a gap. Zero requests ordered delivery.
+    pub ahead_batches: u32 = MAX_BATCHES
+    pub ahead_bytes: u64 = MAX_BUFFERED
+    /// Reserve only from a trusted local hint. Zero grows the frame on demand.
+    pub reserve_bytes: u64 = 0
+    /// Enable speculative delivery only for the authenticated proposer.
+    pub read_ahead: bool = false
+}
+
+@derive(Copy, Eq, Show)
+pub enum Progress { Accepted, Duplicate, Busy, Complete }
+
+@derive(Copy, Eq, Show)
+pub enum AssemblyState { Open, Complete, Failed }
+
+pub struct Assembler {
+    priv id: StreamId
+    priv proposer: [u8; 48]
+    priv window: Window
+    priv rx: Receiver
+    priv state: AssemblyState = .Open
+    priv inputs: std.bytes.Bytes = std.bytes.Bytes.new()
+    priv closing: std.bytes.Bytes = std.bytes.Bytes.new()
+    priv summary: Option<Summary> = .None
+    priv ended: bool = false
+    priv expected: Option<u32> = .None
+    priv reach: u32 = 0
+    priv waiting: Map<u32, std.bytes.Bytes> = Map.new<u32, std.bytes.Bytes>()
+    priv parked: u64 = 0
+    // Compare repeats against bytes already in the output frame.
+    priv ends: Vec<u32> = []
+}
+
+pub fn Assembler.new(id: StreamId, proposer: [u8; 48], limits: Limits)
+    -> Assembler fails { StreamError } {
+    Assembler.with_window(id, proposer, limits, Window {})?
+}
+
+pub fn Assembler.with_window(id: StreamId, proposer: [u8; 48], limits: Limits, window: Window)
+    -> Assembler fails { StreamError } {
+    position(id)?
+    if window.ahead_batches > MAX_BATCHES || window.ahead_bytes > MAX_PAYLOAD_BYTES { fail .Limits }
+    Assembler { id, proposer, window, rx: Receiver.with_capacity(limits, window.reserve_bytes)? }
+}
+
+pub fn Assembler.state(a: Assembler) -> AssemblyState { a.state }
+pub fn Assembler.next_index(a: Assembler) -> u32 { a.rx.next_index() }
+pub fn Assembler.queued_batches(a: Assembler) -> u64 { a.waiting.len() }
+pub fn Assembler.queued_bytes(a: Assembler) -> u64 { a.parked }
+
+pub fn Assembler.init(a: Assembler) -> Option<Init> {
+    if a.inputs.is_empty() { return .None }
+    .Some(Init { proposer: a.proposer, inputs: a.inputs.view_of() })
+}
+
+pub fn Assembler.fin(a: Assembler) -> Option<Fin> {
+    let .Some(summary) = a.summary else { return .None }
+    let bytes = a.closing.view_of()
+    .Some(Fin { summary, candidate_id: bytes[0..144], authenticator: bytes[144..208] })
+}
+
+pub fn Assembler.ready(a: Assembler) -> Option<Arrived> {
+    if !a.window.read_ahead || a.inputs.is_empty() { return .None }
+    a.rx.ready()
+}
+
+pub fn Assembler.drain(mut a: Assembler) {
+    if a.ready().is_some() { a.rx.drain() }
+}
+
+/// Exposes the structurally complete frame. Verify the value, proposer and
+/// authentication bytes before committing any speculative execution.
+pub fn Assembler.payload(a: Assembler) -> [u8] fails { StreamError } {
+    a.rx.payload()?
+}
+
+pub fn Assembler.into_payload(move a: Assembler) -> std.bytes.Bytes fails { StreamError } {
+    Receiver.into_payload(move a.rx)?
+}
+
+priv fn discard(mut a: Assembler) {
+    a.rx.reset()
+    a.inputs.clear()
+    a.closing.clear()
+    a.waiting.clear()
+    a.ends.clear()
+    a.summary = .None
+    a.ended = false
+    a.expected = .None
+    a.reach = 0
+    a.parked = 0
+    a.state = .Failed
+}
+
+/// Clear every binding while retaining reusable capacity. Select the next
+/// stream and its expected proposer explicitly.
+pub fn Assembler.reset(mut a: Assembler, id: StreamId, proposer: [u8; 48]) fails { StreamError } {
+    position(id)?
+    discard(mut a)
+    a.id = id
+    a.proposer = proposer
+    a.state = .Open
+}
+
+priv fn bind_count(mut a: Assembler, n: u32) fails { StreamError } {
+    if n < a.reach || (a.expected is .Some(previous) && previous != n) { fail .Sequence }
+    a.expected = .Some(n)
+}
+
+priv fn accept_init(mut a: Assembler, init: Init) -> Progress fails { StreamError } {
+    if !std.bytes.eq(a.proposer, init.proposer) { fail .Proposer }
+    if !a.inputs.is_empty() {
+        if !std.bytes.eq(a.inputs, init.inputs) { fail .Conflict }
+        return .Duplicate
+    }
+    a.inputs.push_bytes(init.inputs)
+    .Accepted
+}
+
+priv fn accept_fin(mut a: Assembler, fin: Fin) -> Progress fails { StreamError } {
+    bind_count(mut a, fin.summary.batches)?
+    if a.fin() is .Some(old) {
+        if old.summary != fin.summary || !std.bytes.eq(old.candidate_id, fin.candidate_id) ||
+            !std.bytes.eq(old.authenticator, fin.authenticator) { fail .Conflict }
+        return .Duplicate
+    }
+    a.summary = .Some(fin.summary)
+    a.closing.push_bytes(fin.candidate_id)
+    a.closing.push_bytes(fin.authenticator)
+    .Accepted
+}
+
+priv fn accept_end(mut a: Assembler, n: u32) -> Progress fails { StreamError } {
+    bind_count(mut a, n)?
+    if a.ended { return .Duplicate }
+    a.ended = true
+    .Accepted
+}
+
+priv fn duplicate(a: Assembler, batch: Batch) -> bool fails { StreamError } {
+    let i = batch.index.to_u64()
+    if i < a.ends.len() {
+        let start = if i == 0 { HEADER_BYTES } else { a.ends[i - 1].to_u64() }
+        let end = a.ends[i].to_u64()
+        if !std.bytes.eq(a.rx.frame.view_of()[start..end], batch.bytes) { fail .Conflict }
+        return true
+    }
+    if a.waiting.get_view(batch.index) is .Some(held) {
+        if !std.bytes.eq(held.view_of(), batch.bytes) { fail .Conflict }
+        return true
+    }
+    false
+}
+
+priv fn append_ordered(mut a: Assembler, bytes: [u8]) fails { StreamError } {
+    let next = a.rx.next_index()
+    a.rx.push(next, bytes)?
+    a.ends.push(a.rx.frame.len().to_u32())
+}
+
+priv fn accept_batch(mut a: Assembler, batch: Batch) -> Progress fails { StreamError } {
+    if a.expected is .Some(count) && batch.index >= count { fail .Sequence }
+    if duplicate(a, batch)? { return .Duplicate }
+    let n = batch.bytes.len()
+    let total = a.rx.frame.len() + a.parked + n
+    if total > a.rx.limits.max_payload_bytes ||
+        (a.summary is .Some(fin) && total > fin.payload_len.to_u64()) { fail .PayloadSize }
+    if a.ready().is_some() { return .Busy }
+    if batch.index == a.rx.next_index() {
+        // Never refuse the gap-closing batch merely because the window is full.
+        append_ordered(mut a, batch.bytes)?
+        while a.waiting.remove(a.rx.next_index()) is .Some(queued) {
+            a.parked -= queued.len()
+            append_ordered(mut a, queued)?
+        }
+    } else {
+        if a.waiting.len() >= a.window.ahead_batches.to_u64() ||
+            n > a.window.ahead_bytes - a.parked { return .Busy }
+        let held = std.bytes.Bytes.with_capacity(n)
+        held.push_bytes(batch.bytes)
+        a.waiting.insert(batch.index, move held)
+        a.parked += n
+    }
+    a.reach = std.num.max(a.reach, batch.index + 1)
+    .Accepted
+}
+
+// Once the Fin is known every missing batch contributes 1..MAX_PART_BYTES.
+// Reject a size that no filling of the gaps could satisfy.
+priv fn completion(mut a: Assembler) -> Progress fails { StreamError } {
+    let .Some(fin) = a.summary else { return .Accepted }
+    let claimed = fin.payload_len.to_u64()
+    let held = a.rx.frame.len() + a.parked
+    let missing = fin.batches.to_u64() - a.ends.len() - a.waiting.len()
+    if held + missing > claimed || held + missing * MAX_PART_BYTES < claimed { fail .PayloadSize }
+    if a.rx.count > fin.count { fail .Count }
+    if missing != 0 || !a.ended || a.inputs.is_empty() { return .Accepted }
+    a.rx.finish(fin)?
+    a.state = .Complete
+    .Complete
+}
+
+/// Offer exactly one wire message. Busy leaves it with the caller. Exact
+/// repeats are harmless. A conflicting or malformed part invalidates this
+/// assembly and all of its speculative results until reset().
+pub fn Assembler.offer(mut a: Assembler, wire: [u8]) -> Progress fails { StreamError } {
+    if a.state != .Open { fail .Closed }
+    errdefer discard(mut a)
+    let message = Message.decode(wire, a.rx.limits)?
+    if message.id != a.id { fail .Position }
+    let step = match message.part {
+        .Init(init) => accept_init(mut a, init)?
+        .Batch(batch) => accept_batch(mut a, batch)?
+        .Fin(fin) => accept_fin(mut a, fin)?
+        .End(n) => accept_end(mut a, n)?
+    }
+    if step != .Accepted { return step }
+    completion(mut a)?
+}

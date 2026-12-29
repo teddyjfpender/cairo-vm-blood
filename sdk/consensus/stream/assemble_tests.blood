@@ -1,0 +1,151 @@
+namespace proposal_stream
+
+priv fn sample_stream(id: StreamId, frame: [u8]) -> Vec<std.bytes.Bytes> fails { StreamError } {
+    let summary = Summary { payload_len: frame.len().to_u32(), count: 2, batches: 2 }
+    [
+        sample_init(id)?,
+        sample_batch(id, 0, frame[19..148])?,
+        sample_batch(id, 1, frame[148..frame.len()])?,
+        sample_fin(id, summary)?,
+        sample_end(id, 2)?
+    ]
+}
+
+test "assembler accepts every ordering of Init, two live batches, Fin and End with repeats" {
+    let frame = fixture([129, 161])
+    let id = sample_id()
+    let packets = sample_stream(id, frame)?
+    let a = Assembler.new(id, [9; 48], Limits {})?
+    for permutation in 0u64..120 {
+        a.reset(id, [9; 48])?
+        let digits = permutation
+        let indices = [0u64, 1, 2, 3, 4]
+        for i in 0..5 {
+            let j = i + digits % (5 - i)
+            digits /= 5 - i
+            let k = indices[j]
+            indices[j] = indices[i]
+            let progress = a.offer(packets[k])?
+            if i == 4 { assert progress == .Complete } else {
+                assert progress == .Accepted
+                assert a.offer(packets[k])? == .Duplicate
+                assert (try a.payload()) is .Err(.Incomplete)
+            }
+        }
+        assert a.state() == .Complete && a.ready().is_none()
+        assert a.fin() is .Some(fin) && fin.summary.batches == 2 && fin.authenticator[0] == 3
+        assert a.init() is .Some(init) && init.inputs.len() == 402 && init.proposer[47] == 9
+        assert std.bytes.eq(a.payload()?, frame)
+        assert a.queued_bytes() == 0 && a.queued_batches() == 0
+        assert (try a.offer(packets[0])) is .Err(.Closed)
+    }
+    let out = Assembler.into_payload(move a)?
+    assert std.bytes.eq(out, frame)
+}
+
+test "reordering capacity and read-ahead pressure leave the next message retryable" {
+    let frame = fixture([129, 161])
+    let id = sample_id()
+    let packets = sample_stream(id, frame)?
+    let window = Window { ahead_batches: 1, ahead_bytes: 160, read_ahead: true }
+    let a = Assembler.with_window(id, [9; 48], Limits {}, window)?
+    assert a.offer(packets[2])? == .Busy
+    assert a.queued_batches() == 0 && a.next_index() == 0
+    assert a.offer(packets[1])? == .Accepted
+    assert a.ready().is_none()
+    assert a.offer(packets[0])? == .Accepted
+    assert a.ready() is .Some(g) && g.first == 0 && g.count == 1 && g.bytes.len() == 129
+    assert a.offer(packets[1])? == .Duplicate
+    assert a.offer(packets[2])? == .Busy
+    assert a.next_index() == 1
+    assert a.offer(packets[4])? == .Accepted
+    a.drain()
+    assert a.offer(packets[2])? == .Accepted
+    assert a.ready() is .Some(g) && g.first == 1 && g.count == 1 && g.bytes.len() == 161
+    assert a.offer(packets[3])? == .Complete
+    assert std.bytes.eq(a.payload()?, frame)
+    let bounded = Window { ahead_batches: 1, ahead_bytes: 161, read_ahead: true }
+    let b = Assembler.with_window(id, [9; 48], Limits {}, bounded)?
+    assert b.offer(packets[2])? == .Accepted && b.queued_bytes() == 161
+    assert b.offer(packets[2])? == .Duplicate && b.queued_batches() == 1
+    let further = sample_batch(id, 2, frame.view_of()[19..148])?
+    assert b.offer(further)? == .Busy
+    assert b.offer(packets[0])? == .Accepted
+    assert b.offer(packets[1])? == .Accepted
+    assert b.ready() is .Some(g) && g.first == 0 && g.count == 2 && g.bytes.len() == 290
+    assert b.queued_bytes() == 0 && b.next_index() == 2
+    assert b.offer(packets[3])? == .Accepted && b.offer(packets[4])? == .Complete
+}
+
+test "conflict with a queued or consumed batch discards the entire speculative state" {
+    let frame = fixture([129, 161])
+    let id = sample_id()
+    let packets = sample_stream(id, frame)?
+    let a = Assembler.with_window(id, [9; 48], Limits {}, Window { read_ahead: true })?
+    for i in 0u64..4 {
+        a.reset(id, [9; 48])?
+        let wire = packets[i].clone()
+        assert a.offer(wire)? == .Accepted
+        if i == 1 { a.drain() }
+        let change = if i == 0 { 116 + 173 } else { wire.len() - 1 }
+        wire.set(change, wire.byte(change) ^ 1)
+        assert (try a.offer(wire)) is .Err(.Conflict)
+        assert a.state() == .Failed && a.queued_bytes() == 0 && a.ready().is_none()
+        assert a.init().is_none() && a.fin().is_none()
+        assert (try a.offer(packets[0])) is .Err(.Closed)
+    }
+}
+
+test "assembler rejects inconsistent counts, positions, lengths, identity and alignment" {
+    let id = sample_id()
+    let frame = fixture([129, 161])
+    let packets = sample_stream(id, frame)?
+    let a = Assembler.new(id, [8; 48], Limits {})?
+    assert (try a.offer(packets[0])) is .Err(.Proposer)
+    a.reset(StreamId { height: id.height + 1, round: id.round }, [9; 48])?
+    assert (try a.offer(packets[2])) is .Err(.Position)
+    a.reset(id, [9; 48])?
+    let one = sample_end(id, 1)?
+    assert a.offer(packets[2])? == .Accepted
+    assert (try a.offer(one)) is .Err(.Sequence)
+    a.reset(id, [9; 48])?
+    assert a.offer(packets[3])? == .Accepted
+    assert (try a.offer(one)) is .Err(.Sequence)
+    a.reset(id, [9; 48])?
+    let wrong = sample_fin(id, Summary { count: 1, batches: 2, payload_len: 309 })?
+    assert a.offer(wrong)? == .Accepted
+    assert a.offer(packets[1])? == .Accepted
+    assert (try a.offer(packets[2])) is .Err(.Count)
+    a.reset(id, [9; 48])?
+    let short = sample_fin(id, Summary { count: 2, batches: 2, payload_len: 170 })?
+    assert a.offer(short)? == .Accepted
+    assert (try a.offer(packets[2])) is .Err(.PayloadSize)
+    a.reset(id, [9; 48])?
+    let cut = sample_batch(id, 1, [1, 0, 0, 0, 1])?
+    assert a.offer(cut)? == .Accepted
+    assert (try a.offer(packets[1])) is .Err(.Alignment)
+    assert a.state() == .Failed
+}
+
+@budget(max_heap_allocs: 0)
+priv fn ordered_pass(mut a: Assembler, packets: [std.bytes.Bytes]) fails { StreamError } {
+    a.reset(sample_id(), [9; 48])?
+    for packet in packets { let _ = a.offer(packet)? }
+    assert a.state() == .Complete
+}
+
+test "assembler reuses ordered input buffers and completes an empty stream in reverse" {
+    let frame = fixture([129, 161])
+    let id = sample_id()
+    let packets = sample_stream(id, frame)?
+    let a = Assembler.new(id, [9; 48], Limits {})?
+    for packet in packets { let _ = a.offer(packet)? }
+    ordered_pass(mut a, packets)?
+    assert std.bytes.eq(a.payload()?, frame)
+    a.reset(id, [9; 48])?
+    let empty = fixture([])
+    assert a.offer(sample_end(id, 0)?)? == .Accepted
+    assert a.offer(sample_fin(id, Summary { payload_len: 19, count: 0, batches: 0 })?)? == .Accepted
+    assert a.offer(packets[0])? == .Complete
+    assert std.bytes.eq(a.payload()?, empty)
+}

@@ -45,6 +45,21 @@ For a vectored send, `id.write_batch_header(batch, mut out)?` appends just the 6
 
 `message_size(prefix)?` returns the bounded total size or `.None` while waiting for the first 35 to 39 bytes. `Message.decode(bytes, limits)?` consumes exactly one frame and lends its contents. It checks the sequence slot, position, inner lengths, input field encodings and the height-dependent historical block record. The Fin parser checks widths, leaving authentication to the consensus layer.
 
+## Handle reordered delivery
+
+Create one `Assembler.new(id, expected_proposer, limits)?` per admitted publisher and stream. Pass each complete message to `assembler.offer(wire)?`. The assembler accepts Init, batches, Fin and End in any order. In-order batch bytes go directly to the final frame. Only batches beyond a gap require temporary storage.
+
+| Progress | Next step |
+| --- | --- |
+| `.Accepted` | Wait for the next message. |
+| `.Duplicate` | An identical message is already held. No additional space was consumed. |
+| `.Busy` | Keep this message. Drain ready entries or supply the missing `next_index()` batch, then retry. |
+| `.Complete` | Read `init()`, `fin()` and `payload()?` for application validation. |
+
+`Assembler.with_window(id, expected_proposer, limits, window)?` sets local caps on queued bytes and batch count. Missing batches can still close a full window. Set `ahead_batches: 0` for ordered delivery only. `reserve_bytes` optionally reserves frame capacity from a local size hint. Set `read_ahead: true` only for a stream from its authenticated proposer. This exposes `ready()` after Init and applies backpressure until `drain()`.
+
+A malformed or conflicting message invalidates the stream and any early results. An assembler in `.Failed` or `.Complete` rejects additional messages. Call `reset(id, expected_proposer)?` to reuse capacity. The [assembly tests](assemble_tests.blood) cover every ordering of a five-message stream, late and repeated parts, bounded gaps and allocation reuse.
+
 ## Scope
 
 These operations check stream framing. Transaction bodies remain opaque. Validate the reconstructed payload with the candidate codec and check consensus bindings before accepting it. Treat early entries as speculative. The default `Limits {}` checks the maximum physical payload size. Set `max_txs` and `max_payload_bytes` from the network profile. The development-only tag `0x20` is permitted only at entry zero with `allow_dev_storage: true` and payload version 2. Ordinary payloads use version 1 even on stream v2.
