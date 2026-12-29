@@ -1,0 +1,114 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 510" role="img" aria-labelledby="title desc">
+<title id="title">Blood and upstream C throughput relative to Perseverance (Rust)</title>
+<desc id="desc">First pass, 1 worker, Blood 4.60× Rust throughput in 177.7 ms. First pass, 1 worker, Upstream C 4.86× Rust throughput in 168.2 ms. First pass, 4 workers, Blood 3.92× Rust throughput in 178.8 ms. First pass, 4 workers, Upstream C 4.61× Rust throughput in 151.9 ms. First pass, 8 workers, Blood 4.68× Rust throughput in 142.4 ms. First pass, 8 workers, Upstream C 5.17× Rust throughput in 129.0 ms. Repeated, 1 worker, Blood 5.25× Rust throughput in 166.6 ms. Repeated, 1 worker, Upstream C 5.76× Rust throughput in 151.7 ms. Repeated, 4 workers, Blood 5.22× Rust throughput in 116.0 ms. Repeated, 4 workers, Upstream C 6.36× Rust throughput in 95.1 ms. Repeated, 8 workers, Blood 5.31× Rust throughput in 167.1 ms. Repeated, 8 workers, Upstream C 5.79× Rust throughput in 153.1 ms.</desc>
+<style>
+  .card { fill: #fff; stroke: #d8dee4 }
+  text { fill: #1f2328; font: 15px -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; font-variant-numeric: tabular-nums }
+  .title { font-size: 20px; font-weight: 600 }
+  .heading { font-weight: 600 }
+  .value { font-size: 14px; font-weight: 600; paint-order: stroke; stroke: #fff; stroke-width: 4px }
+  .soft { fill: #57606a; font-size: 13px }
+  .grid { stroke: #e3e7eb }
+  .parity { stroke: #373c44; stroke-width: 1.5; stroke-dasharray: 5 4 }
+  .blood { fill: #c1264b }
+  .c { fill: #257de0 }
+  @media (prefers-color-scheme: dark) {
+    .card { fill: #161b22; stroke: #3d444d }
+    text { fill: #f0f3f6 }
+    .value { stroke: #161b22 }
+    .soft { fill: #b1bac4 }
+    .grid { stroke: #343c46 }
+    .parity { stroke: #f0f3f6 }
+    .blood { fill: #ff6585 }
+    .c { fill: #4599f4 }
+  }
+</style>
+<rect class="card" x="0.5" y="0.5" width="799" height="509" rx="10"/>
+<text class="title" x="24" y="35">Block execution vs. Perseverance (Rust)</text>
+<text class="soft" x="24" y="59">100 Starknet blocks · 374 Invoke V3 transactions · SN_MAIN 0.14.4 · Apple M5 Max</text>
+<rect class="blood" x="566" y="22" width="14" height="14" rx="3"/>
+<text x="588" y="35">Blood</text>
+<rect class="c" x="660" y="22" width="14" height="14" rx="3"/>
+<text x="682" y="35">Upstream C</text>
+<path class="grid" d="M24 75H776M24 272H776M24 468H776"/>
+<text class="heading" x="24" y="98">First pass</text>
+<text class="soft" x="776" y="98" text-anchor="end">Median time</text>
+<text class="soft" x="144" y="98" text-anchor="middle">0×</text>
+<path class="grid" d="M144 108v156"/>
+<text class="soft" x="213" y="98" text-anchor="middle">1×</text>
+<text class="soft" x="282" y="98" text-anchor="middle">2×</text>
+<path class="grid" d="M282 108v156"/>
+<text class="soft" x="351" y="98" text-anchor="middle">3×</text>
+<path class="grid" d="M351 108v156"/>
+<text class="soft" x="420" y="98" text-anchor="middle">4×</text>
+<path class="grid" d="M420 108v156"/>
+<text class="soft" x="489" y="98" text-anchor="middle">5×</text>
+<path class="grid" d="M489 108v156"/>
+<text class="soft" x="558" y="98" text-anchor="middle">6×</text>
+<path class="grid" d="M558 108v156"/>
+<text class="soft" x="627" y="98" text-anchor="middle">7×</text>
+<path class="grid" d="M627 108v156"/>
+<text x="24" y="139">1 worker</text>
+<path class="blood" d="M144 115H457.54a4 4 0 0 1 4 4v9a4 4 0 0 1 -4 4H144z"/>
+<text class="value" x="469.54" y="128">4.60×</text>
+<text x="776" y="128" text-anchor="end">177.7 ms</text>
+<path class="c" d="M144 136H475.59a4 4 0 0 1 4 4v9a4 4 0 0 1 -4 4H144z"/>
+<text class="value" x="487.59" y="149">4.86×</text>
+<text x="776" y="149" text-anchor="end">168.2 ms</text>
+<text x="24" y="191">4 workers</text>
+<path class="blood" d="M144 167H410.26a4 4 0 0 1 4 4v9a4 4 0 0 1 -4 4H144z"/>
+<text class="value" x="422.26" y="180">3.92×</text>
+<text x="776" y="180" text-anchor="end">178.8 ms</text>
+<path class="c" d="M144 188H458.07a4 4 0 0 1 4 4v9a4 4 0 0 1 -4 4H144z"/>
+<text class="value" x="470.07" y="201">4.61×</text>
+<text x="776" y="201" text-anchor="end">151.9 ms</text>
+<text x="24" y="243">8 workers</text>
+<path class="blood" d="M144 219H462.96a4 4 0 0 1 4 4v9a4 4 0 0 1 -4 4H144z"/>
+<text class="value" x="474.96" y="232">4.68×</text>
+<text x="776" y="232" text-anchor="end">142.4 ms</text>
+<path class="c" d="M144 240H496.43a4 4 0 0 1 4 4v9a4 4 0 0 1 -4 4H144z"/>
+<text class="value" x="508.43" y="253">5.17×</text>
+<text x="776" y="253" text-anchor="end">129.0 ms</text>
+<path class="parity" d="M213 108v156"/>
+<text class="heading" x="24" y="294">Repeated</text>
+<text class="soft" x="776" y="294" text-anchor="end">Median time</text>
+<text class="soft" x="144" y="294" text-anchor="middle">0×</text>
+<path class="grid" d="M144 304v156"/>
+<text class="soft" x="213" y="294" text-anchor="middle">1×</text>
+<text class="soft" x="282" y="294" text-anchor="middle">2×</text>
+<path class="grid" d="M282 304v156"/>
+<text class="soft" x="351" y="294" text-anchor="middle">3×</text>
+<path class="grid" d="M351 304v156"/>
+<text class="soft" x="420" y="294" text-anchor="middle">4×</text>
+<path class="grid" d="M420 304v156"/>
+<text class="soft" x="489" y="294" text-anchor="middle">5×</text>
+<path class="grid" d="M489 304v156"/>
+<text class="soft" x="558" y="294" text-anchor="middle">6×</text>
+<path class="grid" d="M558 304v156"/>
+<text class="soft" x="627" y="294" text-anchor="middle">7×</text>
+<path class="grid" d="M627 304v156"/>
+<text x="24" y="335">1 worker</text>
+<path class="blood" d="M144 311H501.91a4 4 0 0 1 4 4v9a4 4 0 0 1 -4 4H144z"/>
+<text class="value" x="513.91" y="324">5.25×</text>
+<text x="776" y="324" text-anchor="end">166.6 ms</text>
+<path class="c" d="M144 332H537.51a4 4 0 0 1 4 4v9a4 4 0 0 1 -4 4H144z"/>
+<text class="value" x="549.51" y="345">5.76×</text>
+<text x="776" y="345" text-anchor="end">151.7 ms</text>
+<text x="24" y="387">4 workers</text>
+<path class="blood" d="M144 363H500.19a4 4 0 0 1 4 4v9a4 4 0 0 1 -4 4H144z"/>
+<text class="value" x="512.19" y="376">5.22×</text>
+<text x="776" y="376" text-anchor="end">116.0 ms</text>
+<path class="c" d="M144 384H579.14a4 4 0 0 1 4 4v9a4 4 0 0 1 -4 4H144z"/>
+<text class="value" x="591.14" y="397">6.36×</text>
+<text x="776" y="397" text-anchor="end">95.1 ms</text>
+<text x="24" y="439">8 workers</text>
+<path class="blood" d="M144 415H506.11a4 4 0 0 1 4 4v9a4 4 0 0 1 -4 4H144z"/>
+<text class="value" x="518.11" y="428">5.31×</text>
+<text x="776" y="428" text-anchor="end">167.1 ms</text>
+<path class="c" d="M144 436H539.62a4 4 0 0 1 4 4v9a4 4 0 0 1 -4 4H144z"/>
+<text class="value" x="551.62" y="449">5.79×</text>
+<text x="776" y="449" text-anchor="end">153.1 ms</text>
+<path class="parity" d="M213 304v156"/>
+<path class="parity" d="M24 489h27"/>
+<text class="soft" x="61" y="493">1× marks Rust throughput at the same worker count. Longer bars mean more blocks per second.</text>
+</svg>

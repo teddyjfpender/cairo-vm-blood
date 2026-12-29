@@ -88,8 +88,13 @@ make reports
 python3 -B blood/score.py blood/results/merged-arm64 --require-rotation --require-parity
 ```
 
-The second command intentionally exits 1 when a measured median misses
-parity. The report includes the complete CPU grid, large programs,
+The [README chart](docs/images/speed.svg) divides the median Rust time by
+each engine’s median time for the same pass and worker count in the upstream
+comparison. Run `python3 -B tools/speed_chart.py` to regenerate it.
+`make reports` checks it against the recorded measurements.
+
+The `--require-parity` flag makes the command exit 1 when a measured
+median misses parity. The report includes the complete CPU grid, large programs,
 signed controls, and historical replay. In this run Blood beat Perseverance
 in 96/96 CPU cases and the quickest regular or compact C configuration
 in 66/96. The 46 slower comparisons include overlapping groups.

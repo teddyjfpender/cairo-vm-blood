@@ -12,6 +12,13 @@ instruction set. The continuous block driver accepts a bounded SN_MAIN
 Use authenticated inputs with process resource limits. Review the
 [operating envelope](blood/WINDOW.md#operating-envelope) before embedding.
 
+[![Blood and upstream C throughput relative to Perseverance (Rust) on 100 modern blocks with 1, 4 and 8 workers](docs/images/speed.svg)](BENCHMARKS.md#modern-execution-against-upstream-c)
+
+On the first pass with one worker, Blood ran at **4.60× Rust throughput**
+and took **5.7% longer than C**. These timings cover execution on prepared
+inputs. See the [full results and methodology](BENCHMARKS.md) for repeated
+runs, memory use and the separate optimized C comparison.
+
 ## Quick start
 
 Install [Blood 0.0.25](https://github.com/anomalyco/blood/releases/tag/v0.0.25)
