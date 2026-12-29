@@ -1,0 +1,102 @@
+namespace starknet
+
+@derive(Copy, Eq, Show)
+pub struct SierraEntryPoint { pub selector: Felt, pub function_idx: u64 }
+
+pub struct EntryPointsByType {
+    pub external: Vec<SierraEntryPoint> = []
+    pub l1_handler: Vec<SierraEntryPoint> = []
+    pub constructor: Vec<SierraEntryPoint> = []
+}
+
+/// A Sierra 0.1.0 class as broadcast. The ABI string is hashed byte-for-byte.
+pub struct FlattenedSierraClass {
+    pub sierra_program: Vec<Felt>
+    pub entry_points_by_type: EntryPointsByType
+    pub abi: str
+}
+
+priv fn sierra_entry_hash(entries: [SierraEntryPoint]) -> Felt fails { AccountError } {
+    let h = PoseidonHasher.new()
+    for entry in entries {
+        if !canonical(entry.selector) { fail .InvalidFelt }
+        h.update(entry.selector)
+        h.update(felt(entry.function_idx))
+    }
+    h.finish()
+}
+
+// Big-endian ASCII "CONTRACT_CLASS_V0.1.0".
+priv const CLASS_PREFIX: Felt = Felt {
+    a: 0x535f56302e312e30, b: 0x4143545f434c4153, c: 0x434f4e5452,
+}
+
+pub fn FlattenedSierraClass.class_hash(c: FlattenedSierraClass) -> Felt fails { AccountError } {
+    if !valid_words(c.sierra_program) { fail .InvalidFelt }
+    let ep = c.entry_points_by_type
+    normalize_address(poseidon_hash_many([
+        CLASS_PREFIX, sierra_entry_hash(ep.external)?, sierra_entry_hash(ep.l1_handler)?,
+        sierra_entry_hash(ep.constructor)?, starknet_keccak(c.abi), poseidon_hash_many(c.sierra_program),
+    ]))
+}
+
+// Check exact member names at every layer. An escaped duplicate must
+// never select a different selector/program for display and signing.
+priv fn class_keys(obj: std.json.Cursor, keys: [str]) -> bool fails { std.json.Bad } {
+    let iter = obj
+    let seen = 0u64
+    while iter.next_field()? is .Some(field) {
+        let key = field.key_str()?
+        let bit = 0u64
+        for i in 0u64..keys.len() {
+            if key == keys[i] { bit = 1u64 << i }
+        }
+        if bit == 0 || (seen & bit) != 0 { return false }
+        seen |= bit
+    }
+    seen == (1u64 << keys.len()) - 1
+}
+
+priv fn parse_sierra_entries(array: std.json.Cursor) -> Vec<SierraEntryPoint>
+    fails { AccountError, CodecError, std.json.Bad } {
+    let iter = array
+    let entries: Vec<SierraEntryPoint> = []
+    while iter.next_elem()? is .Some(item) {
+        if !class_keys(item, ["selector", "function_idx"])? { fail .InvalidClass }
+        let id = parse_felt(item.field("selector")?.as_str()?)?
+        let index = item.field("function_idx")?.as_u64()?
+        entries.push(SierraEntryPoint { selector: id, function_idx: index })
+    }
+    entries
+}
+
+priv fn parse_flattened(text: str) -> FlattenedSierraClass fails { AccountError, CodecError, std.json.Bad } {
+    let input = std.json.Cursor.new(text)
+    let .Some(root) = input.next_doc()? else { fail .InvalidClass }
+    if !input.at_end() || !class_keys(root, ["contract_class_version", "sierra_program", "entry_points_by_type", "abi"])? {
+        fail .InvalidClass
+    }
+    if root.field("contract_class_version")?.as_str()? != "0.1.0" { fail .InvalidClass }
+    let ep = root.field("entry_points_by_type")?
+    if !class_keys(ep, ["EXTERNAL", "L1_HANDLER", "CONSTRUCTOR"])? { fail .InvalidClass }
+    let entries = EntryPointsByType {
+        external: parse_sierra_entries(ep.field("EXTERNAL")?)?,
+        l1_handler: parse_sierra_entries(ep.field("L1_HANDLER")?)?,
+        constructor: parse_sierra_entries(ep.field("CONSTRUCTOR")?)?,
+    }
+    let words: Vec<Felt> = []
+    let program = root.field("sierra_program")?
+    while program.next_elem()? is .Some(word) { words.push(parse_felt(word.as_str()?)?) }
+    FlattenedSierraClass {
+        sierra_program: move words, entry_points_by_type: move entries,
+        abi: root.field("abi")?.as_str()?,
+    }
+}
+
+/// Accept exactly one flattened JSON class. Compiler artifacts with an
+/// ABI array require flattening by their compiler before calling this.
+pub fn FlattenedSierraClass.from_json(text: str) -> FlattenedSierraClass fails { AccountError } {
+    let parsed: Option<FlattenedSierraClass> = try parse_flattened(text)
+    let .Some(c) = parsed else { fail .InvalidClass }
+    move c
+}

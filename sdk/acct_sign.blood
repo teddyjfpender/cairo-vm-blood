@@ -1,0 +1,65 @@
+namespace starknet
+
+@derive(Copy, Eq, Show)
+pub enum AccountTxKind { Invoke, DeployAccount, Declare }
+
+/// Metadata for a signer or policy engine. Sign transaction_hash directly.
+/// Additional call or fee policy can inspect the borrowed transaction.
+pub struct SignRequest {
+    pub kind: AccountTxKind
+    pub transaction_hash: Felt
+    pub sender_address: Felt
+    pub nonce: Felt
+    pub chain_id: Felt
+    pub query_only: bool
+}
+
+/// The signer supplies an arbitrary-length account signature. Its wire
+/// representation and the request hash come from the same immutable input.
+pub struct SignedTransaction {
+    pub transaction_hash: Felt
+    pub json: str
+}
+
+pub fn InvokeV3.sign_request(t: InvokeV3, chain_id: Felt, query_only: bool) -> SignRequest fails { AccountError } {
+    SignRequest {
+        kind: .Invoke, transaction_hash: t.hash(chain_id, query_only)?, sender_address: t.sender_address,
+        nonce: t.tx.nonce, chain_id, query_only,
+    }
+}
+
+pub fn DeployAccountV3.sign_request(t: DeployAccountV3, chain_id: Felt, query_only: bool) -> SignRequest fails { AccountError } {
+    let sender_address = t.address()?
+    SignRequest {
+        kind: .DeployAccount, transaction_hash: deploy_hash(t, sender_address, chain_id, query_only)?, sender_address,
+        nonce: t.tx.nonce, chain_id, query_only,
+    }
+}
+
+pub fn DeclareV3.sign_request(t: DeclareV3, chain_id: Felt, query_only: bool) -> SignRequest fails { AccountError } {
+    SignRequest {
+        kind: .Declare, transaction_hash: t.hash(chain_id, query_only)?, sender_address: t.sender_address,
+        nonce: t.tx.nonce, chain_id, query_only,
+    }
+}
+
+pub fn InvokeV3.sign_with(t: InvokeV3, chain_id: Felt, query_only: bool,
+                          signer: SignRequest -> Option<Vec<Felt>>) -> SignedTransaction fails { AccountError } {
+    let request = t.sign_request(chain_id, query_only)?
+    let .Some(signature) = signer(request) else { fail .Rejected }
+    SignedTransaction { transaction_hash: request.transaction_hash, json: t.broadcast_json(signature, query_only)? }
+}
+
+pub fn DeployAccountV3.sign_with(t: DeployAccountV3, chain_id: Felt, query_only: bool,
+                                 signer: SignRequest -> Option<Vec<Felt>>) -> SignedTransaction fails { AccountError } {
+    let request = t.sign_request(chain_id, query_only)?
+    let .Some(signature) = signer(request) else { fail .Rejected }
+    SignedTransaction { transaction_hash: request.transaction_hash, json: t.broadcast_json(signature, query_only)? }
+}
+
+pub fn DeclareV3.sign_with(t: DeclareV3, chain_id: Felt, query_only: bool,
+                           signer: SignRequest -> Option<Vec<Felt>>) -> SignedTransaction fails { AccountError } {
+    let request = t.sign_request(chain_id, query_only)?
+    let .Some(signature) = signer(request) else { fail .Rejected }
+    SignedTransaction { transaction_hash: request.transaction_hash, json: t.broadcast_json(signature, query_only)? }
+}

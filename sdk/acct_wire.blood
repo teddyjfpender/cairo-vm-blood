@@ -1,0 +1,143 @@
+namespace starknet
+
+// Write hex values directly into the final buffer. No JSON object graph
+// or per-word temporary string is created on the broadcast path.
+priv fn wire_felt(mut out: str, word: Felt) {
+    out.push("\"")
+    push_hex(mut out, word)
+    out.push("\"")
+}
+
+priv fn wire_array(mut out: str, words: [Felt]) {
+    out.push("[")
+    for i in 0u64..words.len() {
+        if i != 0 { out.push(",") }
+        wire_felt(mut out, words[i])
+    }
+    out.push("]")
+}
+
+priv fn wire_bound(mut out: str, b: ResourceBounds) {
+    out.push("{\"max_amount\":")
+    wire_felt(mut out, felt(b.max_amount))
+    out.push(",\"max_price_per_unit\":")
+    wire_felt(mut out, b.max_price_per_unit.to_felt())
+    out.push("}")
+}
+
+priv fn wire_v3(tx: TxV3, kind: str, signature: [Felt], query: bool) -> str fails { AccountError } {
+    check_v3(tx)?
+    if !valid_words(signature) { fail .InvalidFelt }
+    let out = std.text.with_capacity(512)
+    out.push("{\"type\":\"")
+    out.push(kind)
+    out.push("\",\"version\":")
+    wire_felt(mut out, version_v3(query))
+    out.push(",\"signature\":")
+    wire_array(mut out, signature)
+    out.push(",\"nonce\":")
+    wire_felt(mut out, tx.nonce)
+    out.push(",\"resource_bounds\":{\"l1_gas\":")
+    wire_bound(mut out, tx.resource_bounds.l1_gas)
+    out.push(",\"l2_gas\":")
+    wire_bound(mut out, tx.resource_bounds.l2_gas)
+    out.push(",\"l1_data_gas\":")
+    wire_bound(mut out, tx.resource_bounds.l1_data_gas)
+    out.push("},\"tip\":")
+    wire_felt(mut out, felt(tx.tip))
+    out.push(",\"paymaster_data\":")
+    wire_array(mut out, tx.paymaster_data)
+    out.push(",\"nonce_data_availability_mode\":")
+    out.push(if tx.nonce_data_availability_mode == .L1 { "\"L1\"" } else { "\"L2\"" })
+    out.push(",\"fee_data_availability_mode\":")
+    out.push(if tx.fee_data_availability_mode == .L1 { "\"L1\"" } else { "\"L2\"" })
+    out
+}
+
+priv fn wire_sender(mut out: str, sender: Felt, deployment: [Felt]) {
+    out.push(",\"sender_address\":")
+    wire_felt(mut out, sender)
+    out.push(",\"account_deployment_data\":")
+    wire_array(mut out, deployment)
+}
+
+pub fn InvokeV3.broadcast_json(t: InvokeV3, signature: [Felt], query_only: bool) -> str fails { AccountError } {
+    check_invoke(t)?
+    let out = wire_v3(t.tx, "INVOKE", signature, query_only)?
+    wire_sender(mut out, t.sender_address, t.account_deployment_data)
+    out.push(",\"calldata\":")
+    wire_array(mut out, t.calldata)
+    if !t.proof_facts.is_empty() {
+        out.push(",\"proof_facts\":")
+        wire_array(mut out, t.proof_facts)
+    }
+    if !t.proof.is_empty() {
+        let bytes = std.bytes.Bytes.with_capacity(4 * t.proof.len())
+        for word in t.proof { bytes.push_u32_be(word) }
+        out.push(",\"proof\":\"")
+        std.enc.push_base64(mut out, bytes, bytes.len(), .Standard)
+        out.push("\"")
+    }
+    out.push("}")
+    out
+}
+
+pub fn DeployAccountV3.broadcast_json(t: DeployAccountV3, signature: [Felt], query_only: bool) -> str fails { AccountError } {
+    check_deploy(t)?
+    let out = wire_v3(t.tx, "DEPLOY_ACCOUNT", signature, query_only)?
+    out.push(",\"class_hash\":")
+    wire_felt(mut out, t.class_hash)
+    out.push(",\"contract_address_salt\":")
+    wire_felt(mut out, t.contract_address_salt)
+    out.push(",\"constructor_calldata\":")
+    wire_array(mut out, t.constructor_calldata)
+    out.push("}")
+    out
+}
+
+priv fn wire_entries(mut out: str, entries: [SierraEntryPoint]) fails { AccountError } {
+    out.push("[")
+    for i in 0u64..entries.len() {
+        if !canonical(entries[i].selector) { fail .InvalidFelt }
+        if i != 0 { out.push(",") }
+        out.push("{\"selector\":")
+        wire_felt(mut out, entries[i].selector)
+        out.push(",\"function_idx\":")
+        std.text.push_u64(mut out, entries[i].function_idx)
+        out.push("}")
+    }
+    out.push("]")
+}
+
+priv fn wire_class(mut out: str, c: FlattenedSierraClass) fails { AccountError } {
+    if !valid_words(c.sierra_program) { fail .InvalidFelt }
+    out.push("{\"contract_class_version\":\"0.1.0\",\"sierra_program\":")
+    wire_array(mut out, c.sierra_program)
+    out.push(",\"entry_points_by_type\":{\"EXTERNAL\":")
+    wire_entries(mut out, c.entry_points_by_type.external)?
+    out.push(",\"L1_HANDLER\":")
+    wire_entries(mut out, c.entry_points_by_type.l1_handler)?
+    out.push(",\"CONSTRUCTOR\":")
+    wire_entries(mut out, c.entry_points_by_type.constructor)?
+    out.push("},\"abi\":")
+    out.push(std.json.encode(c.abi))
+    out.push("}")
+}
+
+pub fn FlattenedSierraClass.to_json(c: FlattenedSierraClass) -> str fails { AccountError } {
+    let out = std.text.with_capacity(160)
+    wire_class(mut out, c)?
+    out
+}
+
+pub fn DeclareV3.broadcast_json(t: DeclareV3, signature: [Felt], query_only: bool) -> str fails { AccountError } {
+    check_declare(t)?
+    let out = wire_v3(t.tx, "DECLARE", signature, query_only)?
+    wire_sender(mut out, t.sender_address, t.account_deployment_data)
+    out.push(",\"compiled_class_hash\":")
+    wire_felt(mut out, t.compiled_class_hash)
+    out.push(",\"contract_class\":")
+    wire_class(mut out, t.contract_class)?
+    out.push("}")
+    out
+}

@@ -1,0 +1,77 @@
+namespace starknet
+
+// starknet-rust 941f286b, starknet-rust-core/src/utils.rs and
+// starknet-rust-crypto/src/{poseidon_hash,pedersen_hash/mod}.rs.
+test "Keccak data, entrypoints and storage names have distinct validation rules" {
+    let execute = parse_felt("0x0240060cdb34fcc260f41eac7474ee1d7c80b7e3607daff9ac67c7ea2ebb1c44")?
+    assert starknet_keccak("execute") == execute
+    assert selector("execute")? == execute
+    assert selector("__default__")? == felt(0)
+    assert selector("__l1_default__")? == felt(0)
+    assert storage_address("__default__", [])? == starknet_keccak("__default__")
+    assert storage_address("__default__", [])? != felt(0)
+    assert (try selector("á")) is .Err(.NonAsciiName)
+    assert (try storage_address("é", [])) is .Err(.NonAsciiName)
+    assert (try storage_address("balance", [Felt { a: 1, d: PRIME_HI }])) is .Err(.InvalidFelt)
+    assert storage_address("balance", [])? == parse_felt("0x206f38f7e4f15e87567361213c28f235cccdaa1d7fd34c9db1dfe9489c6a091")?
+    assert storage_address("balanceOf", [felt(1234)])? == parse_felt("0x7de334d65aa93d9185729b424025918b18892418c85b802775d1f0d2be30a1d")?
+}
+
+test "Keccak-256 rate boundary from blockifier/test_tx.c" {
+    let name = ""
+    for _ in 0..137 { name.push("x") }
+    assert selector(name[..135])? == parse_felt("0x2570bdb055e663ea1cb57ac6f09194f4bc7b7070847971fc0b86710366dc34f")?
+    assert selector(name[..136])? == parse_felt("0xda8ef3747b7a7f01d08563aa11c72a2a668563fb928adc6e8d2a1ab4e36096")?
+    assert selector(name)? == parse_felt("0x1e0852c139fa337a5d3f746ab3b2d3400442195225e2f10c34702f8f37ae8d3")?
+}
+
+test "Poseidon domains match cairo-lang and incremental snapshots include padding" {
+    let x = parse_felt("0xb662f9017fa7956fd70e26129b1833e10ad000fd37b4d9f4e0ce6884b7bbe")?
+    let y = parse_felt("0x1fe356bf76102cdae1bfbdc173602ead228b12904c00dad9cf16e035468bea")?
+    let z = parse_felt("0x9dad5d6f502ccbcb6d34ede04f0337df3b98936aaf782f4cc07d147e3a4fd6")?
+    assert poseidon_hash(x, y) == parse_felt("0x75540825a6ecc5dc7d7c2f5f868164182742227f1367d66c43ee51ec7937a81")?
+    assert poseidon_hash_single(z) == parse_felt("0x11222854783f17f1c580ff64671bc3868de034c236f956216e8ed4ab7533455")?
+    let h = PoseidonHasher.new()
+    assert h.finish() == parse_felt("0x2272be0f580fd156823304800919530eaa97430e972d7213ee13f4fbf7a5dbc")?
+    let words = [felt(1), felt(2), felt(3), x, y, z, negf(felt(1))]
+    for i in 0u64..words.len() {
+        assert h.finish() == poseidon_hash_many(words[..i])
+        h.update(words[i])
+        if i == 2 {
+            assert h.finish() == parse_felt("0x2f0d8840bcf3bc629598d8a6cc80cb7c0d9e52d93dab244bbf9cd0dca0ad082")?
+        }
+    }
+    assert h.finish() == poseidon_hash_many(words)
+}
+
+test "Pedersen table and one-shot paths agree for pair, chain, storage and deployment" {
+    let x = parse_felt("0x03d937c035c878245caf64531a5756109c53068da139362728feb561405371cb")?
+    let y = parse_felt("0x0208a0a10250e382e1e4bbe2880906c2791bf6275695e02fbbc6aeff9cd8b31a")?
+    let expected = parse_felt("0x030e480bed5fe53fa909cc0f8c4d99b8f9f2c016be4c41e13a4848797979c662")?
+    let table = PedersenTable.new()
+    assert pedersen(x, y) == expected
+    assert table.hash(x, y) == expected
+    let words = [x, y, negf(felt(1)), felt(0)]
+    assert table.hash_many(words) == pedersen_hash_many(words)
+    assert table.hash_many([]) == table.hash(felt(0), felt(0))
+    assert table.storage_address("balanceOf", [felt(1234)])? == storage_address("balanceOf", [felt(1234)])?
+    let salt = parse_felt("0x0018a7a329d1d85b621350f2b5fc9c64b2e57dfe708525f0aff2c90de1e5b9c8")?
+    let class_hash = parse_felt("0x0750cd490a7cd1572411169eaa8be292325990d33c5d4733655fe6b926985062")?
+    let addr = parse_felt("0x00da27ef7c3869c3a6cc6a0f7bf07a51c3e590825adba8a51cae27d815839eec")?
+    assert contract_address(salt, class_hash, [felt(1)], felt(0)) == addr
+    assert table.contract_address(salt, class_hash, [felt(1)], felt(0)) == addr
+    assert normalize_address(ADDR_BOUND) == felt(0)
+    assert normalize_address(subf(ADDR_BOUND, felt(1))) == subf(ADDR_BOUND, felt(1))
+}
+
+test "Universal Deployer Contract addresses commit to uniqueness and deploying account" {
+    let class_hash = parse_felt("0x0562fc1d911530d18a86ea3ef4be50018923898d3c573288c5abb9c2344459ed")?
+    let salt = parse_felt("0x06df0e9a9842d97ff3f4c6de7494d6e69d0a107a72150f9c53d59515b91ed9cb")?
+    let common = udc_address(salt, class_hash, [felt(0x1234)], .NotUnique)?
+    assert common == parse_felt("0x0288e5952d2f2f0e897ea0c5401c6e9f584a89eebfb08b5b26f090a8bbf67eb6")?
+    let unique_salt = parse_felt("0x01f65976b95bf17ae1cb04afc9fc1eeee26d3e1aaa1f30aa535bf261e4322ab8")?
+    let account = parse_felt("0x00b1461de04c6a1aa3375bdf9b7723a8779c082ffe21311d683a0b15c078b5dc")?
+    let udc = parse_felt("0x041a78e741e5af2fec34b695679bc6891742439f7afb8484ecd7766661ad02bf")?
+    let unique = udc_address(unique_salt, class_hash, [felt(0x1234)], .Unique(account, udc))?
+    assert unique == parse_felt("0x02406943b25942021f213b047c8765e531dddce3b981722f7aeb2ca137e18dbf")?
+}

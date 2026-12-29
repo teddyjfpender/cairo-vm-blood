@@ -1,0 +1,96 @@
+namespace starknet
+
+priv const ADDR_BOUND: Felt = Felt {
+    a: 0xffffffffffffff00, b: std.u64.MAX, c: std.u64.MAX, d: 0x07ffffffffffffff,
+}
+
+priv fn valid_address(x: Felt) -> bool {
+    x.d < ADDR_BOUND.d || (x.d == ADDR_BOUND.d &&
+        (x.c != ADDR_BOUND.c || x.b != ADDR_BOUND.b || x.a < ADDR_BOUND.a))
+}
+
+/// Reduce modulo 2^251 - 256. One subtraction suffices for a canonical felt.
+pub fn normalize_address(x: Felt) -> Felt requires canonical(x) {
+    if valid_address(x) { x } else { subf(x, ADDR_BOUND) }
+}
+
+priv fn name_hash(name: str) -> Felt fails { AccountError } {
+    for i in 0..name.len() { if name.byte(i) >= 128 { fail .NonAsciiName } }
+    starknet_keccak(name)
+}
+
+/// ASCII entrypoint names. Only the two default entrypoints map to zero.
+pub fn selector(name: str) -> Felt fails { AccountError } {
+    if name == "__default__" || name == "__l1_default__" { return felt(0) }
+    name_hash(name)?
+}
+
+priv fn derive_storage(name: str, keys: [Felt], pair: (Felt, Felt) -> Felt) -> Felt fails { AccountError } {
+    let x = name_hash(name)?
+    for key in keys {
+        if !canonical(key) { fail .InvalidFelt }
+        x = pair(x, key)
+    }
+    normalize_address(x)
+}
+
+pub fn storage_address(name: str, keys: [Felt]) -> Felt fails { AccountError } {
+    derive_storage(name, keys) { x, y => pedersen(x, y) }?
+}
+
+pub fn PedersenTable.storage_address(table: PedersenTable, name: str, keys: [Felt]) -> Felt fails { AccountError } {
+    derive_storage(name, keys) { x, y => table.hash(x, y) }?
+}
+
+priv fn pedersen_many(words: [Felt], pair: (Felt, Felt) -> Felt) -> Felt {
+    let s = felt(0)
+    for w in words { s = pair(s, w) }
+    pair(s, felt(words.len()))
+}
+
+/// Starknet compute_hash_on_elements. Includes the final word count.
+pub fn pedersen_hash_many(words: [Felt]) -> Felt requires valid_words(words) {
+    pedersen_many(words) { x, y => pedersen(x, y) }
+}
+
+pub fn PedersenTable.hash_many(table: PedersenTable, words: [Felt]) -> Felt requires valid_words(words) {
+    pedersen_many(words) { x, y => table.hash(x, y) }
+}
+
+// Big-endian ASCII "STARKNET_CONTRACT_ADDRESS".
+priv const CONTRACT_PREFIX: Felt = Felt {
+    a: 0x5f41444452455353, b: 0x434f4e5452414354, c: 0x5441524b4e45545f, d: 0x53,
+}
+
+priv fn derive_address(salt: Felt, class_hash: Felt, calldata: [Felt], deployer: Felt,
+                       pair: (Felt, Felt) -> Felt) -> Felt {
+    let fields: [Felt; 5] = [CONTRACT_PREFIX, deployer, salt, class_hash, pedersen_many(calldata, pair)]
+    normalize_address(pedersen_many(fields, pair))
+}
+
+/// Native deployment. Pass deployer = felt(0) for DEPLOY_ACCOUNT.
+pub fn contract_address(salt: Felt, class_hash: Felt, calldata: [Felt], deployer: Felt) -> Felt
+    requires canonical(salt) && canonical(class_hash) && valid_words(calldata) && canonical(deployer) {
+    derive_address(salt, class_hash, calldata, deployer) { x, y => pedersen(x, y) }
+}
+
+pub fn PedersenTable.contract_address(table: PedersenTable, salt: Felt, class_hash: Felt,
+                                     calldata: [Felt], deployer: Felt) -> Felt
+    requires canonical(salt) && canonical(class_hash) && valid_words(calldata) && canonical(deployer) {
+    derive_address(salt, class_hash, calldata, deployer) { x, y => table.hash(x, y) }
+}
+
+@derive(Copy)
+pub enum UdcUniqueness { NotUnique, Unique(Felt, Felt) }
+
+pub fn udc_address(salt: Felt, class_hash: Felt, calldata: [Felt], uniqueness: UdcUniqueness) -> Felt
+    fails { AccountError } {
+    if !canonical(salt) || !canonical(class_hash) || !valid_words(calldata) { fail .InvalidFelt }
+    match uniqueness {
+        .NotUnique => contract_address(salt, class_hash, calldata, felt(0)),
+        .Unique(deployer, udc) => {
+            if !valid_address(deployer) || !valid_address(udc) { fail .InvalidAddress }
+            contract_address(pedersen(deployer, salt), class_hash, calldata, udc)
+        },
+    }
+}

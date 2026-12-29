@@ -1,0 +1,178 @@
+namespace starknet
+
+@derive(Copy, Eq, Show)
+pub enum DataAvailabilityMode { L1, L2 }
+
+@derive(Copy, Eq, Show)
+pub struct ResourceBounds {
+    pub max_amount: u64
+    pub max_price_per_unit: U128
+}
+
+pub fn ResourceBounds.new(amount: u64, price: u64) -> ResourceBounds {
+    ResourceBounds { max_amount: amount, max_price_per_unit: U128 { low: price } }
+}
+
+@derive(Eq, Show)
+pub struct ResourceBoundsMapping {
+    pub l1_gas: ResourceBounds
+    pub l2_gas: ResourceBounds
+    pub l1_data_gas: ResourceBounds
+}
+
+/// The common fields of all current three-resource v3 transactions.
+pub struct TxV3 {
+    pub nonce: Felt
+    pub resource_bounds: ResourceBoundsMapping
+    pub tip: u64 = 0
+    pub paymaster_data: Vec<Felt> = []
+    pub nonce_data_availability_mode: DataAvailabilityMode = .L1
+    pub fee_data_availability_mode: DataAvailabilityMode = .L1
+}
+
+pub struct InvokeV3 {
+    pub tx: TxV3
+    pub sender_address: Felt
+    pub calldata: Vec<Felt>
+    pub account_deployment_data: Vec<Felt> = []
+    pub proof_facts: Vec<Felt> = []
+    /// Optional proof, encoded on the wire as Base64 of big-endian u32s.
+    pub proof: Vec<u32> = []
+}
+
+pub struct DeployAccountV3 {
+    pub tx: TxV3
+    pub class_hash: Felt
+    pub contract_address_salt: Felt
+    pub constructor_calldata: Vec<Felt>
+}
+
+pub struct DeclareV3 {
+    pub tx: TxV3
+    pub sender_address: Felt
+    pub contract_class: FlattenedSierraClass
+    pub compiled_class_hash: Felt
+    pub account_deployment_data: Vec<Felt> = []
+}
+
+// All prefixes use Cairo short-string encoding.
+priv const TX_INVOKE: Felt = Felt { a: 0x696e766f6b65 }
+priv const TX_DEPLOY_ACCOUNT: Felt = Felt { a: 0x5f6163636f756e74, b: 0x6465706c6f79 }
+priv const TX_DECLARE: Felt = Felt { a: 0x6465636c617265 }
+
+priv fn version_v3(query_only: bool) -> Felt {
+    if query_only { Felt { a: 3, c: 1 } } else { felt(3) }
+}
+
+// Resource name occupies the high limb, amount the next, then the entire u128 price.
+priv fn resource_word(name: u64, bounds: ResourceBounds) -> Felt {
+    let p = bounds.max_price_per_unit
+    Felt { a: p.low, b: p.high, c: bounds.max_amount, d: name }
+}
+
+pub fn TxV3.fee_hash(tx: TxV3) -> Felt {
+    let b = tx.resource_bounds
+    poseidon_hash_many([
+        felt(tx.tip),
+        resource_word(0x4c315f474153, b.l1_gas),       // L1_GAS
+        resource_word(0x4c325f474153, b.l2_gas),       // L2_GAS
+        resource_word(0x4c315f44415441, b.l1_data_gas), // L1_DATA
+    ])
+}
+
+priv fn da_modes(tx: TxV3) -> Felt {
+    let nonce: u64 = if tx.nonce_data_availability_mode == .L2 { 1 } else { 0 }
+    let fee: u64 = if tx.fee_data_availability_mode == .L2 { 1 } else { 0 }
+    felt((nonce << 32) | fee)
+}
+
+priv fn check_v3(tx: TxV3) fails { AccountError } {
+    if !canonical(tx.nonce) || !valid_words(tx.paymaster_data) { fail .InvalidFelt }
+}
+
+priv fn check_invoke(t: InvokeV3) fails { AccountError } {
+    if !valid_address(t.sender_address) { fail .InvalidAddress }
+    if !valid_words(t.calldata) || !valid_words(t.account_deployment_data) ||
+        !valid_words(t.proof_facts) { fail .InvalidFelt }
+}
+
+priv fn check_deploy(t: DeployAccountV3) fails { AccountError } {
+    if !canonical(t.contract_address_salt) || !canonical(t.class_hash) ||
+        !valid_words(t.constructor_calldata) { fail .InvalidFelt }
+}
+
+priv fn check_declare(t: DeclareV3) fails { AccountError } {
+    if !valid_address(t.sender_address) { fail .InvalidAddress }
+    if !canonical(t.compiled_class_hash) || !valid_words(t.account_deployment_data) { fail .InvalidFelt }
+}
+
+priv fn transaction_prefix(tx: TxV3, prefix: Felt, sender: Felt, chain: Felt,
+                           query_only: bool) -> Sponge fails { AccountError } {
+    check_v3(tx)?
+    if !canonical(chain) { fail .InvalidFelt }
+    let start = Sponge { x: felt(0), y: felt(0), z: felt(0) }
+    let first = absorb(start, prefix, version_v3(query_only))
+    let second = absorb(first, sender, tx.fee_hash())
+    absorb(second, poseidon_hash_many(tx.paymaster_data), chain)
+}
+
+/// Snapshot shared parameters once for a sequence of invokes. Only nonce
+/// and calldata may vary. Retains neither the input slices nor any key.
+pub struct InvokeTemplate {
+    priv prefix: Sponge
+    priv modes: Felt
+    priv deployment: Felt
+    priv facts: Option<Felt>
+}
+
+pub fn InvokeV3.template(t: InvokeV3, chain_id: Felt, query_only: bool) -> InvokeTemplate fails { AccountError } {
+    check_invoke(t)?
+    let prefix = transaction_prefix(t.tx, TX_INVOKE, t.sender_address, chain_id, query_only)?
+    let facts: Option<Felt> = if t.proof_facts.is_empty() { .None } else { .Some(poseidon_hash_many(t.proof_facts)) }
+    InvokeTemplate { prefix, modes: da_modes(t.tx), deployment: poseidon_hash_many(t.account_deployment_data), facts }
+}
+
+priv fn invoke_suffix(template: InvokeTemplate, nonce: Felt, calldata: [Felt]) -> Felt {
+    let s = absorb(template.prefix, nonce, template.modes)
+    let s = absorb(s, template.deployment, poseidon_hash_many(calldata))
+    if template.facts is .Some(facts) { return poseidon_out(absorb(s, facts, felt(1)).x) }
+    poseidon_out(absorb(s, felt(1), felt(0)).x)
+}
+
+pub fn InvokeTemplate.hash(t: InvokeTemplate, nonce: Felt, calldata: [Felt]) -> Felt fails { AccountError } {
+    if !canonical(nonce) || !valid_words(calldata) { fail .InvalidFelt }
+    invoke_suffix(t, nonce, calldata)
+}
+
+pub fn InvokeV3.hash(t: InvokeV3, chain_id: Felt, query_only: bool) -> Felt fails { AccountError } {
+    invoke_suffix(t.template(chain_id, query_only)?, t.tx.nonce, t.calldata)
+}
+
+pub fn DeployAccountV3.address(t: DeployAccountV3) -> Felt fails { AccountError } {
+    check_deploy(t)?
+    contract_address(t.contract_address_salt, t.class_hash, t.constructor_calldata, felt(0))
+}
+
+priv fn deploy_hash(t: DeployAccountV3, sender: Felt, chain: Felt, query: bool) -> Felt fails { AccountError } {
+    let prefix = transaction_prefix(t.tx, TX_DEPLOY_ACCOUNT, sender, chain, query)?
+    hash_suffix(prefix, [t.tx.nonce, da_modes(t.tx), poseidon_hash_many(t.constructor_calldata),
+                         t.class_hash, t.contract_address_salt])
+}
+
+pub fn DeployAccountV3.hash(t: DeployAccountV3, chain_id: Felt, query_only: bool) -> Felt fails { AccountError } {
+    deploy_hash(t, t.address()?, chain_id, query_only)?
+}
+
+pub fn DeployAccountV3.hash_with_table(t: DeployAccountV3, table: PedersenTable,
+                                       chain_id: Felt, query_only: bool) -> Felt fails { AccountError } {
+    check_deploy(t)?
+    let sender = table.contract_address(t.contract_address_salt, t.class_hash, t.constructor_calldata, felt(0))
+    deploy_hash(t, sender, chain_id, query_only)?
+}
+
+pub fn DeclareV3.hash(t: DeclareV3, chain_id: Felt, query_only: bool) -> Felt fails { AccountError } {
+    check_declare(t)?
+    let prefix = transaction_prefix(t.tx, TX_DECLARE, t.sender_address, chain_id, query_only)?
+    hash_suffix(prefix, [t.tx.nonce, da_modes(t.tx), poseidon_hash_many(t.account_deployment_data),
+                         t.contract_class.class_hash()?, t.compiled_class_hash])
+}
