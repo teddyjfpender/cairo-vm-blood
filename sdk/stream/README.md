@@ -24,6 +24,12 @@ pub fn transfer(frame: [u8], limits: proposal_stream.Limits)
 
 `Receiver.new(limits)?` grows on demand. Use `with_capacity` for a trusted size hint and `reset()` for reuse. For early handling, call `offer(index, bytes)?`. If it returns `.Busy`, consume `ready()`, call `drain()` and retry the same batch. `push` instead combines unread groups. Each group exposes its first entry index, count and whole entry bytes. The receiver withholds an unfinished entry across full-size batches and rejects a short batch ending mid-entry.
 
+## Publish while building
+
+An `Emitter` owns one growing candidate frame. Commit complete headerless entries with `push(entries)?`. A successful `flush(min_bytes)?` stages their batches and applies the upstream reserve for later entries. If it returns false, continue adding entries. Call `peek()` and `advance()?` as on a split. While a batch is waiting, another commit or flush returns `.Busy`. A build can `restart()` until its first acknowledged batch.
+
+Use `seal()?` for an emitter-built frame or `seal_with(frame)?` to close against a separately built candidate. The latter checks the entire committed prefix, including unsent bytes. Drain the last batches, then obtain the Fin metadata from `finish()?`. Borrow `payload()?`, transfer ownership with `Emitter.into_payload(move emitter)?`, or call `reset()?` to reuse storage.
+
 ## Scope
 
 These operations check stream framing. Transaction bodies remain opaque. Validate the reconstructed payload with the candidate codec and check consensus bindings before accepting it. Treat early entries as speculative. The default `Limits {}` checks the maximum physical payload size. Set `max_txs` and `max_payload_bytes` from the network profile. The development-only tag `0x20` is permitted only at entry zero with `allow_dev_storage: true` and payload version 2. Ordinary payloads use version 1 even on stream v2.
