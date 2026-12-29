@@ -12,6 +12,27 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[2]
 
 
+def install_guides(path: Path, url: str, revision: str):
+    """Compile the documented Git manifest and every complete Blood example."""
+    path.mkdir()
+    snippets = []
+    for name in ("README", "ACCOUNTS", "PROVIDERS", "ADMISSION"):
+        guide = (ROOT / "sdk" / f"{name}.md").read_text()
+        blocks = re.findall(r"^```blood\n(.*?)^```$", guide, re.MULTILINE | re.DOTALL)
+        if not blocks:
+            raise ValueError(f"no examples found in {name}.md")
+        snippets.extend(blocks)
+    manifest = snippets.pop(0)
+    if not manifest.startswith("Package {") or 'name: "app"' not in manifest:
+        raise ValueError("missing installation example")
+    manifest = re.sub(r'url: "[^"]+"', f'url: "{url}"', manifest, count=1)
+    manifest = re.sub(r'rev: "[0-9a-f]{40}"', f'rev: "{revision}"', manifest, count=1)
+    (path / "package.blood").write_text(manifest)
+    examples = [s.removeprefix("namespace app\n") for s in snippets]
+    (path / "guides.blood").write_text("namespace app\n\n" + "\n".join(examples))
+    print(f"Checking installation and {len(examples)} Blood examples", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--public", action="store_true", help="fetch the published repository")
@@ -30,8 +51,9 @@ def main():
         for source in (ROOT / "sdk/examples").glob("*.blood"):
             if source.name != "package.blood":
                 (app / source.name).write_bytes(source.read_bytes())
+        install_guides(app / "guides", url, revision)
         (app / "workspace.blood").write_text(
-            'Workspace { members: ["."], toolchain: "0.0.25" }\n')
+            'Workspace { members: [".", "guides"], toolchain: "0.0.25" }\n')
         (app / "package.blood").write_text(f"""Package {{
     name: "quickstart"
     entry: "quickstart.main"
@@ -46,6 +68,7 @@ def main():
 }}
 """)
         for command in (["pkg", "lock"], ["check", "--frozen"],
+                        ["test", "--release", "--guard", "--frozen"],
                         ["run", "--release", "--frozen", "quickstart.main"]):
             subprocess.run([blood, *command], cwd=app, check=True)
         if revision not in (app / "package.lock").read_text():
