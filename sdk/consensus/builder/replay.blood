@@ -1,0 +1,59 @@
+// Live re-publication without copying each message. Save only the end
+// offset of each acknowledged batch, including early, non-greedy flushes.
+namespace block_builder
+
+/// Defaults in Perseverance's consensus application driver.
+pub const FLUSH_BYTES: u64 = 65536
+pub const FLUSH_INTERVAL_MS: u64 = 20
+
+/// Begin or retry a build with the same inputs before sending any batch.
+/// Hold a candidate that may need trimming until the final decision.
+/// The host must discard the previous attempt's execution state as well.
+pub fn Builder.restart(mut b: Builder, deadline: u64, hold: bool) fails { Error } {
+    if b.stream.accepted != 0 || b.stream.until != b.stream.start { fail .Busy }
+    b.reset(deadline)?
+    b.stream.held = hold
+}
+
+/// Acknowledge and retain this batch for replay. Use this for every batch
+/// in the stream, or use acknowledge throughout to omit the offset table.
+pub fn Builder.retain_batch(mut b: Builder, ticket: BatchTicket) fails { Error } {
+    if b.sent.len() != b.stream.accepted.to_u64() { fail .Sequence }
+    accept_batch(mut b, ticket)?
+    b.sent.push(b.stream.start.to_u32())
+}
+
+priv fn recorded(bytes: [u8], ends: [u32], index: u32) -> Option<proposal_stream.Batch> from { bytes } {
+    let i = index.to_u64()
+    if i >= ends.len() { return .None }
+    let start = if i == 0 { proposal.PAYLOAD_HEADER_BYTES } else { ends[i - 1].to_u64() }
+    .Some(proposal_stream.Batch { index, bytes: bytes[start..ends[i].to_u64()] })
+}
+
+/// Borrow a previously accepted batch, even while later work is pending.
+pub fn Builder.replay(b: Builder, index: u32) -> Option<proposal_stream.Batch> fails { Error } {
+    if b.aborted { fail .Aborted }
+    recorded(b.payload.bytes(), b.sent, index)
+}
+
+/// Owned candidate bytes and the exact boundaries used on the live stream.
+/// The recording omits selection indexes, refusals and execution handles.
+pub struct Recording {
+    priv payload: Vec<u8>
+    priv ends: Vec<u32>
+    priv metadata: proposal_stream.Summary
+}
+
+/// Transfer ownership of the completed stream without copying the payload.
+/// Extract any refusal feedback and bound closing metadata before this call.
+pub fn Builder.into_recording(move b: Builder) -> Recording fails { Error } {
+    let metadata = b.stream_summary()?
+    if b.sent.len() != metadata.batches.to_u64() { fail .Sequence }
+    Recording { payload: proposal.PayloadBuilder.finish(move b.payload), ends: move b.sent, metadata }
+}
+
+pub fn Recording.summary(r: Recording) -> proposal_stream.Summary { r.metadata }
+pub fn Recording.bytes(r: Recording) -> [u8] { r.payload }
+pub fn Recording.batch(r: Recording, index: u32) -> Option<proposal_stream.Batch> {
+    recorded(r.payload, r.ends, index)
+}

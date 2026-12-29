@@ -7,6 +7,7 @@ namespace block_builder
 priv struct Publication {
     epoch: u64 = 0
     accepted: u32 = 0
+    held: bool = false
     start: u64 = proposal.PAYLOAD_HEADER_BYTES
     until: u64 = proposal.PAYLOAD_HEADER_BYTES
     edge: u64 = proposal.PAYLOAD_HEADER_BYTES
@@ -54,7 +55,7 @@ pub fn Builder.flush(mut b: Builder, min_bytes: u64) -> bool fails { Error } {
     let n = b.unpublished()
     if n == 0 { return false }
     if b.stop.is_none() {
-        if n < min_bytes { return false }
+        if b.stream.held || n < min_bytes { return false }
         let keep = 2 * (proposal_stream.batch_count(n) + proposal_stream.batch_count(b.limits.max_payload_bytes))
         if b.stream.accepted.to_u64() + keep > proposal_stream.MAX_BATCHES.to_u64() { return false }
     }
@@ -77,6 +78,11 @@ pub fn Builder.delivery(b: Builder) -> Option<Delivery> fails { Error } {
 }
 
 pub fn Builder.acknowledge(mut b: Builder, ticket: BatchTicket) fails { Error } {
+    if !b.sent.is_empty() { fail .Sequence }
+    accept_batch(mut b, ticket)?
+}
+
+priv fn accept_batch(mut b: Builder, ticket: BatchTicket) fails { Error } {
     if b.aborted { fail .Aborted }
     if b.stream.start == b.stream.until || ticket.builder != b.id ||
         ticket.epoch != b.stream.epoch || ticket.index != b.stream.accepted { fail .WrongTicket }

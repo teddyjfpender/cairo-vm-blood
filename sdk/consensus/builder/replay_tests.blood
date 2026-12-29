@@ -1,0 +1,73 @@
+namespace block_builder
+
+@budget(max_heap_allocs: 0)
+priv fn freeze(move b: Builder) -> Recording fails { Error } {
+    Builder.into_recording(move b)?
+}
+
+test "live and frozen replay keep each acknowledged boundary including a short timer flush" {
+    let b = Builder.new(91, limits(), 100)?
+    execute(mut b, 1, invoke(2), .Included)?
+    assert !b.flush(FLUSH_BYTES)? && b.flush(1)?
+    let .Some(first) = b.delivery()? else { fail Error.Offset }
+    let ack = first.ticket
+    let expected = first.batch.bytes.len()
+    assert b.replay(0)?.is_none()
+    assert (try b.restart(200, false)) is .Err(.Busy)
+    b.retain_batch(ack)?
+    assert (try b.retain_batch(ack)) is .Err(.WrongTicket)
+    assert (try b.restart(200, false)) is .Err(.Busy)
+    execute(mut b, 2, invoke(100), .Included)?
+    execute(mut b, 3, invoke(15), .Rejected(.Transaction))?
+    assert b.replay(0)? is .Some(batch) && batch.bytes.len() == expected
+    assert b.replay(1)?.is_none() && b.seal()? == .Exhausted
+    assert b.flush(FLUSH_BYTES)?
+    let .Some(last) = b.delivery()? else { fail Error.Offset }
+    let second = last.ticket
+    assert (try b.acknowledge(second)) is .Err(.Sequence)
+    b.retain_batch(second)?
+    assert b.split()?.summary().batches == 1
+    let recording = freeze(move b)?
+    let summary = recording.summary()
+    assert summary.batches == 2 && recording.batch(2).is_none()
+    let rx = proposal_stream.Receiver.new(proposal_stream.Limits {})?
+    for i in 0u32..summary.batches {
+        let .Some(batch) = recording.batch(i) else { fail Error.Offset }
+        rx.push(batch.index, batch.bytes)?
+    }
+    rx.finish(summary)?
+    assert std.bytes.eq(rx.payload()?, recording.bytes())
+}
+
+test "a bounded root attempt withholds progress across retries and records only the sealed candidate" {
+    let b = Builder.new(44, limits(), 50)?
+    b.restart(50, true)?
+    execute(mut b, 1, invoke(10), .Included)?
+    assert !b.flush(1)?
+    b.restart(55, true)?
+    assert b.count() == 0 && b.unpublished() == 0
+    execute(mut b, 2, invoke(4), .Included)?
+    assert !b.flush(0)? && b.seal()? == .Exhausted && b.flush(FLUSH_BYTES)?
+    let .Some(item) = b.delivery()? else { fail Error.Offset }
+    let ack = item.ticket
+    b.retain_batch(ack)?
+    assert b.stream_summary()?.count == 1 && b.replay(0)?.is_some()
+    b.reset(100)?
+    assert b.replay(0)?.is_none()
+    execute(mut b, 3, invoke(2), .Included)?
+    assert b.flush(1)?
+    let .Some(next) = b.delivery()? else { fail Error.Offset }
+    let ticket = next.ticket
+    b.acknowledge(ticket)?
+    assert (try b.retain_batch(ticket)) is .Err(.Sequence)
+    let _ = b.seal()?
+    assert (try Builder.into_recording(move b)) is .Err(.Sequence)
+}
+
+test "empty recordings contain only a canonical v1 payload header" {
+    let b = Builder.new(6, limits(), 100)?
+    let _ = b.seal()?
+    let r = freeze(move b)?
+    assert r.bytes().len() == 19 && r.summary().batches == 0 && r.batch(0).is_none()
+    assert proposal.validate(r.bytes(), limits())? == 0
+}

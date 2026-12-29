@@ -63,6 +63,7 @@ pub struct Builder {
     priv deadline: u64
     priv payload: proposal.PayloadBuilder
     priv stream: Publication = Publication {}
+    priv sent: Vec<u32> = []
     priv positions: Map<starknet.Felt, u32>
     priv included: Vec<Included> = []
     priv refusals: Vec<Refusal> = []
@@ -75,7 +76,7 @@ pub struct Builder {
     priv aborted: bool = false
 }
 
-/// Use a distinct routing ID per concurrently live builder. The deadline and
+/// Use a distinct routing ID until all callbacks have expired. The deadline and
 /// offer timestamps use the same monotonic units chosen by the caller.
 pub fn Builder.new(id: u64, limits: proposal.Limits, deadline: u64) -> Builder
     fails { Error, proposal.Error } {
@@ -99,6 +100,7 @@ pub fn Builder.reset(mut b: Builder, deadline: u64) fails { Error } {
     if b.in_flight.is_some() { fail .Busy }
     if b.stream.epoch == std.u64.MAX { fail .Sequence }
     b.stream = Publication { epoch: b.stream.epoch + 1 }
+    b.sent.clear()
     b.deadline = deadline
     b.payload.reset()
     b.positions.clear()

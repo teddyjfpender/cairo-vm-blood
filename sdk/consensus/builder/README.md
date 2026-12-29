@@ -44,6 +44,16 @@ pub fn forward_batches(mut b: block_builder.Builder, mut rx: proposal_stream.Rec
 
 For a transport, use the same loop and acknowledge only after the write succeeds. While a batch is pending, the builder accepts additional transactions. A second flush reports `.Busy` until the outstanding batches are acknowledged. Each retry lends the same content. A ticket is bound to the builder ID, round and batch. After a reset, use a new stream identity and discard any prior partial result. `stream_summary()?` becomes available once the candidate is sealed and all committed bytes have been acknowledged.
 
+## Rebuild or replay a live proposal
+
+Follow the [consensus application driver](https://github.com/starknet-innovation/perseverance/blob/baafacf8c9a62832d825d9c4b7d08b05399e36e4/domains/consensus/application/src/driver/emit.rs). For ordinary attempts, call `flush(block_builder.FLUSH_BYTES)?` after each inclusion. The threshold is 64 KiB. On a timer every `block_builder.FLUSH_INTERVAL_MS` (20 ms), call `flush(1)?` to bound how long short batches wait. Drain a pending flush before requesting another one.
+
+When a root budget could force trimming, start with `restart(deadline, true)?`. This withholds all batches until sealing. A retry with identical Init bytes can restart before delivery. Reset the executor to the correct parent on each retry. After staging or sending a batch, the builder refuses a restart. If the new attempt would invalidate the published prefix, withhold Fin and abandon the stream.
+
+For replay to late subscribers, call `retain_batch(ticket)?` on every successful delivery in place of `acknowledge`. It stores one four-byte end offset per batch, up to 1,024. Read a previous batch with `builder.replay(index)?`. This preserves short timer-driven boundaries that a fresh split would lose.
+
+After binding the closed stream and extracting any feedback, call `block_builder.Builder.into_recording(move builder)?`. The recording takes ownership of the payload and offsets, leaving the execution indexes behind. `recording.batch(index)` borrows the original bytes for a vectored write. Keep the authenticated Init and closing metadata separately. Use ordinary acknowledgments and `reset` for writers that do not retain proposals.
+
 ## Bind the final stream to execution
 
 Use the same stream position and exact input bytes sent in Init. Once the local executor has produced its canonical result and class frames, finish the stream. This requires a sealed builder and a completely acknowledged payload.
