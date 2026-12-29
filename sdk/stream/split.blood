@@ -1,0 +1,172 @@
+// Perseverance proposal stream v2. This layer validates framing. Candidate
+// transaction decoding is deliberately separate from transport batching.
+namespace proposal_stream
+
+pub const HEADER_BYTES: u64 = 19
+pub const MAX_PART_BYTES: u64 = 1048576
+pub const MAX_PAYLOAD_BYTES: u64 = 5767168
+pub const MAX_BATCHES: u32 = 1024
+priv const PAYLOAD_MAGIC: str = "SNCV/PAYLOAD\0"
+priv const DEV_TAG: u8 = 0x20
+
+@derive(Copy, Eq, Show)
+pub enum StreamError {
+    Limits, PayloadSize, Header, Count, Entry, DevStorage, Alignment, BatchSize,
+    Batches, Sequence, Incomplete, Closed, Busy, Prefix, Position, Length, Kind,
+    Inputs, Proposer, Fin, Conflict
+}
+
+/// Pass the network's declared payload and transaction limits. Structural
+/// defaults permit any count that physically fits in the maximum frame.
+@derive(Copy, Eq, Show)
+pub struct Limits {
+    pub max_payload_bytes: u64 = MAX_PAYLOAD_BYTES
+    pub max_txs: u32 = 0xffffffff
+    pub allow_dev_storage: bool = false
+}
+
+@derive(Copy, Eq, Show)
+pub struct Summary {
+    pub payload_len: u32
+    pub count: u32
+    pub batches: u32
+}
+
+@derive(Copy)
+pub struct Batch {
+    pub index: u32
+    pub bytes: [u8]
+}
+
+priv fn check_limits(limits: Limits) fails { StreamError } {
+    if limits.max_payload_bytes < HEADER_BYTES || limits.max_payload_bytes > MAX_PAYLOAD_BYTES {
+        fail .Limits
+    }
+}
+
+priv fn check_tag(tag: u8, count: u32, limits: Limits) fails { StreamError } {
+    if tag == DEV_TAG && (count != 0 || !limits.allow_dev_storage) { fail .DevStorage }
+}
+
+priv fn check_header(frame: [u8], limits: Limits) -> u32 fails { StreamError } {
+    if frame.len() < HEADER_BYTES || frame.len() > limits.max_payload_bytes { fail .PayloadSize }
+    if !std.bytes.starts_with(frame, PAYLOAD_MAGIC) { fail .Header }
+    let dev = frame.len() > HEADER_BYTES && frame[HEADER_BYTES] == DEV_TAG
+    let version: u16 = if dev { 2 } else { 1 }
+    if std.bytes.load_u16_be(frame, 13) != version { fail .Header }
+    let count = std.bytes.load_u32_be(frame, 15)
+    if count > limits.max_txs || count.to_u64() > (frame.len() - HEADER_BYTES) / 5 { fail .Count }
+    count
+}
+
+priv fn check_summary(value: Summary, limits: Limits) fails { StreamError } {
+    let n = value.payload_len.to_u64()
+    if n < HEADER_BYTES || n > limits.max_payload_bytes { fail .PayloadSize }
+    let entries = n - HEADER_BYTES
+    if value.count > limits.max_txs || value.count.to_u64() > entries / 5 ||
+        (value.count == 0) != (entries == 0) { fail .Count }
+    if value.batches > MAX_BATCHES || value.batches.to_u64() > entries ||
+        (value.batches == 0) != (entries == 0) ||
+        entries > value.batches.to_u64() * MAX_PART_BYTES { fail .Batches }
+}
+
+/// Ceiling of length / MAX_PART_BYTES, also the count of fixed-size v1 chunks.
+pub fn batch_count(length: u64) -> u64 {
+    if length == 0 { return 0 }
+    1 + (length - 1) / MAX_PART_BYTES
+}
+
+// A greedy packing's adjacent batches sum to more than MAX_PART_BYTES.
+// The protocol cap therefore needs at most 2 * ceil(5.5) offsets per flush.
+// A live stream may use many more batches across multiple flushes.
+@derive(Copy)
+priv struct Packing {
+    ends: [u32; 12] = [0; 12]
+    batches: u32 = 0
+    count: u32 = 0
+}
+
+priv fn boundary(mut p: Packing, end: u64) fails { StreamError } {
+    if p.batches.to_u64() >= p.ends.len() { fail .Batches }
+    p.ends[p.batches.to_u64()] = end.to_u32()
+    p.batches += 1
+}
+
+// Bound and pack in one pass. Skip each body with a checked length, without
+// visiting it, allocating a descriptor per transaction or copying the bytes.
+priv fn pack(data: [u8], first: u32, limits: Limits) -> Packing fails { StreamError } {
+    let p = Packing {}
+    let start = 0u64
+    let at = 0u64
+    while at < data.len() {
+        if data.len() - at < 5 { fail .Entry }
+        if first >= limits.max_txs || p.count >= limits.max_txs - first { fail .Count }
+        check_tag(data[at], first + p.count, limits)?
+        let end = at + 5 + std.bytes.load_u32_be(data, at + 1).to_u64()
+        if end > data.len() { fail .Entry }
+        if end - start > MAX_PART_BYTES {
+            if start < at {
+                boundary(mut p, at)?
+                start = at
+            }
+            while end - start > MAX_PART_BYTES {
+                start += MAX_PART_BYTES
+                boundary(mut p, start)?
+            }
+        }
+        at = end
+        p.count += 1
+    }
+    if start < at { boundary(mut p, at)? }
+    p
+}
+
+/// A fully checked candidate frame, with offsets into the caller's storage.
+pub struct Split {
+    priv entries: [u8]
+    priv plan: Packing
+    priv at: u32 = 0
+}
+
+pub fn Split.new(payload: [u8], limits: Limits) -> Split from { payload } fails { StreamError } {
+    check_limits(limits)?
+    let expected = check_header(payload, limits)?
+    let entries = payload[HEADER_BYTES..payload.len()]
+    let plan = pack(entries, 0, limits)?
+    if expected != plan.count { fail .Count }
+    Split { entries, plan }
+}
+
+pub fn Split.summary(s: Split) -> Summary {
+    Summary {
+        payload_len: (HEADER_BYTES + s.entries.len()).to_u32()
+        count: s.plan.count
+        batches: s.plan.batches
+    }
+}
+
+priv fn interval(p: Packing, index: u32) -> (u64, u64) {
+    let i = index.to_u64()
+    let start = if i == 0 { 0u64 } else { p.ends[i - 1].to_u64() }
+    (start, p.ends[i].to_u64())
+}
+
+/// Direct access supports retransmission without rewinding the cursor.
+pub fn Split.batch(s: Split, index: u32) -> Option<Batch> {
+    if index >= s.plan.batches { return .None }
+    let (start, end) = interval(s.plan, index)
+    .Some(Batch { index, bytes: s.entries[start..end] })
+}
+
+/// Borrow the same batch until the downstream writer accepts it.
+pub fn Split.peek(s: Split) -> Option<Batch> { s.batch(s.at) }
+
+pub fn Split.advance(mut s: Split) fails { StreamError } {
+    if s.at >= s.plan.batches { fail .Closed }
+    s.at += 1
+}
+
+pub fn Split.finish(s: Split) -> Summary fails { StreamError } {
+    if s.at != s.plan.batches { fail .Incomplete }
+    s.summary()
+}
