@@ -2,6 +2,11 @@ namespace proposal
 
 pub const PROFILE_MAGIC: [u8; 13] = b"SNCV/PROFILE\x00"
 
+priv const DOMAIN_PAYLOAD: [u8; 16] = b"L1PQ/v1/payload\x00"
+priv const DOMAIN_EXECUTION: [u8; 18] = b"L1PQ/v1/execution\x00"
+priv const DOMAIN_RESULT: [u8; 15] = b"L1PQ/v1/result\x00"
+priv const DOMAIN_VALUE: [u8; 14] = b"L1PQ/v1/value\x00"
+
 priv fn read_id(mut r: Reader) -> [u8; 48] fails { Error } {
     let id = [0u8; 48]
     let _ = std.slice.copy_bytes(mut id, read_take(mut r, 48)?)
@@ -13,7 +18,7 @@ pub fn execution_profile_id(profile: [u8], execution_code_id: [u8; 32]) -> [u8; 
     let r = Reader { bytes: profile }
     read_header(mut r, PROFILE_MAGIC)?
     let h = std.crypto.Sha3_384.new()
-    h.update(b"L1PQ/v1/execution\x00")
+    h.update(DOMAIN_EXECUTION)
     h.update(profile)
     h.update(execution_code_id)
     h.finish()

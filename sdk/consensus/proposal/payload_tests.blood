@@ -77,6 +77,7 @@ priv fn check_payload(txs: [Transaction], size: u64, expected_id: str, commitmen
         assert owned[i] == txs[i]
         let .Some(raw) = cursor.next() else { assert false }
         assert raw.len() == entry_len(txs[i], limits)?
+        assert raw.len() == entry_size(txs[i], limits)?
         assert raw[0] == txs[i].tag()
         assert decode_entry(raw, limits)? == txs[i]
         let buf: Vec<u8> = []
@@ -202,6 +203,7 @@ test "version, count, exact body lengths, strict enum bytes and field prime" {
 test "empty present proof facts never encode or decode" {
     let facts: Transaction = .Invoke(InvokeV3 { sender_address: f(2), proof_facts: .Some([]) })
     assert (try entry_len(facts, TEST_LIMITS)) is .Err(.EmptyProofFacts)
+    assert (try entry_size(facts, TEST_LIMITS)) is .Err(.EmptyProofFacts)
     assert (try encode([facts], TEST_LIMITS)) is .Err(.EmptyProofFacts)
     let raw = encode([Transaction.Invoke(InvokeV3 { sender_address: f(2) })], TEST_LIMITS)?
     raw[163] = 1
@@ -273,6 +275,7 @@ test "stored rows use the same bytes and reject incompatible metadata atomically
     }
     let b = PayloadBuilder.new(TEST_LIMITS)?
     assert stored_entry_len(row, .None, TEST_LIMITS)? == entry_len(test_invoke(), TEST_LIMITS)?
+    assert stored_entry_size(row, .None, TEST_LIMITS)? == entry_size(test_invoke(), TEST_LIMITS)?
     b.push_stored(row, .None)?
     let bytes = encode([test_invoke()], TEST_LIMITS)?
     assert b.bytes().eq(bytes)
@@ -294,6 +297,7 @@ test "stored rows use the same bytes and reject incompatible metadata atomically
     })
     assert (try b.push_stored(row, .None)) is .Err(.MissingClass)
     let n = stored_entry_len(row, .Some(sierra), TEST_LIMITS)?
+    assert stored_entry_size(row, .Some(sierra), TEST_LIMITS)? == n
     b.push_stored(row, .Some(sierra))?
     assert b.len() == bytes.len() + n
     row.payload = .DeployAccount(starknet.DeployAccountV3 {
@@ -344,4 +348,40 @@ test "one last append rolls back in place, never accepting a forged offset" {
     b.push(test_invoke())?
     b.rollback_last(empty)?
     assert b.bytes().eq(encode([], TEST_LIMITS)?)
+}
+
+test "grouped writes preserve every limb, strict canonicality and rollback across tail lengths" {
+    let prefix: Vec<u8> = [0xabu8, 0xcdu8]
+    let b = PayloadBuilder.new(TEST_LIMITS)?
+    b.push(test_invoke())?
+    let before = b.id()
+    let high = starknet.Felt { a: 0, d: 0x0800000000000011 }
+    let invalid = starknet.Felt { a: 1, d: 0x0800000000000011 }
+    let words: Vec<starknet.Felt> = []
+    for n in 0u64..19 {
+        words.push(if n % 5 == 2 { high } else {
+            starknet.Felt { a: n, b: n + 50, c: n + 80, d: n + 100 }
+        })
+        let tx: Transaction = .Invoke(InvokeV3 { sender_address: f(2), calldata: words.clone() })
+        let size = entry_size(tx, TEST_LIMITS)?
+        assert size == 145 + 32 * (n + 1)
+        assert entry_len(tx, TEST_LIMITS)? == size
+        let raw = encode([tx.clone()], TEST_LIMITS)?
+        assert raw.len() == size + PAYLOAD_HEADER_BYTES
+        assert decode(raw, TEST_LIMITS)?[0] == tx
+        for i in 0u64..n + 1 {
+            let at = 60 + 32 * i
+            assert raw[at..at + 32].eq(starknet.felt_bytes(words[i]))
+            let bad = words.clone()
+            bad[i] = invalid
+            let broken: Transaction = .Invoke(InvokeV3 { sender_address: f(2), calldata: move bad })
+            // Structural measurement assumes previously validated words.
+            assert entry_size(broken, TEST_LIMITS)? == size
+            assert (try entry_len(broken, TEST_LIMITS)) is .Err(.NonCanonicalFelt)
+            assert (try b.push(broken)) is .Err(.NonCanonicalFelt)
+            assert (try encode_into(mut prefix, [broken], TEST_LIMITS)) is .Err(.NonCanonicalFelt)
+            assert prefix == [0xabu8, 0xcdu8]
+        }
+    }
+    assert b.id() == before
 }

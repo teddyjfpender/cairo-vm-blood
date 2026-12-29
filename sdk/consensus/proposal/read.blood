@@ -96,6 +96,7 @@ priv fn read_length(mut r: Reader, width: u64) -> u64 fails { Error } {
     n
 }
 
+@inline(always)
 priv fn read_words(mut r: Reader, own: bool) -> Vec<starknet.Felt> fails { Error } {
     let n = read_length(mut r, 32)?
     let start = r.pos
@@ -113,11 +114,13 @@ priv fn read_words(mut r: Reader, own: bool) -> Vec<starknet.Felt> fails { Error
     move values
 }
 
+@inline(always)
 priv fn read_bound(mut r: Reader) -> starknet.ResourceBounds fails { Error } {
     let amount = read_be64(mut r)?
     starknet.ResourceBounds { max_amount: amount, max_price_per_unit: read_be128(mut r)? }
 }
 
+@inline(always)
 priv fn read_bounds(mut r: Reader) -> ResourceBounds fails { Error } {
     let l1_gas = read_bound(mut r)?
     let l2_gas = read_bound(mut r)?

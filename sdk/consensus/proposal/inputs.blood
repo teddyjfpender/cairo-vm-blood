@@ -149,10 +149,10 @@ pub fn CandidateInputs.decode(bytes: [u8]) -> CandidateInputs fails { Error } {
 }
 
 pub fn CandidateInputs.id(x: CandidateInputs) -> [u8; 48] fails { Error } {
-    identity("execution", x.encode()?)
+    identity(DOMAIN_EXECUTION, x.encode()?)
 }
 
 pub fn inputs_id_of(bytes: [u8]) -> [u8; 48] fails { Error } {
     let _ = CandidateInputs.decode(bytes)?
-    identity("execution", bytes)
+    identity(DOMAIN_EXECUTION, bytes)
 }

@@ -7,11 +7,13 @@ priv fn require_word(x: starknet.Felt) fails { Error } {
     if !starknet.canonical(x) { fail .NonCanonicalFelt }
 }
 
+@inline(always)
 priv fn list_bytes(words: [starknet.Felt]) -> u64 fails { Error } {
     if words.len() > MAX_U32 { fail .PayloadBytes }
     4 + 32 * words.len()
 }
 
+@inline(always)
 priv fn fees_bytes(f: Fees) -> u64 fails { Error } {
     // Nonce, two mandatory bounds, presence tag, tip and two DA modes.
     91 + (if f.data.is_some() { 24u64 } else { 0u64 }) +
@@ -32,6 +34,7 @@ priv fn class_bytes(c: Sierra, limits: Limits) -> u64 fails { Error } {
 
 // All variable counts have already been bounded to u32 before multiplication.
 // This pass touches list lengths, not their contents.
+@inline(always)
 priv fn shape(tx: Parts, limits: Limits) -> (u8, u64) fails { Error } {
     if limits.max_txs == 0 { fail .Transactions }
     let (tag, body) = match tx {
@@ -53,25 +56,57 @@ priv fn shape(tx: Parts, limits: Limits) -> (u8, u64) fails { Error } {
     (tag, body + 5)
 }
 
+@inline(always)
+priv fn store_word(mut bytes: [u8], at: u64, x: starknet.Felt) {
+    std.bytes.store_u64_be_slice(mut bytes, at, x.d)
+    std.bytes.store_u64_be_slice(mut bytes, at + 8, x.c)
+    std.bytes.store_u64_be_slice(mut bytes, at + 16, x.b)
+    std.bytes.store_u64_be_slice(mut bytes, at + 24, x.a)
+}
+
 // Validation and serialization share the same traversal. In measure mode
 // the writer never reserves space or materializes the body.
 @inline(always)
 priv fn put_word(mut out: Vec<u8>, x: starknet.Felt, emit: bool) fails { Error } {
     require_word(x)?
     if emit {
-        out.push_u64_be(x.d)
-        out.push_u64_be(x.c)
-        out.push_u64_be(x.b)
-        out.push_u64_be(x.a)
+        let bytes = [0u8; 32]
+        store_word(mut bytes, 0, x)
+        out.push_bytes(bytes)
     }
 }
 
+@inline(always)
 priv fn put_list(mut out: Vec<u8>, words: [starknet.Felt], emit: bool) fails { Error } {
-    if emit {
-        out.push_u32_be(words.len().to_u32())
-        for x in words { put_word(mut out, x, true)? }
-    } else {
+    if !emit {
         for x in words { require_word(x)? }
+        return
+    }
+    out.push_u32_be(words.len().to_u32())
+    let i = 0u64
+    while words.len() - i >= 4 {
+        let a = words[i]
+        let b = words[i + 1]
+        let c = words[i + 2]
+        let d = words[i + 3]
+        // Every word with its top five bits clear is below the field prime.
+        if (a.d | b.d | c.d | d.d) >> 59 != 0 {
+            require_word(a)?
+            require_word(b)?
+            require_word(c)?
+            require_word(d)?
+        }
+        let bytes = [0u8; 128]
+        store_word(mut bytes, 0, a)
+        store_word(mut bytes, 32, b)
+        store_word(mut bytes, 64, c)
+        store_word(mut bytes, 96, d)
+        out.push_bytes(bytes)
+        i += 4
+    }
+    while i < words.len() {
+        put_word(mut out, words[i], true)?
+        i += 1
     }
 }
 
@@ -80,16 +115,22 @@ priv fn put_128(mut out: Vec<u8>, x: starknet.U128) {
     out.push_u64_be(x.low)
 }
 
+@inline(always)
 priv fn put_bound(mut out: Vec<u8>, b: starknet.ResourceBounds) {
-    out.push_u64_be(b.max_amount)
-    put_128(mut out, b.max_price_per_unit)
+    let bytes = [0u8; 24]
+    std.bytes.store_u64_be_slice(mut bytes, 0, b.max_amount)
+    std.bytes.store_u64_be_slice(mut bytes, 8, b.max_price_per_unit.high)
+    std.bytes.store_u64_be_slice(mut bytes, 16, b.max_price_per_unit.low)
+    out.push_bytes(bytes)
 }
 
+@inline(always)
 priv fn put_nonce(mut out: Vec<u8>, fees: Fees, emit: bool) fails { Error } {
     put_list(mut out, fees.signature, emit)?
     put_word(mut out, fees.nonce, emit)?
 }
 
+@inline(always)
 priv fn put_fees(mut out: Vec<u8>, fees: Fees, emit: bool) fails { Error } {
     if emit {
         put_bound(mut out, fees.l1)
@@ -103,6 +144,7 @@ priv fn put_fees(mut out: Vec<u8>, fees: Fees, emit: bool) fails { Error } {
     put_list(mut out, fees.paymaster, emit)?
 }
 
+@inline(always)
 priv fn put_modes(mut out: Vec<u8>, fees: Fees) {
     out.push_byte(if fees.nonce_da == .L1 { 0 } else { 1 })
     out.push_byte(if fees.fee_da == .L1 { 0 } else { 1 })
@@ -131,6 +173,7 @@ priv fn put_class(mut out: Vec<u8>, c: Sierra, emit: bool) fails { Error } {
     }
 }
 
+@inline(always)
 priv fn write_body(mut out: Vec<u8>, tx: Parts, emit: bool) fails { Error } {
     match tx {
         .Invoke(f, sender, calldata, deployment, facts) => {
@@ -174,6 +217,7 @@ priv fn write_body(mut out: Vec<u8>, tx: Parts, emit: bool) fails { Error } {
     }
 }
 
+@inline(always)
 priv fn measure(tx: Parts, limits: Limits) -> u64 fails { Error } {
     let (_, size) = shape(tx, limits)?
     let scratch: Vec<u8> = []
@@ -181,6 +225,7 @@ priv fn measure(tx: Parts, limits: Limits) -> u64 fails { Error } {
     size
 }
 
+@inline(always)
 priv fn append_parts(mut out: Vec<u8>, tx: Parts, limits: Limits, remaining: u64) fails { Error } {
     let (tag, size) = shape(tx, limits)?
     if size > remaining || size > std.u64.MAX - out.len() { fail .PayloadBytes }
@@ -193,7 +238,24 @@ priv fn append_parts(mut out: Vec<u8>, tx: Parts, limits: Limits, remaining: u64
     if out.len() - start != size { fail .LengthMismatch }
 }
 
+/// Structural size for callers that already validated every felt. Checks
+/// wire lengths, class version, proof-facts presence and profile limits.
+/// Use entry_len when the input words have not been checked.
+pub fn entry_size(tx: Transaction, limits: Limits) -> u64 fails { Error } {
+    let (_, size) = shape(parts(tx), limits)?
+    size
+}
+
+/// Structural size of a prevalidated SDK row and its original Sierra class.
+/// Use stored_entry_len when the input words have not been checked.
+pub fn stored_entry_size(row: starknet.StoredTransaction, class: Option<view starknet.FlattenedSierraClass>,
+                         limits: Limits) -> u64 fails { Error } {
+    let (_, size) = shape(stored_parts(row, class)?, limits)?
+    size
+}
+
 /// Exact bytes added by this entry. Includes the five-byte entry header.
+/// This also checks every field element for canonicality.
 pub fn entry_len(tx: Transaction, limits: Limits) -> u64 fails { Error } {
     measure(parts(tx), limits)?
 }

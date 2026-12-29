@@ -111,10 +111,10 @@ pub fn ClassesFrame.decode(bytes: [u8], limits: Limits) -> ClassesFrame fails { 
 }
 
 pub fn ClassesFrame.id(x: ClassesFrame, limits: Limits) -> [u8; 48] fails { Error } {
-    identity("result", x.encode(limits)?)
+    identity(DOMAIN_RESULT, x.encode(limits)?)
 }
 
 pub fn classes_id_of(bytes: [u8], limits: Limits) -> [u8; 48] fails { Error } {
     let _ = read_classes(bytes, limits, false)?
-    identity("result", bytes)
+    identity(DOMAIN_RESULT, bytes)
 }

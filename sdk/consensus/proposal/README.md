@@ -23,6 +23,7 @@ Use `builder.bytes()` for a borrowed complete frame, or `builder.entries()` foll
 | Need | API |
 | --- | --- |
 | Measure one transaction including tag and length | `proposal.entry_len(tx, limits)?` |
+| Measure a previously validated transaction without scanning felt lists | `proposal.entry_size(tx, limits)?` or `proposal.stored_entry_size(row, class, limits)?` |
 | Measure an entire frame | `proposal.encoded_len(txs, limits)?` |
 | Append into an existing transport buffer | `proposal.encode_into(mut out, txs, limits)?` or `proposal.encode_entry_into(mut out, tx, limits)?` |
 | Append a checked SDK row | `builder.push_stored(row, class)?` with `.Some(original_sierra)` for Declare and `.None` otherwise |
@@ -30,6 +31,8 @@ Use `builder.bytes()` for a borrowed complete frame, or `builder.entries()` foll
 | Check a received frame without owning lists | `proposal.inspect(bytes, limits)?` for a borrowed view or `proposal.validate(bytes, limits)?` for the count |
 | Decode into owned values | `proposal.decode(bytes, limits)?` or `proposal.decode_entry(bytes, limits)?` |
 | Compute the 48-byte SHA3-384 identity of a received frame | `proposal.payload_id_of(bytes, limits)?` |
+
+For untrusted values use `entry_len` and `stored_entry_len`. These check every field element. The structural size helpers assume canonical field elements and can return a size even if one is out of range. They still enforce length, class version, proof-fact presence and profile constraints. Every encoding path rechecks field elements, including after structural sizing. Batch encoding measures the frame before reserving its destination once. Incremental building reserves each entry as it arrives.
 
 The wire format distinguishes an absent L1 data gas bound from a present zero bound. Present proof facts must be nonempty. Declarations carry the full Sierra program, ASCII version, ordered entry points and UTF-8 ABI. The stored-row adapter takes the original validated Sierra 0.1.0 class because converted class bytes do not encode that input. Callers are responsible for class hash agreement, signature checks, execution and admission policy. Raw proofs and developer storage payloads are unsupported. L1 handlers decode so validation can reject them at their transaction index.
 

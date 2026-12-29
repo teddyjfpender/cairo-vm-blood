@@ -2,6 +2,7 @@ namespace proposal
 
 // Retaining and scanning follow exactly the same field order and checks.
 // A scan keeps lists and strings in the original frame.
+@inline(always)
 priv fn body(mut r: Reader, tag: u8, limits: Limits, own: bool) -> Option<Transaction> fails { Error } {
     match tag {
         1 => {
@@ -88,6 +89,7 @@ priv fn body(mut r: Reader, tag: u8, limits: Limits, own: bool) -> Option<Transa
     }
 }
 
+@inline(always)
 priv fn next_entry(mut r: Reader, limits: Limits, own: bool) -> Option<Transaction> fails { Error } {
     let tag = read_byte(mut r)?
     let n = read_be32(mut r)?.to_u64()

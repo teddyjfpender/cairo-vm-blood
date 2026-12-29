@@ -115,10 +115,10 @@ pub fn ResultFrame.decode(bytes: [u8]) -> ResultFrame fails { Error } {
 }
 
 pub fn ResultFrame.id(x: ResultFrame) -> [u8; 48] fails { Error } {
-    identity("result", x.encode()?)
+    identity(DOMAIN_RESULT, x.encode()?)
 }
 
 pub fn result_id_of(bytes: [u8]) -> [u8; 48] fails { Error } {
     let _ = ResultFrame.decode(bytes)?
-    identity("result", bytes)
+    identity(DOMAIN_RESULT, bytes)
 }

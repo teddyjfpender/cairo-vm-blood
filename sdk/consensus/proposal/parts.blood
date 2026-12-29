@@ -30,6 +30,7 @@ priv enum Parts {
     Handler(starknet.Felt, u64, starknet.Felt, starknet.Felt, [starknet.Felt], starknet.U128)
 }
 
+@inline(always)
 priv fn fees(signature: [starknet.Felt], paymaster: [starknet.Felt], nonce: starknet.Felt,
              bounds: ResourceBounds, tip: u64, nonce_da: starknet.DataAvailabilityMode,
              fee_da: starknet.DataAvailabilityMode) -> Fees from { signature, paymaster } {
@@ -39,12 +40,14 @@ priv fn fees(signature: [starknet.Felt], paymaster: [starknet.Felt], nonce: star
     }
 }
 
+@inline(always)
 priv fn stored_fees(signature: [starknet.Felt], paymaster: [starknet.Felt], tx: starknet.TxV3)
     -> Fees from { signature, paymaster } {
     fees(signature, paymaster, tx.nonce, ResourceBounds.current(tx.resource_bounds), tx.tip,
          tx.nonce_data_availability_mode, tx.fee_data_availability_mode)
 }
 
+@inline(always)
 priv fn parts(tx: Transaction) -> Parts {
     match tx {
         .Invoke(t) => {
@@ -74,6 +77,7 @@ priv fn parts(tx: Transaction) -> Parts {
     }
 }
 
+@inline(always)
 priv fn stored_parts(row: starknet.StoredTransaction, class: Option<view starknet.FlattenedSierraClass>)
     -> Parts fails { Error } {
     if class.is_some() && !(row.payload is .Declare(_)) { fail .UnexpectedClass }

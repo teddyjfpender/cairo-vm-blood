@@ -26,13 +26,28 @@ pub fn encode_into(mut out: Vec<u8>, txs: [Transaction], limits: Limits) fails {
     header_room(txs.len(), limits)?
     let start = out.len()
     errdefer out.truncate(start)
-    out.reserve_u8(PAYLOAD_HEADER_BYTES + MIN_ENTRY_BYTES * txs.len())
+    // Reserve once for the full frame using only list lengths. The encoding
+    // pass below still validates every felt and all structural constraints.
+    let total = PAYLOAD_HEADER_BYTES
+    for tx in txs {
+        let size = entry_size(tx, limits)?
+        if size > limits.max_payload_bytes - total { fail .PayloadBytes }
+        total += size
+    }
+    if total > std.u64.MAX - start { fail .PayloadBytes }
+    out.reserve_u8(total)
     put_header(mut out, PAYLOAD_MAGIC)
     out.push_u32_be(txs.len().to_u32())
     for tx in txs {
-        let available = limits.max_payload_bytes - (out.len() - start)
-        append_parts(mut out, parts(tx), limits, available)?
+        out.push_byte(tx.tag())
+        let length_offset = out.len()
+        out.push_u32_be(0)
+        write_body(mut out, parts(tx), true)?
+        let body_len = out.len() - length_offset - 4
+        if body_len > MAX_U32 { fail .PayloadBytes }
+        std.bytes.store_u32_be_slice(mut out, length_offset, body_len.to_u32())
     }
+    if out.len() - start != total { fail .LengthMismatch }
 }
 
 pub fn encode(txs: [Transaction], limits: Limits) -> Vec<u8> fails { Error } {
@@ -115,15 +130,13 @@ pub fn PayloadBuilder.id(b: PayloadBuilder) -> [u8; 48] { payload_digest(b.data)
 
 /// Unchecked SHA3-384 payload identity for canonical frames already validated
 /// by the caller. Use payload_id_of for bytes received from the network.
-pub fn payload_digest(frame: [u8]) -> [u8; 48] { identity("payload", frame) }
+pub fn payload_digest(frame: [u8]) -> [u8; 48] { identity(DOMAIN_PAYLOAD, frame) }
 
 pub fn PayloadBuilder.commitment(b: PayloadBuilder) -> [u8; 32] { payload_commitment(b.data) }
 
-priv fn identity(label: [u8], frame: [u8]) -> [u8; 48] {
+priv fn identity(domain: [u8], frame: [u8]) -> [u8; 48] {
     let h = std.crypto.Sha3_384.new()
-    h.update(b"L1PQ/v1/")
-    h.update(label)
-    h.update([0u8])
+    h.update(domain)
     h.update(frame)
     h.finish()
 }
