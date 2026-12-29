@@ -1,0 +1,132 @@
+// Adapted from the SNIP-12 fixtures in starknet-rust-core at 941f286b.
+// The message and expected hashes are unchanged. See NOTICE.md.
+namespace starknet
+
+test "SNIP-12 v0" {
+    let document = r#"{
+        "types": {
+            "StarkNetDomain": [{"name":"name","type":"felt"},{"name":"version","type":"felt"},{"name":"chainId","type":"felt"}],
+            "Example Message": [{"name":"Name","type":"string"},{"name":"Some Array","type":"u128*"},{"name":"Some Object","type":"My Object"}],
+            "My Object": [{"name":"Some Selector","type":"selector"},{"name":"Some Contract Address","type":"ContractAddress"}]
+        },
+        "primaryType": "Example Message",
+        "domain": {"name":"Starknet Example","version":"1","chainId":"SN_MAIN"},
+        "message": {"Name":"some name","Some Array":[1,2,3,4],"Some Object":{"Some Selector":"transfer","Some Contract Address":"0x0123"}}
+    }"#
+    let hash = typed_data_hash(document, felt(0x1234))?
+    assert hash == parse_felt("0x0778d68fe2baf73ee78a6711c29bad4722680984c1553a8035c8cb3feb5310c9")?
+}
+
+test "SNIP-12 v1 with struct" {
+    let document = r#"{
+        "types": {
+            "StarknetDomain": [{"name":"name","type":"shortstring"},{"name":"version","type":"shortstring"},{"name":"chainId","type":"shortstring"},{"name":"revision","type":"shortstring"}],
+            "Example Message": [{"name":"Name","type":"string"},{"name":"Some Array","type":"u128*"},{"name":"Some Object","type":"My Object"}],
+            "My Object": [{"name":"Some Selector","type":"selector"},{"name":"Some Contract Address","type":"ContractAddress"}]
+        },
+        "primaryType": "Example Message",
+        "domain": {"name":"Starknet Example","version":"1","chainId":"SN_MAIN","revision":"1"},
+        "message": {"Name":"some name","Some Array":[1,2,3,4],"Some Object":{"Some Selector":"transfer","Some Contract Address":"0x0123"}}
+    }"#
+    let hash = typed_data_hash(document, felt(0x1234))?
+    assert hash == parse_felt("0x045bca39274d2b7fdf7dc7c4ecf75f6549f614ce44359cc62ec106f4e5cc87b4")?
+}
+
+test "SNIP-12 v1 with basic types" {
+    let document = r#"{
+        "types": {
+            "StarknetDomain": [{"name":"name","type":"shortstring"},{"name":"version","type":"shortstring"},{"name":"chainId","type":"shortstring"},{"name":"revision","type":"shortstring"}],
+            "Example Message": [{"name":"Bool","type":"bool"},{"name":"I128","type":"i128"},{"name":"Classhash","type":"ClassHash"},{"name":"Timestamp","type":"timestamp"},{"name":"Short1","type":"shortstring"},{"name":"Short2","type":"shortstring"},{"name":"Short3","type":"shortstring"}]
+        },
+        "primaryType": "Example Message",
+        "domain": {"name":"Starknet Example","version":"1","chainId":"SN_MAIN","revision":"1"},
+        "message": {"Bool":true,"I128":-123,"Classhash":"0x1234","Timestamp":1234,"Short1":123,"Short2":"0x123","Short3":"hello"}
+    }"#
+    let hash = typed_data_hash(document, felt(0x1234))?
+    assert hash == parse_felt("0x0795c7e03a0ef83c4e3dee6942ef64d4126a91cafbda207356dae1de3bed4063")?
+}
+
+test "SNIP-12 v1 with preset" {
+    let document = r#"{
+        "types": {
+            "StarknetDomain": [{"name":"name","type":"shortstring"},{"name":"version","type":"shortstring"},{"name":"chainId","type":"shortstring"},{"name":"revision","type":"shortstring"}],
+            "Example Message": [{"name":"Uint","type":"u256"},{"name":"Amount","type":"TokenAmount"},{"name":"Id","type":"NftId"}]
+        },
+        "primaryType": "Example Message",
+        "domain": {"name":"Starknet Example","version":"1","chainId":"SN_MAIN","revision":"1"},
+        "message": {"Uint":{"low":"1234","high":"0x5678"},"Amount":{"token_address":"0x11223344","amount":{"low":1000000,"high":0}},"Id":{"collection_address":"0x55667788","token_id":{"low":"0x12345678","high":0}}}
+    }"#
+    let hash = typed_data_hash(document, felt(0x1234))?
+    assert hash == parse_felt("0x068b85f4061d8155c0445f7e3c6bae1e7641b88b1d3b7c034c0b4f6c30eb5049")?
+}
+
+test "SNIP-12 v1 with simple enum" {
+    let document = r#"{
+        "types": {
+            "StarknetDomain": [{"name":"name","type":"shortstring"},{"name":"version","type":"shortstring"},{"name":"chainId","type":"shortstring"},{"name":"revision","type":"shortstring"}],
+            "Example Message": [{"name":"Value","type":"enum","contains":"My Enum"}],
+            "My Enum": [{"name":"Variant 1","type":"()"},{"name":"Variant 2","type":"(string)"},{"name":"Variant 3","type":"(u128)"}]
+        },
+        "primaryType": "Example Message",
+        "domain": {"name":"Starknet Example","version":"1","chainId":"SN_MAIN","revision":"1"},
+        "message": {"Value":{"Variant 2":["tuple element"]}}
+    }"#
+    let hash = typed_data_hash(document, felt(0x1234))?
+    assert hash == parse_felt("0x05cb0569ef378e0c17c07c13cb86bc6e067f824ccffd79fd49d875ecc0296124")?
+}
+
+test "SNIP-12 v1 with enum nested" {
+    let document = r#"{
+        "types": {
+            "StarknetDomain": [{"name":"name","type":"shortstring"},{"name":"version","type":"shortstring"},{"name":"chainId","type":"shortstring"},{"name":"revision","type":"shortstring"}],
+            "Example Message": [{"name":"Value","type":"enum","contains":"My Enum"}],
+            "My Enum": [{"name":"Variant 1","type":"()"},{"name":"Variant 2","type":"(string,My Object*)"},{"name":"Variant 3","type":"(u128)"}],
+            "My Object": [{"name":"Some Selector","type":"selector"},{"name":"Some Contract Address","type":"ContractAddress"}]
+        },
+        "primaryType": "Example Message",
+        "domain": {"name":"Starknet Example","version":"1","chainId":"SN_MAIN","revision":"1"},
+        "message": {"Value":{"Variant 2":["tuple element",[{"Some Selector":"transfer","Some Contract Address":"0x1234"},{"Some Selector":"approve","Some Contract Address":"0x5678"}]]}}
+    }"#
+    let hash = typed_data_hash(document, felt(0x1234))?
+    assert hash == parse_felt("0x0470e6107a4d464e16d8f77ff673c06f6fbfe107fef1e496e53b10d3744afd42")?
+}
+
+test "SNIP-12 v1 with merkletree" {
+    let document = r#"{
+        "types": {
+            "StarknetDomain": [{"name":"name","type":"shortstring"},{"name":"version","type":"shortstring"},{"name":"chainId","type":"shortstring"},{"name":"revision","type":"shortstring"}],
+            "Example Message": [{"name":"Value","type":"merkletree","contains":"My Object"}],
+            "My Object": [{"name":"Some Selector","type":"selector"},{"name":"Some Contract Address","type":"ContractAddress"}]
+        },
+        "primaryType": "Example Message",
+        "domain": {"name":"Starknet Example","version":"1","chainId":"SN_MAIN","revision":"1"},
+        "message": {"Value":[{"Some Selector":"selector1","Some Contract Address":"0x1111"},{"Some Selector":"selector2","Some Contract Address":"0x2222"},{"Some Selector":"selector3","Some Contract Address":"0x3333"},{"Some Selector":"selector4","Some Contract Address":"0x4444"},{"Some Selector":"selector5","Some Contract Address":"0x5555"}]}
+    }"#
+    let hash = typed_data_hash(document, felt(0x1234))?
+    assert hash == parse_felt("0x064bd27eb802de8c83ff1437394c142bbe771530a248c548fab27ac3bcd2a503")?
+}
+
+test "SNIP-12 reused schema rejects ambiguous messages and malformed selectors" {
+    let schema = TypedSchema.parse(r#"{
+        "StarknetDomain":[{"name":"name","type":"shortstring"},{"name":"version","type":"shortstring"},
+            {"name":"chainId","type":"shortstring"},{"name":"revision","type":"shortstring"}],
+        "Intent":[{"name":"action","type":"selector"},{"name":"id","type":"u128"}]
+    }"#)?
+    assert schema.revision() == .V1
+    let domain = r#"{"name":"App","version":"1","chainId":"SN_MAIN","revision":1}"#
+    let account = felt(1234)
+    let a = schema.message_hash("Intent", domain, r#"{"action":"0x1","id":1}"#, account)?
+    let b = schema.message_hash("Intent", domain, r#"{"id":"0x1","action":"0X01"}"#, account)?
+    assert a == b
+    for bad in [
+        r#"{"action":"0x","id":1}"#,
+        r#"{"action":"0x1","id":1,"id":2}"#,
+        r#"{"action":"0x1","id":1,"hidden":2}"#,
+        r#"{"action":"0x1","id":"0x100000000000000000000000000000000"}"#,
+        r#"{"action":"0x800000000000011000000000000000000000000000000000000000000000001","id":1}"#,
+        r#"{"action":"0x1"}"#,
+        r#"{"action":"0x1","id":1} {}"#
+    ] {
+        assert (try schema.message_hash("Intent", domain, bad, account)).is_err()
+    }
+}

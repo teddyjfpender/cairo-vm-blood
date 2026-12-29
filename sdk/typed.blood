@@ -1,0 +1,201 @@
+// SNIP-12 revisions 0 and 1. Sign the message hash only after application
+// policy has checked the account, chain, domain, schema and displayed values.
+namespace starknet
+
+priv fn typed_hash_list(revision: TypedRevision, words: [Felt]) -> Felt {
+    if revision == .V0 { pedersen_hash_many(words) } else { poseidon_hash_many(words) }
+}
+
+priv fn typed_number(text: str) -> Felt fails { TypedError } {
+    let result: Option<Felt> = try {
+        if text.starts_with("0x") { parse_felt(text)? } else { parse_decimal(text)? }
+    }
+    let .Some(x) = result else { fail .InvalidValue }
+    x
+}
+
+priv fn typed_text(value: std.json.Cursor) -> str fails { TypedError, std.json.Bad } {
+    if value.kind()? is .Str { return value.as_str()? }
+    if !(value.kind()? is .Number) { fail TypedError.InvalidValue }
+    let .Ok(text) = try std.bytes.to_str(value.raw()?) else { fail TypedError.InvalidValue }
+    move text
+}
+
+priv fn typed_short(value: std.json.Cursor) -> Felt fails { TypedError, std.json.Bad } {
+    let text = typed_text(value)?
+    if (try typed_number(text)) is .Ok(number) { return number }
+    if !(value.kind()? is .Str) { fail TypedError.InvalidValue }
+    let .Ok(word) = try short_string(text) else { fail TypedError.InvalidValue }
+    word
+}
+
+priv fn typed_selector(text: str) -> Felt fails { TypedError } {
+    if text.starts_with("0x") || text.starts_with("0X") {
+        let canonical_text = if text.starts_with("0X") {
+            let digits = text.strip_prefix("0X") ?? ""
+            "0x$digits"
+        } else { text.clone() }
+        let .Ok(x) = try parse_felt(canonical_text) else { fail .InvalidSelector }
+        return x
+    }
+    let .Ok(sel) = try selector(text) else { fail .InvalidSelector }
+    sel
+}
+
+priv fn typed_atomic(revision: TypedRevision, name: str, value: std.json.Cursor) -> Felt
+    fails { TypedError, std.json.Bad } {
+    match name {
+        "shortstring" | "felt" => typed_short(value)?
+        "bool" => felt(if value.as_bool()? { 1 } else { 0 })
+        "string" => {
+            let text = value.as_str()?
+            if revision == .V0 {
+                let .Ok(word) = try short_string(text) else { fail TypedError.InvalidValue }
+                return word
+            }
+            let bytes = Calldata.new()
+            bytes.push_string(text)
+            poseidon_hash_many(bytes.words)
+        }
+        "selector" => typed_selector(value.as_str()?)?
+        "timestamp" | "u128" => {
+            let x = typed_number(typed_text(value)?)?
+            if (x.d | x.c) != 0 { fail TypedError.InvalidValue }
+            x
+        }
+        "i128" => {
+            if !(value.kind()? is .Number) { fail TypedError.InvalidValue }
+            let text = typed_text(value)?
+            let negative = text.starts_with("-")
+            let digits = if negative { text.strip_prefix("-") ?? "" } else { text.clone() }
+            let x = typed_number(digits)?
+            if (x.c | x.d) != 0 { fail TypedError.InvalidValue }
+            let residue = if negative { negf(x) } else { x }
+            if (try residue.to_i128()).is_err() { fail TypedError.InvalidValue }
+            residue
+        }
+        "ClassHash" | "ContractAddress" => typed_number(value.as_str()?)?
+        _ => { fail TypedError.UnknownType }
+    }
+}
+
+priv fn typed_list(schema: TypedSchema, item: str, value: std.json.Cursor, tree: bool, depth: u64)
+    -> Felt fails { TypedError, std.json.Bad } {
+    let input = value
+    let words: Vec<Felt> = []
+    let stream = PoseidonHasher.new()
+    let use_stream = !tree && schema.revision == .V1
+    let count = 0u64
+    while input.next_elem()? is .Some(element) {
+        if count == 65536 { fail TypedError.Limit }
+        count += 1
+        let encoded = typed_value(schema, item, "", element, depth + 1)?
+        if use_stream { stream.update(encoded) } else { words.push(encoded) }
+    }
+    if use_stream { return stream.finish() }
+    if !tree { return typed_hash_list(schema.revision, words) }
+    if words.is_empty() { fail TypedError.InvalidValue }
+    let method: MerkleHash = if schema.revision == .V0 { .Pedersen } else { .Poseidon }
+    // The SNIP-12 encoder hashes even a single leaf with the zero pad.
+    if words.len() == 1 { return method.hash(felt(0), words[0]) }
+    reduce_merkle(mut words, method)
+}
+
+priv fn typed_variant(schema: TypedSchema, def: TypedDef, value: std.json.Cursor, depth: u64)
+    -> Felt fails { TypedError, std.json.Bad } {
+    let object = value
+    let .Some(field) = object.next_field()? else { fail TypedError.InvalidValue }
+    let name = field.key_str()?
+    let tuple = field.value
+    for i in 0u64..def.fields.len() {
+        if name != def.fields[i].name { continue }
+        let words: Vec<Felt> = [felt(i)]
+        for arg in def.fields[i].tuple_types {
+            let .Some(item) = tuple.next_elem()? else { fail TypedError.InvalidValue }
+            words.push(typed_value(schema, arg, "", item, depth + 1)?)
+        }
+        if tuple.next_elem()?.is_some() || object.next_field()?.is_some() { fail TypedError.InvalidValue }
+        return typed_hash_list(schema.revision, words)
+    }
+    fail TypedError.InvalidValue
+}
+
+priv fn typed_struct(schema: TypedSchema, def: TypedDef, value: std.json.Cursor, depth: u64)
+    -> Felt fails { TypedError, std.json.Bad } {
+    let input = value
+    let count = 0u64
+    let seen = [0u64; 4]
+    let words = Vec.filled<Felt>(1 + def.fields.len(), felt(0))
+    words[0] = def.hash
+    while input.next_field()? is .Some(field) {
+        let label = field.key_str()?
+        let i = 0u64
+        while i < def.fields.len() && def.fields[i].name != label { i += 1 }
+        if i == def.fields.len() { fail TypedError.InvalidValue }
+        let bit = 1u64 << (i % 64)
+        if seen[i / 64] & bit != 0 { fail TypedError.Duplicate }
+        seen[i / 64] |= bit
+        count += 1
+        words[i + 1] = typed_value(schema, def.fields[i].target, def.fields[i].contains, field.value, depth + 1)?
+    }
+    if count != def.fields.len() { fail TypedError.InvalidValue }
+    typed_hash_list(schema.revision, words)
+}
+
+priv fn typed_value(schema: TypedSchema, name: str, contains: str, value: std.json.Cursor, depth: u64)
+    -> Felt fails { TypedError, std.json.Bad } {
+    if depth > 48 { fail TypedError.Limit }
+    if name.ends_with("*") {
+        let item = name.strip_suffix("*") ?? ""
+        return typed_list(schema, item, value, false, depth)?
+    }
+    if name == "merkletree" { return typed_list(schema, contains, value, true, depth)? }
+    if typed_basic(name) { return typed_atomic(schema.revision, name, value)? }
+    let index = if name == "enum" { schema.names.get_cloned(contains) } else { schema.names.get_cloned(name) }
+    let .Some(i) = index else { fail TypedError.UnknownType }
+    if schema.defs[i].variants { return typed_variant(schema, schema.defs[i], value, depth)? }
+    if name == "enum" { fail TypedError.Schema }
+    typed_struct(schema, schema.defs[i], value, depth)?
+}
+
+priv fn typed_message(schema: TypedSchema, name: str, domain: std.json.Cursor,
+    message: std.json.Cursor, account: Felt) -> Felt fails { TypedError, std.json.Bad } {
+    if !canonical(account) { fail TypedError.InvalidValue }
+    let v0 = schema.revision == .V0
+    let prefix = Felt { a: 0x204d657373616765, b: 0x537461726b4e6574 }
+    let separator = if v0 {
+        if domain.get_field("revision")? is .Some(rev) {
+            if typed_text(rev)? != "0" ||
+                !class_keys(domain, ["name", "version", "chainId", "revision"])? { fail TypedError.Domain }
+        } else if !class_keys(domain, ["name", "version", "chainId"])? { fail TypedError.Domain }
+        // Explicit revision 0 and an absent revision have the same v0 hash.
+        pedersen_hash_many([schema.type_hash("StarkNetDomain")?,
+            typed_short(domain.field("name")?)?, typed_short(domain.field("version")?)?,
+            typed_short(domain.field("chainId")?)?])
+    } else {
+        if typed_text(domain.field("revision")?)? != "1" { fail TypedError.Domain }
+        typed_value(schema, "StarknetDomain", "", domain, 0)?
+    }
+    let encoded = typed_value(schema, name, "", message, 0)?
+    typed_hash_list(schema.revision, [prefix, separator, account, encoded])
+}
+
+/// Reuse a checked schema with many independent domain/message documents.
+pub fn TypedSchema.message_hash(schema: TypedSchema, primary_type: str, domain: str, message: str, account: Felt)
+    -> Felt fails { TypedError } {
+    try {
+        typed_message(schema, primary_type, typed_document(domain)?, typed_document(message)?, account)?
+    } catch { std.json.Bad { .. } => fail .Json, _ => ? }
+}
+
+/// One-shot SNIP-12 entry point. Reject unknown top-level or message fields
+/// so callers cannot display values that were omitted from the hash.
+pub fn typed_data_hash(document: str, account: Felt) -> Felt fails { TypedError } {
+    try {
+        let root = typed_document(document)?
+        if !class_keys(root, ["types", "domain", "primaryType", "message"])? { fail TypedError.Schema }
+        let schema = typed_schema(root.field("types")?)?
+        let primary = root.field("primaryType")?.as_str()?
+        typed_message(schema, primary, root.field("domain")?, root.field("message")?, account)?
+    } catch { std.json.Bad { .. } => fail .Json, _ => ? }
+}
